@@ -71,10 +71,12 @@ class WorkflowTest(unittest.TestCase):
             def log_message(self, format, *args):
                 pass
 
-        def request(method, path, data=b"", *, binary=False, accept="*/*", status=200):
+        def request(method, path, data=b"", *, binary=False, accept="*/*",
+                    status=200, host="127.0.0.1:8765", origin=None):
+            origin_header = f"Origin: {origin}\r\n" if origin else ""
             raw = (
-                f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:8765\r\n"
-                f"Content-Length: {len(data)}\r\n"
+                f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n"
+                f"{origin_header}Content-Length: {len(data)}\r\n"
                 f"Accept: {accept}\r\n"
                 "Content-Type: application/x-www-form-urlencoded\r\n\r\n"
             ).encode() + data
@@ -101,6 +103,10 @@ class WorkflowTest(unittest.TestCase):
                 "POST", path, urlencode({"_token": "test-token", **data}).encode()
             )
 
+        self.assertEqual(get("/health"), "KB Forge workspace\n")
+        request("GET", "/health", host="other.example.org", status=400)
+        request("POST", "/preview", b"_token=test-token", origin="https://other.example.org", status=403)
+        request("POST", "/preview?_token=test-token", b"body=demo", status=403)
         self.assertEqual(get("/update-status"), "Updates")
         create_form = get("/create")
         self.assertIn("Create draft", create_form)

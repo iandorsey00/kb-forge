@@ -10,7 +10,7 @@ English · [简体中文](architecture.zh-CN.md)
 | Maintain and validate | Use registered article numbers and language-specific editions. Validation checks the collection, including review dates, links, assets, and revisions used by translations. Deliberate renumbering preserves historical identifiers in metadata. |
 | Publish and retrieve | Pandoc supplies the document structure. Editor preview and HTML publication share a renderer. A separate paginated PDF renderer uses the same parsed Markdown and supports portable themes. Readers can search the exported site without running the editor or use the PDF library. |
 | Collaborate and recover | Shared filesystem snapshots support publication preview, rollback, and source reconciliation. Editor and reader access use separate folders. Use a single designated publisher for cloud-synced storage. Verified ZIP backups can be extracted into a new folder. |
-| Install and update | Run Python and Pandoc, with optional PDF dependencies. The app listens on loopback. The updater applies a Git fast-forward. Keep application code and collections in separate directories. |
+| Install and update | Run Python and Pandoc, with optional PDF dependencies. The editor listens on loopback. The optional [network reader](network.md) serves only published HTML and assets from a dedicated export or the active managed release. The updater applies a Git fast-forward. Keep application code and collections in separate directories. |
 
 The [documentation standard](standard.md) governs the collection files. Current changes require no migration. Existing Markdown and links continue to work in other compatible tools.
 

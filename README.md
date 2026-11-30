@@ -33,6 +33,8 @@ python3 -m kbforge demo-work
 
 In Windows PowerShell, use `Copy-Item -Recurse example demo-work` and `py -m kbforge demo-work`. Open [http://127.0.0.1:8765](http://127.0.0.1:8765). Stop the application with Ctrl+C. Use `--port 8766` if the default port is busy.
 
+To read published articles from another computer, see [network access and shared deployments](docs/network.md).
+
 ### Try the demo
 
 1. Open **New article**. Choose **Procedure**, keep **New article** as the source, enter a title and owner. Open **Additional details**, set a future review date, and enter a distinctive tag such as `demo-cable`. Select **Create draft**. On a fresh copy, the new ID is `FIELD-000005`.

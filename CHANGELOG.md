@@ -1,5 +1,17 @@
 # Changelog · 更新日志
 
+## Unreleased · 尚未发布
+
+- Share published HTML, search, and PDFs on an explicitly selected network address through a read-only listener. Local authoring continues on loopback.
+- Inspect operating system interface addresses and masks, and check local HTTP health with the network status command.
+- Serve the active managed publication through a same-host HTTPS reverse proxy with proxy-managed authentication.
+
+### 简体中文
+
+- 通过显式选定网络地址上的只读服务共享已发布的 HTML、搜索和 PDF。本机编写工作区继续使用回环地址。
+- 使用网络状态命令查看操作系统提供的接口地址和掩码，并检查本机 HTTP 服务。
+- 通过同一主机上的 HTTPS 反向代理提供当前发布版本，由代理管理用户认证。
+
 ## v0.10.0
 
 - Keep browser-local recovery copies of unsaved Markdown and metadata. Review older copies when the saved edition has changed.

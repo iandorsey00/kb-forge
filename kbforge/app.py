@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from .backup import backup_collections, backup_schedule, run_scheduled_backup
 from .package import import_package
+from .network import WORKSPACE_HEALTH
 from .theme import export_theme, import_theme
 from .pdf import IMAGE_SUFFIXES, export_pdf, pdf_available, pdf_filename, theme_asset
 from .publishing import (
@@ -155,10 +156,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self, method):
         # Check the Host header as well as binding to loopback to reject DNS rebinding.
-        if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+        host = f"127.0.0.1:{self.server.server_port}"
+        if self.headers.get_all("Host", []) != [host]:
             self.send_error(400, "Use the local address printed at startup.")
             return
+        if not self.path.startswith("/") or self.path.startswith("//"):
+            self.send_error(400, "Invalid request target.")
+            return
+        if method == "POST" and self.headers.get_all("Origin", []) not in ([], [f"http://{host}"]):
+            self.send_error(403, "Cross-origin form submission refused.")
+            return
         target = urlsplit(self.path)
+        if method == "GET" and target.path == "/health":
+            self.send_content(WORKSPACE_HEALTH, content_type=PLAIN_TEXT)
+            return
         values = {}
         try:
             params = parse_qs(target.query, max_num_fields=60)
@@ -183,7 +194,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 params.update(form)
                 if not secrets.compare_digest(
-                    params.get("_token", [""])[0].encode(), self.token.encode()
+                    form.get("_token", [""])[0].encode(), self.token.encode()
                 ):
                     if self.headers.get("Accept") == "text/plain":
                         self.send_content("Reload the editor and try again.", 403, PLAIN_TEXT)
@@ -998,10 +1009,18 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
         )
 
 
-def main():
+def main(argv=None):
     import threading
 
-    parser = argparse.ArgumentParser(description="Open a portable KB Forge collection.")
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["network"] and argv[1:2] in (["serve"], ["status"], ["--help"], ["-h"]):
+        from .network import main as network_main
+
+        return network_main(argv[1:])
+    parser = argparse.ArgumentParser(
+        description="Open a portable KB Forge collection.",
+        epilog="Run python -m kbforge network --help for optional read-only network access.",
+    )
     parser.add_argument(
         "collection", nargs="?", type=Path, help="Path to the collection directory"
     )
@@ -1113,7 +1132,7 @@ def main():
         help="Run the collection's scheduled backup if due",
     )
     parser.add_argument("--author", help="Author value for the author migration")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.html_only and not (args.export_site or args.publish_site or args.push_site):
         parser.error(
             "--html-only requires --export-site, --publish-site, or --push-site."
@@ -1365,6 +1384,10 @@ def main():
                     stop.wait(60)
 
             worker = threading.Thread(target=backup_worker) if schedule else None
+            print("Deployment mode: LOCAL")
+            print("Listening address: 127.0.0.1")
+            print(f"Port: {server.server_port}")
+            print("Network access: Host only. Local authoring and administration protected by a form token.")
             print(
                 f"KB Forge is running at http://127.0.0.1:{server.server_port}",
                 flush=True,
