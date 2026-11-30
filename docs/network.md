@@ -105,6 +105,8 @@ Use a [managed publication destination](../README.md#publish-and-roll-back-a-sit
 
 Keep source collections and their [scheduled backups](scheduled-backups.md) separate from the served directory and app installation. Confirm a backup by restoring to a fresh path, opening the restored collection locally, and checking its articles and images. Back up before an update. Stop the service, update the app from its own checkout or install the new version separately, and restart using the unchanged collection and publication paths. Check health, search, a published image, and a PDF after updating. Offline exports remain usable as complete folders or ZIPs.
 
+For an app rollback, stop the workspace and reader and start the previous app checkout with the arguments supported by that version. Check health and a known article before reopening access. To restore original article IDs after a bulk renumber, open the pre-migration backup in a fresh directory. Review changes made after the backup before using the restored copy.
+
 ## Two-computer acceptance procedure
 
 Perform one step at a time. Record the result before continuing. Use the fictional demo, a host computer and a separate client computer. Keep real addresses and findings in the operator's private notes.

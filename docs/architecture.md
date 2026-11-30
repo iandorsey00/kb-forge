@@ -18,7 +18,7 @@ The [documentation standard](standard.md) governs the collection files. Current 
 
 Recover unsaved Markdown and edited fields in the browser, preserve meaningful Markdown whitespace on save, open readable editions from validation findings, and flag references to retired material. The browser stores recovery copies separately from the collection and checks the saved edition before allowing restoration. A stale copy can be reviewed and copied manually. The ordinary editor retains its file-change check before writing.
 
-Keep source and split-view editing for this milestone. A visual editor would need to round-trip nested lists, fenced blocks, attributes, and unknown constructs without modifying them. Browser-local recovery fits the current loopback workspace and avoids putting unreviewed work into publication snapshots or backups. Recovery is scoped to the browser profile, local address, and edition path. It does not transfer with the collection. Images attached to the collection are separate files.
+Keep source and split-view editing for this milestone. A visual editor would need to round-trip nested lists, fenced blocks, attributes, and unknown constructs without modifying them. Browser-local recovery keeps unreviewed work out of publication snapshots and backups. Recovery is scoped to the browser profile, workspace address, and edition path. It does not transfer with the collection. Images attached to the collection are separate files.
 
 ## Priorities after this milestone
 

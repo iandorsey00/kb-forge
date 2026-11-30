@@ -319,8 +319,9 @@ class Repository:
                     used.add(metadata["id"])
             number = config["start"]
             head = config["prefix"] + config["separator"]
-            while number < 10 ** config["digits"]:
-                article_id = f"{head}{number:0{config["digits"]}d}"
+            digits = config["digits"]
+            while number < 10 ** digits:
+                article_id = f"{head}{number:0{digits}d}"
                 if (
                     article_id not in used
                     and not self.path("articles", article_id).exists()

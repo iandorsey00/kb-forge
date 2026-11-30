@@ -257,7 +257,7 @@ While KB Forge is running, it checks at startup and once a minute. It creates a 
 python3 -m kbforge work-collection --run-scheduled-backup
 ```
 
-The editor is a loopback service for one local operator. Share exported sites with multiple readers, and coordinate editing of the source collection separately.
+Run one workspace process per collection so its scheduler can wait for active edits to finish. Use the [separate reader](docs/network.md) to share published articles.
 
 ### Manage fonts, identifiers, and releases
 
