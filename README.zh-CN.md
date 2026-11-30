@@ -264,6 +264,6 @@ python3 -m kbforge work-collection --run-scheduled-backup
 
 可通过[静态或可变字体族](docs/standard.zh-CN.md#发布字体)统一文章查看器、导出站点和 PDF 的字体。示例包含 Inter Variable、用于简体中文的 Noto Sans CJK SC、用于代码的 Source Code Pro，以及各自的 SIL 开放字体许可证。要在其他知识库中使用示例字体，请将字体文件及对应许可证复制到该知识库的 `branding/` 目录，并将文档标准中的相关 `publishing` 设置合并到 `kbforge.yaml`。PDF 会自动使用内置的 Noto Sans Symbols 2 作为符号回退字体，无需配置。安装上文所述的发布依赖后，即可检查字体并在 PDF 中嵌入字形。修改字体后，从 Markdown 重新导出以更新分页。导入的 PDF 封面保留原有字体。
 
-知识库移交后，已有文章应保留原编号。采用正式编号规则后，可为新文章使用新前缀。如果现有文章必须重新编号，请保留新旧编号对照表，并在元数据中保存原编号。更新引用，然后重新生成受影响的导出文件。
+知识库移交后，已有文章应保留原编号。采用正式编号规则后，可为新文章使用新前缀。如需更改已有文章的编号，可用 `--renumber-all PREFIX DIGITS` [预览整个知识库的编号前缀或位数变更](docs/standard.zh-CN.md#手动迁移文章编号)。请将新旧编号对照表和备份一并保留。更新引用，然后重新生成受影响的导出文件。
 
 应用版本使用 `v0.1.0` 等 Git 标签，并记录在[更新日志](CHANGELOG.md)中。知识库格式与文章修订号独立于应用版本。应用内更新功能跟踪已配置的 Git 上游分支。

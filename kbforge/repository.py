@@ -178,6 +178,19 @@ def image_width(attributes):
     )
 
 
+def validate_identifiers(ids):
+    if (
+        not TOKEN.fullmatch(ids["prefix"])
+        or ids["separator"] not in ("-", "_")
+        or type(ids["digits"]) is not int
+        or not 1 <= ids["digits"] <= 12
+        or type(ids["start"]) is not int
+        or not 1 <= ids["start"] < 10 ** ids["digits"]
+        or len(ids["prefix"]) + 1 + ids["digits"] > 80
+    ):
+        raise ValueError("Invalid identifier configuration.")
+
+
 def initialize_collection(root, name, prefix, digits, language):
     """Create a minimal collection without sample articles or reserved IDs."""
     if (
@@ -243,17 +256,7 @@ class Repository:
 
     def validate_config(self):
         self.custom_fields = custom_field_definitions(self.config)
-        ids = self.config["identifiers"]
-        if (
-            not TOKEN.fullmatch(ids["prefix"])
-            or ids["separator"] not in ("-", "_")
-            or type(ids["digits"]) is not int
-            or not 1 <= ids["digits"] <= 12
-            or type(ids["start"]) is not int
-            or not 1 <= ids["start"] < 10 ** ids["digits"]
-            or len(ids["prefix"]) + 1 + ids["digits"] > 80
-        ):
-            raise ValueError("Invalid identifier configuration.")
+        validate_identifiers(self.config["identifiers"])
         if not self.config["languages"] or any(
             not LANGUAGE.fullmatch(language) for language in self.config["languages"]
         ):

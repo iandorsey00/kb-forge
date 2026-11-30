@@ -2,12 +2,15 @@
 
 ## Unreleased · 尚未发布
 
+- Preview and apply collection-wide changes to the article ID prefix and digit count, preserving numeric values and old reservations.
 - Share published HTML, search, and PDFs on an explicitly selected network address through a read-only listener. Local authoring continues on loopback.
 - Enable the full workspace on one explicitly selected LAN address with anonymous HTTP for an access-controlled test network.
 - Inspect operating system interface addresses and masks, and check local HTTP health with the network status command.
 - Serve the active managed publication through a same-host HTTPS reverse proxy with proxy-managed authentication.
 
 ### 简体中文
+
+- 可预览并应用整个知识库的文章编号前缀及位数变更，同时保留编号数值和旧编号的保留记录。
 
 - 通过显式选定网络地址上的只读服务共享已发布的 HTML、搜索和 PDF。本机编写工作区继续使用回环地址。
 - 可在访问受控的测试网络中，通过一个明确选定的局域网地址以匿名 HTTP 提供完整工作区。

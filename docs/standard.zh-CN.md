@@ -181,6 +181,18 @@ python3 -m kbforge work-collection --validate
 
 工具会一并移动所有语言版本及共享资源，在各版本的 `previous_ids` 中记录旧编号，并保留新旧编号。它会更新 `related` 和文章间常规的 Markdown 相对链接。请另行检查自定义元数据和外部链接，并重新导出受影响的 PDF 或 HTML。
 
+如需更改整个知识库的编号前缀或数字位数，可使用下列批量预览和应用命令。将 `DOC` 和 `5` 替换为所需的前缀和位数。在 Windows PowerShell 中，用 `py -3.13` 代替 `python3`。
+
+```sh
+python3 -m kbforge work-collection --renumber-all DOC 5
+python3 -m kbforge work-collection --renumber-all DOC 5 --force
+python3 -m kbforge work-collection --validate
+```
+
+预览会列出新旧编号。迁移会保留每篇文章的数值，草稿和已停用版本也会一并处理。应用迁移时还会更新新文章的编号设置。默认保留当前起始编号和分隔符。可用 `--separator=-` 或 `--separator=_` 显式设置分隔符。
+
+目标编号必须唯一且从未使用，包括为已删除文章保留的编号。如果两篇文章的数字后缀相同、编号没有数字后缀，或数值超出目标位数，应先解决这些问题，再应用迁移。需要更改数字后缀时，请先对该文章使用单篇重新编号命令。将预览中的新旧编号对照表和备份一并保留。
+
 ## 文章包
 
 **文章包**是一个目录，包含同一篇文章的各语言版本和共享图片。其内容结构与 `articles/<id>/` 目录一致：

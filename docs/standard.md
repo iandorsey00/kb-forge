@@ -181,6 +181,18 @@ python3 -m kbforge work-collection --validate
 
 The tool moves all editions and shared assets together, records the old ID in each edition's `previous_ids`, and keeps both IDs reserved. It updates `related` and conventional relative Markdown links between articles. Review custom metadata and external links separately and regenerate any exported PDFs or HTML.
 
+For a collection-wide prefix or digit-width change, use the bulk preview and apply commands below. Replace `DOC` and `5` with the requested prefix and digit count. Use `py -3.13` in place of `python3` in Windows PowerShell.
+
+```sh
+python3 -m kbforge work-collection --renumber-all DOC 5
+python3 -m kbforge work-collection --renumber-all DOC 5 --force
+python3 -m kbforge work-collection --validate
+```
+
+The preview lists the old and new IDs. The command keeps each article's numeric value, including in drafts and retired editions. Applying the migration updates the numbering settings for new articles as well. The allocation start and separator are preserved by default. Pass `--separator=-` or `--separator=_` to set the separator explicitly.
+
+A destination must be unique and unused, including among IDs reserved for deleted articles. If two articles have the same numeric suffix, an ID has no numeric suffix, or a number exceeds the requested width, resolve the issue before applying. Use the single-article command to assign a different numeric suffix where needed. Keep a record of the preview mapping with the backup.
+
 ## Article packages
 
 An **article package** is a directory containing one article, including all its language editions and shared images. Its contents use the same layout as a directory under `articles/<id>/`:

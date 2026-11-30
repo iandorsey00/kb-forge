@@ -55,7 +55,7 @@ from .repository import (
 )
 
 from .update import RELEASES_URL, update_available, update_checkout
-from .renumber import renumber
+from .renumber import renumber, renumber_all
 from .migrate import MIGRATIONS, migrate_articles
 
 STYLE = Path(__file__).with_name("style.css")
@@ -1123,6 +1123,15 @@ def main(argv=None):
         metavar=("OLD_ID", "NEW_ID"),
         help="Preview an article ID migration",
     )
+    actions.add_argument(
+        "--renumber-all",
+        nargs=2,
+        metavar=("PREFIX", "DIGITS"),
+        help="Preview a new identifier prefix and digit width for all articles",
+    )
+    parser.add_argument(
+        "--separator", choices=("-", "_"), help="Set the separator for --renumber-all"
+    )
     parser.add_argument(
         "--force", action="store_true", help="Apply a previewed article migration"
     )
@@ -1166,8 +1175,10 @@ def main(argv=None):
         )
     if args.release and not args.rollback_site:
         parser.error("--release requires --rollback-site.")
-    if args.force and not (args.renumber or args.migrate):
-        parser.error("--force requires --renumber or --migrate.")
+    if args.force and not (args.renumber or args.renumber_all or args.migrate):
+        parser.error("--force requires --renumber, --renumber-all, or --migrate.")
+    if args.separator is not None and not args.renumber_all:
+        parser.error("--separator requires --renumber-all.")
     if (args.author is not None) != (args.migrate == "author"):
         parser.error("--migrate author requires --author, and vice versa.")
     backup = args.backup_collection or args.backup_all_collections
@@ -1196,6 +1207,7 @@ def main(argv=None):
         or args.export_theme
         or args.import_theme
         or args.renumber
+        or args.renumber_all
         or args.migrate
         or args.rollback_site
         or args.clone_site
@@ -1314,6 +1326,29 @@ def main(argv=None):
             for severity, path, message in findings:
                 print(f"{severity}\t{path}\t{message}")
             print(f"Imported {article_id}")
+            return 0
+        if args.renumber_all:
+            prefix, width = args.renumber_all
+            try:
+                digits = int(width)
+            except ValueError:
+                raise ValueError("The number of digits must be an integer.") from None
+            mapping = renumber_all(
+                repo, prefix, digits, separator=args.separator, force=args.force
+            )
+            for old, new in mapping.items():
+                print(f"{old} → {new}")
+            identifiers = repo.config["identifiers"]
+            separator = args.separator or identifiers["separator"]
+            sample = f"{prefix}{separator}{identifiers['start']:0{digits}d}"
+            print(f"Identifier format: {sample} ({digits} digits)")
+            if args.force:
+                print(f"Renumbered {len(mapping)} articles. Validate the collection and refresh its exports.")
+            else:
+                print(
+                    f"Preview only: {len(mapping)} articles would change. "
+                    "Stop KB Forge, back up the collection, then rerun with --force to apply."
+                )
             return 0
         if args.renumber:
             old, new = args.renumber
