@@ -1,12 +1,15 @@
-"""Configure and diagnose optional read-only network listeners."""
+"""Discover interfaces and configure network access for KB Forge."""
 
 import argparse
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
+from http.server import ThreadingHTTPServer
 from ipaddress import IPv4Address, IPv6Address, ip_address
+import os
 from pathlib import Path
 import re
 import socket
+from socketserver import TCPServer
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -115,6 +118,35 @@ def browser_address(ip):
 def authority(ip, port):
     host = f"[{ip}]" if ip.version == 6 else str(ip)
     return f"{host}:{port}"
+
+
+class AddressHTTPServer(ThreadingHTTPServer):
+    """Bind exactly one numeric address without looking up its DNS name."""
+
+    allow_reuse_address = os.name != "nt"
+
+    def __init__(self, ip, port, handler):
+        self.address_family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+        super().__init__((str(ip), port), handler)
+
+    def server_bind(self):
+        if self.address_family == socket.AF_INET6:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port, *_ = self.server_address
+
+
+def require_assigned_address(ip, interfaces):
+    if not any(
+        item.ip == ip for interface in interfaces if interface.up is not False
+        for item in interface.addresses
+    ):
+        raise ValueError(
+            f"IP address {ip} is unavailable. Run network status, then "
+            "reconnect the interface or select its current address."
+        )
 
 
 def normalize_base_url(value):
@@ -236,14 +268,8 @@ def configure(args, interfaces):
             raise ValueError("Choose a unicast IP address. Scoped and link-local IPv6 addresses are unsupported.")
         if args.mode == "lan" and ip.is_loopback:
             raise ValueError("LAN mode requires a non-loopback listening address.")
-        if not (ip.is_unspecified or ip.is_loopback) and not any(
-            item.ip == ip for interface in interfaces if interface.up is not False
-            for item in interface.addresses
-        ):
-            raise ValueError(
-                f"IP address {ip} is unavailable. Run network status, then "
-                "reconnect the interface or select its current address."
-            )
+        if not (ip.is_unspecified or ip.is_loopback):
+            require_assigned_address(ip, interfaces)
     base_url = base_port = None
     if args.base_url:
         base_url, base_port = normalize_base_url(args.base_url)

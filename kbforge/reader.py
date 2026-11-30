@@ -1,16 +1,14 @@
 """Serve only the files in a dedicated KB Forge publication."""
 
 from functools import lru_cache
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from ipaddress import ip_address
 import os
 from pathlib import Path
 import shutil
-import socket
-from socketserver import TCPServer
 from urllib.parse import unquote, urlsplit
 
-from .network import READER_HEALTH, authority, print_deployment
+from .network import AddressHTTPServer, READER_HEALTH, authority, print_deployment
 from .repository import LANGUAGE, TOKEN, read_mapping
 from .site_release import active_release, load_release
 
@@ -193,13 +191,10 @@ class ReaderHandler(BaseHTTPRequestHandler):
     do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_GET
 
 
-class ReaderServer(ThreadingHTTPServer):
-    allow_reuse_address = os.name != "nt"
-
+class ReaderServer(AddressHTTPServer):
     def __init__(self, settings, site):
         self.settings = settings
         self.site = site
-        self.address_family = socket.AF_INET6 if settings.ip.version == 6 else socket.AF_INET
         self.public_origin = settings.base_url
         self.public_hosts = set()
         if self.public_origin:
@@ -207,18 +202,7 @@ class ReaderServer(ThreadingHTTPServer):
             self.public_hosts.add(url.netloc)
             if url.port is None:
                 self.public_hosts.add(f"{url.netloc}:{443 if url.scheme == 'https' else 80}")
-        super().__init__((str(settings.ip), settings.port), ReaderHandler)
-
-    def server_bind(self):
-        if self.address_family == socket.AF_INET6:
-            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-        if os.name == "nt":
-            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        # Avoid TCPServer's reverse DNS lookup. Advertised URLs come from
-        # explicit configuration and local interface addresses.
-        self.server_name = str(self.settings.ip)
-        TCPServer.server_bind(self)
-        self.server_port = self.server_address[1]
+        super().__init__(settings.ip, settings.port, ReaderHandler)
 
     def get_request(self):
         connection, address = super().get_request()

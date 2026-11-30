@@ -56,7 +56,9 @@ class WorkflowTest(unittest.TestCase):
         }
         write_json(self.root / "kbforge.yaml", self.repo.config)
         self.repo = Repository(self.root)
-        server = SimpleNamespace(server_port=8765, write_lock=threading.Lock())
+        server = SimpleNamespace(
+            server_address=("127.0.0.1", 8765), server_port=8765, write_lock=threading.Lock()
+        )
 
         class InMemoryHandler(Handler):
             """Exercise actual HTTP parsing and routing without opening a socket."""
@@ -72,7 +74,8 @@ class WorkflowTest(unittest.TestCase):
                 pass
 
         def request(method, path, data=b"", *, binary=False, accept="*/*",
-                    status=200, host="127.0.0.1:8765", origin=None):
+                    status=200, host=None, origin=None):
+            host = host if host is not None else f"{server.server_address[0]}:8765"
             origin_header = f"Origin: {origin}\r\n" if origin else ""
             raw = (
                 f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n"
@@ -107,6 +110,20 @@ class WorkflowTest(unittest.TestCase):
         request("GET", "/health", host="other.example.org", status=400)
         request("POST", "/preview", b"_token=test-token", origin="https://other.example.org", status=403)
         request("POST", "/preview?_token=test-token", b"body=demo", status=403)
+        server.server_address = ("192.0.2.10", 8765)
+        lan_origin = "http://192.0.2.10:8765"
+        preview = "/preview?id=FIELD-000001&language=en-US"
+        form = urlencode({"_token": "test-token", "body": "**LAN preview**"}).encode()
+        self.assertEqual(get("/health"), "KB Forge workspace\n")
+        self.assertIn("Create draft", get("/create"))
+        self.assertIn("Updates", get("/updates"))
+        request("GET", "/create", host="127.0.0.1:8765", status=400)
+        request("POST", preview, form, status=403)
+        request("POST", preview, form, origin="http://wrong.example.org", status=403)
+        request("POST", preview + "&_token=test-token", b"body=test", origin=lan_origin, status=403)
+        result = request("POST", preview, form, origin=lan_origin)
+        self.assertIn("<strong>LAN preview</strong>", result)
+        server.server_address = ("127.0.0.1", 8765)
         self.assertEqual(get("/update-status"), "Updates")
         create_form = get("/create")
         self.assertIn("Create draft", create_form)

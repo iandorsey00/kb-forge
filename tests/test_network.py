@@ -14,6 +14,7 @@ import tempfile
 import threading
 import unittest
 
+from kbforge import app
 from kbforge.network import (
     Address, Deployment, Interface, READER_HEALTH, WORKSPACE_HEALTH, configure,
     discover_interfaces, probe_health,
@@ -105,6 +106,23 @@ class NetworkConfigurationTest(unittest.TestCase):
         ):
             with self.subTest(values=values), self.assertRaisesRegex(ValueError, message):
                 configure(options(**values), FIXTURES)
+
+    def test_workspace_cli_requires_an_assigned_non_wildcard_address(self):
+        with patch("kbforge.app.discover_interfaces", return_value=FIXTURES), patch(
+            "kbforge.app.AddressHTTPServer"
+        ) as server, patch("kbforge.app.shutil.which", return_value="pandoc"), patch(
+            "threading.Thread"
+        ), patch("sys.stdout"), patch("sys.stderr"):
+            for value in ("example.org", "127.0.0.1", "0.0.0.0", "::", "192.168.60.10", "192.0.2.10"):
+                with self.subTest(value=value):
+                    self.assertEqual(app.main([str(EXAMPLE), "--allow-anonymous-workspace", value]), 1)
+                    server.assert_not_called()
+            listener = server.return_value
+            listener.server_port = 8765
+            self.assertEqual(app.main([str(EXAMPLE), "--allow-anonymous-workspace", "10.20.30.40"]), 0)
+            server.assert_called_once()
+            self.assertEqual(server.call_args.args[:2], (ip_address("10.20.30.40"), 8765))
+            listener.serve_forever.assert_called_once()
 
     def test_default_and_explicit_wildcard_scope(self):
         local = configure(options(command="status", mode="local", allow_anonymous_read=False), [])

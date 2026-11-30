@@ -5,10 +5,10 @@ English · [简体中文](network.zh-CN.md)
 | Profile | Listening address | Browser access |
 | --- | --- | --- |
 | Local, the default | `127.0.0.1`, port 8765 by default | Author and administer the collection on the host, including while offline. |
-| LAN | An explicitly selected IP address or interface, port 8766 by default | Share a published site with browsers that can reach the address. Enable anonymous HTTP explicitly for material you can distribute to everyone with network reachability. |
+| LAN | An explicitly selected IP address or interface, port 8766 for the reader or 8765 for the workspace by default | Share a published site or explicitly enable the full workspace on an access-controlled LAN. |
 | Server | An explicitly selected IP address or interface, port 8766 by default | Use a same-host reverse proxy for HTTPS and authenticated reading. Direct anonymous HTTP is also available by explicit configuration. |
 
-A reader runs separately from the local workspace. It serves the same HTML, search, images, fonts, and optional PDFs produced by [site export](../README.md#export-a-static-site). Use the workspace to author, validate and administer the collection, and publish when the material is ready to share. Clients need a browser only.
+A reader runs separately from the authoring workspace. It serves the same HTML, search, images, fonts, and optional PDFs produced by [site export](../README.md#export-a-static-site). Use the workspace to author, validate and administer the collection, and publish when the material is ready to share. Clients need a browser only.
 
 ## Quick start on a LAN
 
@@ -30,6 +30,22 @@ python3 -m kbforge network serve --mode lan --interface en-demo \
 ```
 
 Open a candidate URL from the startup message in a browser on the second computer. Search for `FIELD-000001` and open an edition with an image. Replace `--html-only` with the default PDF-enabled export after installing `requirements-pdf.txt` if readers need PDFs. Press Ctrl+C on the host to stop sharing.
+
+## Full workspace on a LAN
+
+Use this option when the LAN client needs the entire workspace, including article editing, drafts, validation, publication preview, and the Updates page. The workspace uses HTTP and each client that can connect has editing and administration access. Use it on an access-controlled test LAN. Limit inbound traffic to the intended computers in the host firewall.
+
+Save your edits and stop the running workspace. Install `requirements-network.txt` and use `network status` to identify an IP assigned to an active LAN interface. In the Windows PowerShell example below, replace the collection path and enter that IP when prompted.
+
+```powershell
+$collection = "$HOME\dev\kbforge-collections\my-collection"
+$lanIp = Read-Host "LAN IP address"
+py -3.13 -m kbforge "$collection" --allow-anonymous-workspace "$lanIp" --port 8765
+```
+
+On macOS or Linux, use `python3` and pass the equivalent collection path and IP. Run a single workspace process for the collection. The option binds one address, so use the printed LAN URL on the host too. The workspace requires the exact numeric browser address, with brackets around IPv6 addresses. If the IP changes, select its new address and restart. Omitting the option on the next launch restores the default loopback bind.
+
+For a two-computer test, use a disposable demo collection. Open the printed URL and its `/health` endpoint from the host first. Then open both from the second computer. Confirm that `/health` says **KB Forge workspace**, open the catalog and Updates page, and create and save a test draft. The regular `network status` health check without options still probes the loopback workspace, and the LAN reader's check expects the published-reader marker.
 
 ## Configuration reference
 

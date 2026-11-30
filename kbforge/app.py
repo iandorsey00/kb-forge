@@ -1,4 +1,4 @@
-"""A loopback-only graphical workspace for one portable collection."""
+"""A browser workspace for one portable collection, local by default."""
 
 import argparse
 import base64
@@ -6,7 +6,8 @@ import hashlib
 import json
 from datetime import date
 from functools import partial
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from ipaddress import ip_address
 from pathlib import Path
 import re
 import secrets
@@ -16,7 +17,15 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from .backup import backup_collections, backup_schedule, run_scheduled_backup
 from .package import import_package
-from .network import WORKSPACE_HEALTH
+from .network import (
+    AddressHTTPServer,
+    WORKSPACE_HEALTH,
+    authority,
+    browser_address,
+    discover_interfaces,
+    print_interfaces,
+    require_assigned_address,
+)
 from .theme import export_theme, import_theme
 from .pdf import IMAGE_SUFFIXES, export_pdf, pdf_available, pdf_filename, theme_asset
 from .publishing import (
@@ -116,6 +125,7 @@ class Handler(BaseHTTPRequestHandler):
             "script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
         )
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
@@ -155,16 +165,25 @@ class Handler(BaseHTTPRequestHandler):
         return f'<input type="hidden" name="_token" value="{self.token}">'
 
     def dispatch(self, method):
-        # Check the Host header as well as binding to loopback to reject DNS rebinding.
-        host = f"127.0.0.1:{self.server.server_port}"
-        if self.headers.get_all("Host", []) != [host]:
-            self.send_error(400, "Use the local address printed at startup.")
+        # Only the numeric address bound by the workspace is an accepted Host.
+        ip = ip_address(self.server.server_address[0])
+        port = self.server.server_port
+        address = authority(ip, port)
+        host = address.removesuffix(":80") if port == 80 else address
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1 or hosts[0].lower() not in (host, address):
+            self.send_error(400, "Use the workspace address printed at startup.")
             return
         if not self.path.startswith("/") or self.path.startswith("//"):
             self.send_error(400, "Invalid request target.")
             return
-        if method == "POST" and self.headers.get_all("Origin", []) not in ([], [f"http://{host}"]):
-            self.send_error(403, "Cross-origin form submission refused.")
+        origins = self.headers.get_all("Origin", [])
+        if (
+            method == "POST"
+            and origins != [f"http://{host}"]
+            and (origins or not ip.is_loopback)
+        ):
+            self.send_error(403, "Open the form at the workspace address and try again.")
             return
         target = urlsplit(self.path)
         if method == "GET" and target.path == "/health":
@@ -1027,6 +1046,10 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=8765)
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument(
+        "--allow-anonymous-workspace", metavar="LAN_IP",
+        help="Serve the full workspace on this assigned IP over HTTP without sign-in",
+    )
+    actions.add_argument(
         "--validate", action="store_true", help="Validate the collection and exit"
     )
     actions.add_argument("--export-pdf", nargs=2, metavar=("ID", "LANGUAGE"))
@@ -1346,14 +1369,29 @@ def main(argv=None):
                 print(f"{severity}\t{path}\t{message}")
             return int(any(severity == "Error" for severity, _, _ in findings))
         schedule = backup_schedule(repo)
+        workspace_ip = ip_address("127.0.0.1")
+        interfaces = []
+        if args.allow_anonymous_workspace is not None:
+            try:
+                workspace_ip = ip_address(args.allow_anonymous_workspace)
+            except ValueError:
+                raise ValueError("--allow-anonymous-workspace requires a numeric IP address.") from None
+            if workspace_ip.is_loopback or not browser_address(workspace_ip):
+                raise ValueError(
+                    "--allow-anonymous-workspace requires a specific non-loopback unicast IP address."
+                )
+            interfaces = discover_interfaces()
+            require_assigned_address(workspace_ip, interfaces)
+        if not 0 <= args.port <= 65535:
+            raise ValueError("--port must be between 0 and 65535.")
         try:
-            server = ThreadingHTTPServer(
-                ("127.0.0.1", args.port), partial(Handler, repo, secrets.token_hex(32))
+            server = AddressHTTPServer(
+                workspace_ip, args.port, partial(Handler, repo, secrets.token_hex(32))
             )
         except OSError as error:
             raise ValueError(
-                f"Could not start the workspace at 127.0.0.1:{args.port}: {error}. "
-                "If another program is using the port, choose another with --port."
+                f"Could not start the workspace at {authority(workspace_ip, args.port)}: {error}. "
+                "Check the selected IP address, or choose another port with --port."
             ) from error
         with server:
             server.write_lock = threading.Lock()
@@ -1384,12 +1422,16 @@ def main(argv=None):
                     stop.wait(60)
 
             worker = threading.Thread(target=backup_worker) if schedule else None
-            print("Deployment mode: LOCAL")
-            print("Listening address: 127.0.0.1")
+            print("Deployment mode: LOCAL" if workspace_ip.is_loopback else "Deployment mode: LAN WORKSPACE")
+            print(f"Listening address: {workspace_ip}")
             print(f"Port: {server.server_port}")
-            print("Network access: Host only. Local authoring and administration protected by a form token.")
+            if workspace_ip.is_loopback:
+                print("Network access: Host only. Local authoring and administration protected by a form token.")
+            else:
+                print_interfaces(interfaces, workspace_ip)
+                print("Access policy: Anonymous HTTP. Anyone who can connect can edit and administer this workspace.")
             print(
-                f"KB Forge is running at http://127.0.0.1:{server.server_port}",
+                f"KB Forge is running at http://{authority(workspace_ip, server.server_port)}",
                 flush=True,
             )
             if worker:

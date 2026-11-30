@@ -53,7 +53,7 @@ Read the [KB Forge Documentation Standard](docs/standard.md) for file layout, me
 
 Use [custom metadata fields](docs/standard.md#custom-metadata-fields) to add typed fields with optional defaults to the article editor.
 
-The workspace runs on loopback for one local operator per collection. The browser interface is in English. Use the paginated renderer below for PDF export. See the standard for local allocation, Markdown, and import limits.
+By default, the workspace runs on loopback for one local operator per collection. An explicit [LAN workspace option](docs/network.md#full-workspace-on-a-lan) enables access on a selected address. The browser interface is in English. Use the paginated renderer below for PDF export. See the standard for local allocation, Markdown, and import limits.
 
 ### Publish a paginated branded PDF
 

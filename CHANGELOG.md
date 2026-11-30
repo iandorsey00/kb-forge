@@ -3,12 +3,14 @@
 ## Unreleased · 尚未发布
 
 - Share published HTML, search, and PDFs on an explicitly selected network address through a read-only listener. Local authoring continues on loopback.
+- Enable the full workspace on one explicitly selected LAN address with anonymous HTTP for an access-controlled test network.
 - Inspect operating system interface addresses and masks, and check local HTTP health with the network status command.
 - Serve the active managed publication through a same-host HTTPS reverse proxy with proxy-managed authentication.
 
 ### 简体中文
 
 - 通过显式选定网络地址上的只读服务共享已发布的 HTML、搜索和 PDF。本机编写工作区继续使用回环地址。
+- 可在访问受控的测试网络中，通过一个明确选定的局域网地址以匿名 HTTP 提供完整工作区。
 - 使用网络状态命令查看操作系统提供的接口地址和掩码，并检查本机 HTTP 服务。
 - 通过同一主机上的 HTTPS 反向代理提供当前发布版本，由代理管理用户认证。
 
