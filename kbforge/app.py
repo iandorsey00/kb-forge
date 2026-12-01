@@ -13,10 +13,12 @@ import re
 import secrets
 import shutil
 import sys
+from tempfile import TemporaryFile
 from urllib.parse import parse_qs, quote, urlsplit
 
 from .backup import backup_collections, backup_schedule, run_scheduled_backup
-from .package import import_package
+from .catalog import PUBLIC_GROUPS, group_values
+from .package import export_packages, import_package, write_packages
 from .network import (
     AddressHTTPServer,
     WORKSPACE_HEALTH,
@@ -114,9 +116,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_content(self, body, status=200, content_type="text/html; charset=utf-8", *, disposition=None):
         data = body.encode("utf-8") if isinstance(body, str) else body
+        self.content_headers(status, content_type, len(data), disposition)
+        self.wfile.write(data)
+
+    def content_headers(self, status, content_type, size, disposition):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Length", str(size))
         if disposition:
             self.send_header("Content-Disposition", disposition)
         self.send_header(
@@ -128,7 +134,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(data)
 
     def page(self, title, body, status=200, *, publication=False, editor=False):
         brand = self.repo.config.get("workspace", {})
@@ -255,6 +260,7 @@ class Handler(BaseHTTPRequestHandler):
                 ("POST", "/image"): self.upload,
                 ("GET", "/publish"): self.publish,
                 ("GET", "/pdf"): self.pdf,
+                ("GET", "/package"): self.download_package,
                 ("GET", "/fonts.css"): self.font_css,
                 ("GET", "/font"): self.font_file,
                 ("GET", "/style.css"): lambda _: self.send_content(
@@ -395,17 +401,8 @@ class Handler(BaseHTTPRequestHandler):
     def catalog(self, values):
         rows = []
         group = values.get("group", "")
-        group_fields = {
-            "type": "Type",
-            "language": "Language",
-            "owner": "Owner",
-            "status": "Status",
-            "products": "Products",
-            "categories": "Categories",
-            "regions": "Regions",
-            "countries": "Countries",
-            "review_on": "Review date",
-        }
+        group_fields = {field: labels[0] for field, labels in PUBLIC_GROUPS.items()}
+        group_fields.update(owner="Owner", status="Status", review_on="Review date")
         query = values.get("q", "").casefold().split()
         for path, meta, body, error in self.repo.scan():
             if error:
@@ -433,10 +430,7 @@ class Handler(BaseHTTPRequestHandler):
                 for key in ("language", "status")
             ):
                 continue
-            group_value = meta.get(group, "") if group in group_fields else ""
-            if isinstance(group_value, list):
-                group_value = ", ".join(map(str, group_value))
-            rows.append((str(group_value), path, meta))
+            rows.append((path, meta))
         sort_options = {
             "title": "Title (A–Z)",
             "number": "Article number (ascending)",
@@ -449,7 +443,7 @@ class Handler(BaseHTTPRequestHandler):
             sort = "title"
 
         def sort_key(row):
-            _, path, meta = row
+            path, meta = row
             if sort.startswith("number"):
                 parts = re.split(r"([0-9]+)", path.parent.name.casefold())
                 return tuple(int(part) if index % 2 else part for index, part in enumerate(parts))
@@ -459,9 +453,8 @@ class Handler(BaseHTTPRequestHandler):
                 return str(meta.get("updated_on") or "")
             return str(meta.get("title", "")).casefold()
 
-        rows.sort(key=lambda row: row[1])
+        rows.sort(key=lambda row: row[0])
         rows.sort(key=sort_key, reverse=sort in ("number-desc", "updated"))
-        rows.sort(key=lambda row: row[0].casefold())
         headers = ["Article", "Language", "Type", "Owner", "Status", "Review date", "Updated"]
         rendered_rows = [
             [
@@ -472,12 +465,24 @@ class Handler(BaseHTTPRequestHandler):
                     for key in ("language", "type", "owner", "status", "review_on", "updated_on")
                 ],
             ]
-            for _, path, meta in rows
+            for path, meta in rows
         ]
-        if group in group_fields:
-            headers.insert(0, group_fields[group])
-            for row, (key, _, _) in zip(rendered_rows, rows):
-                row.insert(0, esc(key))
+        if group in group_fields and rows:
+            groups = {}
+            for row, (_, meta) in zip(rendered_rows, rows):
+                for label in group_values(meta, group) or ("",):
+                    groups.setdefault(label.casefold(), (label, []))[1].append(row)
+            sections = []
+            for key in sorted(groups, key=lambda key: (not key, key)):
+                label, members = groups[key]
+                heading = label or "Unspecified"
+                sections.append(
+                    f'<section class="catalog-group"><h2>{esc(heading)}</h2>'
+                    f'{table(headers, members, scroll_label=heading)}</section>'
+                )
+            results = "".join(sections)
+        else:
+            results = table(headers, rendered_rows, scroll_label="Catalog results")
         filters = (
             field(
                 "q", "Search articles and metadata", values.get("q", ""), kind="search"
@@ -503,7 +508,7 @@ class Handler(BaseHTTPRequestHandler):
             "Article catalog",
             f"""<h1>Article catalog</h1><form><div class="grid">{filters}</div>
 <button>Search</button></form>
-<div class="catalog-results">{table(headers, rendered_rows, scroll_label="Catalog results")}</div>""",
+<div class="catalog-results">{results}</div>""",
         )
 
     def standard_metadata_fields(self, metadata, names, *, form_id=""):
@@ -1004,9 +1009,25 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
             disposition=f"{mode}; filename=\"{path.parent.name}.pdf\"; filename*=UTF-8''{quote(filename, safe='')}",
         )
 
+    def download_package(self, values):
+        article_id = values.get("id", "")
+        include_pdfs = values.get("pdfs") == "1"
+        with TemporaryFile() as output:
+            with self.server.write_lock:
+                write_packages(self.repo, output, article_id=article_id, include_pdfs=include_pdfs)
+            size = output.tell()
+            output.seek(0)
+            suffix = "-with-pdfs" if include_pdfs else ""
+            self.content_headers(200, "application/zip", size, f'attachment; filename="{article_id}{suffix}.zip"')
+            try:
+                shutil.copyfileobj(output, self.wfile)
+            except ConnectionError:
+                pass
+
     def publish(self, values):
         path = self.path_from(values)
         url = esc(article_url(path, "pdf"))
+        package = esc(article_url(path, "package"))
         pdf_link = (
             f'<a class="button" href="{url}" target="_blank" rel="noopener">Open branded PDF <span aria-hidden="true">↗</span><span class="visually-hidden"> (opens in a new tab)</span></a>'
             f'<a class="button secondary" href="{url}&amp;download=1">Download PDF</a>'
@@ -1022,6 +1043,10 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
             f'''<div class="actions">
 <a class="button secondary" href="{esc(article_url(path))}">Back to article</a>
 {pdf_link}</div>
+<div class="actions">
+<a class="button secondary" href="{package}">Download Markdown package</a>
+{f'<a class="button secondary" href="{package}&amp;pdfs=1">Download Markdown and PDFs</a>' if pdf_link else ""}
+</div>
 {dependency_help}
 {branded_article(self.repo, path)}''',
             publication=True,
@@ -1058,6 +1083,9 @@ def main(argv=None):
         action="store_true",
         help="Export every published edition as a branded PDF in one folder",
     )
+    actions.add_argument("--export-package", metavar="ID", help="Export an article's Markdown editions and images to a ZIP")
+    actions.add_argument("--export-packages", action="store_true", help="Export all articles as Markdown packages in one ZIP")
+    parser.add_argument("--with-pdfs", action="store_true", help="Include branded PDFs in a Markdown export")
     actions.add_argument(
         "--init", action="store_true", help="Create a blank collection"
     )
@@ -1070,6 +1098,9 @@ def main(argv=None):
         "--html-only",
         action="store_true",
         help="Omit PDFs when exporting or publishing a site",
+    )
+    parser.add_argument(
+        "--include-api", action="store_true", help="Include the published documentation JSON API in a site export"
     )
     actions.add_argument(
         "--publish-site",
@@ -1165,6 +1196,11 @@ def main(argv=None):
     )
     parser.add_argument("--author", help="Author value for the author migration")
     args = parser.parse_args(argv)
+    package_export = args.export_package is not None or args.export_packages
+    if args.with_pdfs and not package_export:
+        parser.error("--with-pdfs requires --export-package or --export-packages.")
+    if args.include_api and not (args.export_site or args.publish_site or args.push_site):
+        parser.error("--include-api requires --export-site, --publish-site, or --push-site.")
     if args.html_only and not (args.export_site or args.publish_site or args.push_site):
         parser.error(
             "--html-only requires --export-site, --publish-site, or --push-site."
@@ -1186,6 +1222,7 @@ def main(argv=None):
         args.export_pdf
         or args.export_pdfs
         or args.export_site
+        or package_export
         or args.clone_site
         or args.copy_site
         or backup
@@ -1205,6 +1242,7 @@ def main(argv=None):
         or backup
         or args.init
         or args.export_theme
+        or (package_export and not args.with_pdfs)
         or args.import_theme
         or args.renumber
         or args.renumber_all
@@ -1254,7 +1292,8 @@ def main(argv=None):
         repo = Repository(args.collection)
         if args.push_site:
             target, release, changes, renumbered, refresh = push_site(
-                repo, args.push_site, include_pdfs=not args.html_only, apply=args.apply
+                repo, args.push_site, include_pdfs=not args.html_only,
+                include_api=args.include_api, apply=args.apply
             )
             for old, new in renumbered:
                 print(f"Incoming article ID {old} → {new}")
@@ -1283,6 +1322,7 @@ def main(argv=None):
                 repo,
                 args.publish_site,
                 include_pdfs=not args.html_only,
+                include_api=args.include_api,
                 apply=args.apply,
             )
             print(f"Destination: {target}")
@@ -1364,8 +1404,14 @@ def main(argv=None):
                     f"Preview only: {old} → {new}. Stop KB Forge, back up the collection, then rerun with --force to apply."
                 )
             return 0
+        if package_export:
+            count = export_packages(
+                repo, args.output, article_id=args.export_package, include_pdfs=args.with_pdfs
+            )
+            print(f"Exported {count} article package{'s' if count != 1 else ''} to {args.output}")
+            return 0
         if args.export_site:
-            export_html(repo, args.output, include_pdfs=not args.html_only)
+            export_html(repo, args.output, include_pdfs=not args.html_only, include_api=args.include_api)
             print(args.output / "index.html")
             return 0
         if args.export_theme:

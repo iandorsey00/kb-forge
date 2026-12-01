@@ -10,10 +10,12 @@ from urllib.parse import unquote, urlsplit
 
 from .network import AddressHTTPServer, READER_HEALTH, authority, print_deployment
 from .repository import LANGUAGE, TOKEN, read_mapping
+from .site_api import api_files
 from .site_release import active_release, load_release
 
 MEDIA_TYPES = {
     ".html": "text/html; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".pdf": "application/pdf",
     ".ttf": "font/ttf",
@@ -52,6 +54,7 @@ def publication_files(manifest):
         ):
             raise ValueError("Invalid font path in the publication manifest.")
         files.add(name)
+    files.update(api_files(manifest))
     return frozenset(files)
 
 

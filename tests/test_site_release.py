@@ -59,7 +59,7 @@ class SiteReleaseTest(unittest.TestCase):
             self.assertEqual(active_release(target), first)
             self.assertEqual(list((target / "releases").iterdir()), [first_root])
 
-            _, second, _ = publish_site(repo, "preview", include_pdfs=False, apply=True)
+            _, second, _ = publish_site(repo, "preview", include_pdfs=False, include_api=True, apply=True)
             second_root, second_manifest = load_release(target, second)
             self.assertEqual(second_manifest["previous_release"], first)
             self.assertEqual(second_manifest["recent_changes"][0]["kind"], "updated")
@@ -71,6 +71,10 @@ class SiteReleaseTest(unittest.TestCase):
             clone = root / "offline"
             self.assertEqual(copy_site(repo, "preview", clone), second)
             self.assertEqual((clone / "index.html").read_text(encoding="utf-8"), index)
+            self.assertFalse((first_root / "api/v1/catalog.json").exists())
+            for name in ("catalog.json", "articles/FIELD-000002/en-US.json"):
+                relative = f"api/v1/{name}"
+                self.assertEqual((clone / relative).read_bytes(), (second_root / relative).read_bytes())
             self.assertEqual(rollback_site(repo, "preview"), (target, second, first))
             self.assertEqual(active_release(target), second)
             rollback_site(repo, "preview", apply=True)

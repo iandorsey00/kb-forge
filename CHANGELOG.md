@@ -1,5 +1,17 @@
 # Changelog · 更新日志
 
+## Unreleased · 尚未发布
+
+- Include an opt-in JSON API for published documentation, with edition hashes for incremental ingest.
+- Group the workspace catalog and published site by category, product, language, and other metadata.
+- Export Markdown editions and images as ZIP packages, with optional branded PDFs in the same download.
+
+### 简体中文
+
+- 支持为已发布文档生成可选 JSON API，并提供版本哈希以进行增量摄取。
+- 工作区目录及发布站点支持按类别、产品、语言等元数据分组。
+- 支持将 Markdown 版本和图片导出为 ZIP 文章包，并可在同一个 ZIP 中附带带品牌样式的 PDF。
+
 ## v0.11.0
 
 - Preview and apply collection-wide changes to the article ID prefix and digit count, preserving numeric values and old reservations.

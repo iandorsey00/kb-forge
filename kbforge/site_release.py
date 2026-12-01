@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from .backup import is_real_directory
 from .publishing import export_html, site_editions
+from .site_api import api_files
 from .repository import TOKEN, read_mapping
 
 RELEASE_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}")
@@ -124,12 +125,12 @@ def switch_release(target, staging, release_id):
     os.replace(pointer, target / "index.html")
 
 
-def publish_site(repo, name, *, include_pdfs=True, apply=False):
+def publish_site(repo, name, *, include_pdfs=True, include_api=False, apply=False):
     target = destination_for(repo, name)
-    return publish_to(repo, target, include_pdfs=include_pdfs, apply=apply)
+    return publish_to(repo, target, include_pdfs=include_pdfs, include_api=include_api, apply=apply)
 
 
-def publish_to(repo, target, *, include_pdfs=True, apply=False, save_source=None):
+def publish_to(repo, target, *, include_pdfs=True, include_api=False, apply=False, save_source=None):
     current = active_release(target)
     previous = load_release(target, current)[1] if current else {}
     editions = site_editions(repo, include_pdfs, strict=True)
@@ -182,6 +183,7 @@ def publish_to(repo, target, *, include_pdfs=True, apply=False, save_source=None
                 repo,
                 site,
                 include_pdfs=include_pdfs,
+                include_api=include_api,
                 release=metadata,
                 published=editions,
             )
@@ -256,6 +258,7 @@ def copy_site(repo, name, output):
         files.append(f"{stem}.html")
         if "pdf" in edition:
             files.append(f"{stem}.pdf")
+    files.extend(api_files(manifest))
     output.mkdir()
     try:
         for name in files:

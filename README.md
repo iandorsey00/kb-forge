@@ -152,6 +152,21 @@ Use **Write** for the full Markdown pane, **Split** to see the source and render
 
 For images that belong to a list item, place the cursor on the line with its list marker. KB Forge picks up the indentation. To override it, set **Indentation for list images** to the number of characters before the item text, counting the marker. For example, use 3 spaces for `1. Step` and 2 for `- Step`. For an existing attachment, enter **Alternative text for reused image** and set **Image width**, then choose **Insert**. You can also adjust a width in Markdown with `{width=60%}`. See the [Markdown example](docs/standard.md#images-links-and-branding). Validation can identify unreferenced assets if you abandon a draft.
 
+### Group articles in the catalog
+
+Use **Group by** in the workspace catalog or published site. Group by category for general browsing, product for product support, article type to find procedures or references, and language, tag, region, or country for more specific collections. The workspace also supports owner, status, and review date. An edition appears in each of its assigned groups. Search and filters narrow the results within the groups.
+
+### Export Markdown packages
+
+In the workspace, open an article and select **Publish → Download Markdown package** or **Download Markdown and PDFs**. Both include every language edition of that article. For one article or a ZIP of the whole collection's article packages, run:
+
+```sh
+python3 -m kbforge work-collection --export-package FIELD-000001 --output article.zip
+python3 -m kbforge work-collection --export-packages --with-pdfs --output article-packages.zip
+```
+
+The ZIP preserves the Markdown front matter and article images under `markdown/<id>/`. Combined exports add branded PDFs under `pdf/<id>/` and need the optional PDF dependencies. Extract `markdown/<id>/` and pass that folder to `--import-package` to move an article to a compatible collection. Copy any article-specific covers from the ZIP's `branding/` to the destination collection's branding directory. Use the bulk export to preserve links between article folders and a separate [theme export](#move-a-theme-to-another-collection) to transfer collection-wide branding. The bulk export includes drafts and retired editions. Share the ZIP with the same care you would use for a source collection.
+
 ### Export published PDFs to a folder
 
 ```sh
@@ -169,6 +184,10 @@ python3 -m kbforge work-collection --export-site --output published-site
 Install the PDF dependencies above and use a new output directory. The output includes an index, a shared stylesheet, a `manifest.json` listing edition IDs, languages, revisions, and relative output paths, and a branded HTML page and PDF for each published language edition. Each edition's files sit side by side at `articles/<id>/<language>.html` and `articles/<id>/<language>.pdf`, relative to the output directory. The homepage is `index.html` at the root, and both it and each article page offer a PDF download named `<id> <title>.pdf`. The homepage searches published article text, titles, IDs, and tags with no server or network connection. In the KB Forge workspace, use the navigation search box or the catalog to search article text and metadata, including drafts. Images are embedded in the HTML, and site links are relative. Open `index.html` locally or copy the entire output directory to a static web host.
 
 If PDF generation fails, the export reports the article ID and language and removes the incomplete output. Chinese PDFs require a font with the needed glyphs. Use `--export-site --html-only` to omit PDFs and their links. HTML-only exports need FontTools when using custom web fonts, and can run without ReportLab or pypdf.
+
+### Published documentation API
+
+Add `--include-api` when exporting or publishing a site to make its published editions available as JSON. See the [API guide](docs/api.md) for the Windows smoke test, endpoint and field reference, access policy, and incremental ingest workflow.
 
 ### Publish and roll back a site
 

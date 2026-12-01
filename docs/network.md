@@ -8,7 +8,7 @@ English · [简体中文](network.zh-CN.md)
 | LAN | An explicitly selected IP address or interface, port 8766 for the reader or 8765 for the workspace by default | Share a published site or explicitly enable the full workspace on an access-controlled LAN. |
 | Server | An explicitly selected IP address or interface, port 8766 by default | Use a same-host reverse proxy for HTTPS and authenticated reading. Direct anonymous HTTP is also available by explicit configuration. |
 
-A reader runs separately from the authoring workspace. It serves the same HTML, search, images, fonts, and optional PDFs produced by [site export](../README.md#export-a-static-site). Use the workspace to author, validate and administer the collection, and publish when the material is ready to share. Clients need a browser only.
+A reader runs separately from the authoring workspace. It serves the same HTML, search, images, fonts, and optional PDFs produced by [site export](../README.md#export-a-static-site). Use the workspace to author, validate and administer the collection, and publish when the material is ready to share. Browsers can read the published site. Add the optional [published documentation API](api.md) for machine ingest under the same access policy.
 
 ## Quick start on a LAN
 
