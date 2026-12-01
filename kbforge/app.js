@@ -19,6 +19,222 @@ if (updatesLink) {
     document.addEventListener("visibilitychange", refreshUpdateLabel);
 }
 
+const catalogFilters = document.querySelector("#catalog-filters");
+if (catalogFilters) {
+    catalogFilters.elements.group.addEventListener("change", () => catalogFilters.requestSubmit());
+}
+
+const classificationFields = document.querySelectorAll(".classification-field");
+if (classificationFields.length) {
+    const form = classificationFields[0].querySelector("input").form;
+    const format = document.createElement("input");
+    format.type = "hidden";
+    format.name = "classification_format";
+    format.value = "json";
+    form.append(format);
+    for (const field of classificationFields) setupClassificationField(field, form);
+}
+
+function decodeClassificationValues(value) {
+    try {
+        const values = JSON.parse(value);
+        if (Array.isArray(values) && values.every(item => typeof item === "string")) return values;
+    } catch {
+        // Drafts saved before the chip editor used comma-separated values.
+    }
+    return value.split(",").map(item => item.trim()).filter(Boolean);
+}
+
+function setupClassificationField(root, form) {
+    const field = root.querySelector("input");
+    const label = root.querySelector("label");
+    const choices = JSON.parse(root.dataset.choices);
+    const aliases = new Map(Object.entries(JSON.parse(root.dataset.aliases)));
+    const key = value => value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+    const canonical = value => aliases.get(key(value)) ?? value.trim();
+    const unique = values => {
+        const names = new Map();
+        for (const value of values) {
+            const label = canonical(value);
+            const normalized = key(label);
+            if (normalized && !names.has(normalized)) names.set(normalized, label);
+        }
+        return names;
+    };
+
+    const control = document.createElement("div");
+    control.className = "classification-control";
+    const chips = document.createElement("ul");
+    chips.className = "classification-chips";
+    chips.setAttribute("aria-label", label.textContent + " selected values");
+    const input = document.createElement("input");
+    input.id = field.id + "-input";
+    input.autocomplete = "off";
+    input.placeholder = "Type or select a value";
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-autocomplete", "list");
+    const suggestions = document.createElement("ul");
+    suggestions.className = "classification-options";
+    suggestions.id = field.id + "-suggestions";
+    suggestions.setAttribute("role", "listbox");
+    suggestions.setAttribute("aria-label", label.textContent + " suggestions");
+    input.setAttribute("aria-controls", suggestions.id);
+    label.htmlFor = input.id;
+    field.type = "hidden";
+    control.append(chips, input, suggestions);
+    root.append(control);
+
+    let stored = JSON.parse(root.dataset.values);
+    let selected = unique(stored);
+    let offered = [];
+    let active = -1;
+
+    function hideOptions() {
+        suggestions.hidden = true;
+        active = -1;
+        input.setAttribute("aria-expanded", "false");
+        input.removeAttribute("aria-activedescendant");
+    }
+
+    function renderChips() {
+        chips.hidden = !selected.size;
+        chips.replaceChildren(...Array.from(selected, ([name, value]) => {
+            const item = document.createElement("li");
+            const button = document.createElement("button");
+            button.type = "button";
+            button.dataset.value = name;
+            button.setAttribute("aria-label", "Remove " + value);
+            button.textContent = "×";
+            item.append(value, button);
+            return item;
+        }));
+    }
+
+    function sync(pending = false) {
+        const items = pending && input.value.trim()
+            ? [...unique([...selected.values(), input.value]).values()]
+            : stored;
+        const serialized = JSON.stringify(items);
+        if (serialized === field.value) return;
+        field.value = serialized;
+        field.dispatchEvent(new Event("input", {bubbles: true}));
+    }
+
+    function add(values) {
+        const next = unique([...selected.values(), ...values]);
+        input.value = "";
+        if (next.size !== selected.size) {
+            selected = next;
+            stored = [...selected.values()];
+            renderChips();
+        }
+        sync();
+        hideOptions();
+    }
+
+    function offer() {
+        const query = key(input.value);
+        const aliasMatches = new Set(
+            [...aliases].filter(([alias]) => alias.includes(query)).map(([, label]) => key(label))
+        );
+        offered = choices.filter(value => {
+            const name = key(value);
+            return !selected.has(name) && (name.includes(query) || aliasMatches.has(name));
+        }).slice(0, 8).map(value => ({value, title: value}));
+        const typed = canonical(input.value);
+        const name = key(typed);
+        if (query && !selected.has(name) && !choices.some(choice => key(choice) === name)) {
+            offered.push({value: typed, title: "Add “" + typed + "”"});
+        }
+        hideOptions();
+        suggestions.replaceChildren(...offered.map(({title}, index) => {
+            const option = document.createElement("li");
+            option.id = suggestions.id + "-" + index;
+            option.dataset.index = index;
+            option.setAttribute("role", "option");
+            option.setAttribute("aria-selected", "false");
+            option.textContent = title;
+            return option;
+        }));
+        suggestions.hidden = !offered.length;
+        input.setAttribute("aria-expanded", String(!suggestions.hidden));
+    }
+
+    function move(direction) {
+        if (suggestions.hidden) offer();
+        if (!offered.length) return;
+        suggestions.children[active]?.setAttribute("aria-selected", "false");
+        active = active < 0 && direction === -1
+            ? offered.length - 1
+            : (active + direction + offered.length) % offered.length;
+        const target = suggestions.children[active];
+        target.setAttribute("aria-selected", "true");
+        input.setAttribute("aria-activedescendant", target.id);
+        target.scrollIntoView({block: "nearest"});
+    }
+
+    input.addEventListener("focus", offer);
+    input.addEventListener("input", event => {
+        if (event.isComposing) return;
+        if (input.value.includes(",")) {
+            add(input.value.split(","));
+        } else {
+            sync(true);
+            offer();
+        }
+    });
+    input.addEventListener("paste", event => {
+        const pasted = event.clipboardData.getData("text");
+        if (!/[,\r\n]/.test(pasted)) return;
+        event.preventDefault();
+        input.setRangeText(pasted.replace(/[\r\n]+/g, ","));
+        add(input.value.split(","));
+    });
+    input.addEventListener("keydown", event => {
+        if (event.isComposing) return;
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            move(event.key === "ArrowDown" ? 1 : -1);
+        } else if (event.key === "Escape" && !suggestions.hidden) {
+            event.preventDefault();
+            hideOptions();
+        } else if (event.key === "Enter" && (input.value.trim() || active !== -1)) {
+            event.preventDefault();
+            add([active === -1 ? input.value : offered[active].value]);
+        }
+    });
+    suggestions.addEventListener("pointerdown", event => event.preventDefault());
+    suggestions.addEventListener("click", event => {
+        const option = event.target.closest("[data-index]");
+        if (option) add([offered[option.dataset.index].value]);
+    });
+    chips.addEventListener("click", event => {
+        const button = event.target.closest("button[data-value]");
+        if (!button) return;
+        selected.delete(button.dataset.value);
+        stored = [...selected.values()];
+        input.focus();
+        renderChips();
+        sync(true);
+    });
+    root.addEventListener("focusout", event => {
+        if (!root.contains(event.relatedTarget)) add([input.value]);
+    });
+    form.addEventListener("submit", () => add([input.value]), {capture: true});
+    form.addEventListener("kbforge:restore-draft", () => {
+        stored = decodeClassificationValues(field.value);
+        selected = unique(stored);
+        input.value = "";
+        field.value = JSON.stringify(stored);
+        renderChips();
+        hideOptions();
+    });
+
+    field.value = JSON.stringify(stored);
+    renderChips();
+    hideOptions();
+}
+
 const editor = document.querySelector("#article-editor");
 const body = editor?.elements.body;
 const save = document.querySelector("#editor-save");

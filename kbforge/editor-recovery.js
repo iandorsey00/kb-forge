@@ -11,7 +11,7 @@ function setupDraftRecovery(form) {
     const reviewFields = document.querySelector("#recovery-fields");
     const storageStatus = document.querySelector("#recovery-storage-status");
     const snapshot = () => Object.fromEntries(
-        [...new FormData(form)].filter(([name]) => name !== "_token" && name !== "fingerprint")
+        [...new FormData(form)].filter(([name]) => !["_token", "fingerprint", "classification_format"].includes(name))
     );
     const initial = snapshot();
     let key = prefix + crypto.randomUUID();
@@ -67,9 +67,12 @@ function setupDraftRecovery(form) {
             if (name === "body") continue;
             const label = document.createElement("dt");
             const field = Object.hasOwn(initial, name) ? form.elements.namedItem(name) : null;
-            label.textContent = field?.labels?.[0]?.childNodes[0]?.textContent?.trim() || name;
+            const classification = field?.closest(".classification-field");
+            label.textContent = classification?.querySelector("label")?.textContent
+                || field?.labels?.[0]?.childNodes[0]?.textContent?.trim() || name;
             const text = document.createElement("dd");
-            text.textContent = value || "(empty)";
+            const displayValue = classification ? decodeClassificationValues(value).join(", ") : value;
+            text.textContent = displayValue || "(empty)";
             reviewFields.append(label, text);
         }
         review.open = restore.hidden;
@@ -116,6 +119,7 @@ function setupDraftRecovery(form) {
         for (const [name, original] of Object.entries(initial)) {
             form.elements.namedItem(name).value = draft.fields[name] ?? original;
         }
+        form.dispatchEvent(new Event("kbforge:restore-draft"));
         form.elements.body.dispatchEvent(new Event("input", {bubbles: true}));
         if (checkpoint()) {
             try {

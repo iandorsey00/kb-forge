@@ -1,5 +1,15 @@
 # Changelog · 更新日志
 
+## v0.13.0
+
+- Apply catalog grouping immediately, support a collection default, and consolidate category names with configurable aliases.
+- Select categories, products, regions, countries, and tags with autocomplete and removable chips in the workspace.
+
+### 简体中文
+
+- 更改目录分组立即生效，支持设置知识库的默认分组，并通过可配置别名统一类别名称。
+- 在工作区中通过自动补全选择类别、产品、地区、国家和标签，并可单独移除已选值。
+
 ## v0.12.0
 
 - Include an opt-in JSON API for published documentation, with edition hashes for incremental ingest.

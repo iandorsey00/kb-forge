@@ -17,7 +17,7 @@ from tempfile import TemporaryFile
 from urllib.parse import parse_qs, quote, urlsplit
 
 from .backup import backup_collections, backup_schedule, run_scheduled_backup
-from .catalog import PUBLIC_GROUPS, group_values
+from .catalog import PUBLIC_GROUPS, WORKSPACE_GROUPS, category_search_text, clean_category, group_values
 from .package import export_packages, import_package, write_packages
 from .network import (
     AddressHTTPServer,
@@ -400,9 +400,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def catalog(self, values):
         rows = []
-        group = values.get("group", "")
+        group = values.get("group", self.repo.default_group)
         group_fields = {field: labels[0] for field, labels in PUBLIC_GROUPS.items()}
-        group_fields.update(owner="Owner", status="Status", review_on="Review date")
+        group_fields.update(WORKSPACE_GROUPS)
         query = values.get("q", "").casefold().split()
         for path, meta, body, error in self.repo.scan():
             if error:
@@ -422,7 +422,9 @@ class Handler(BaseHTTPRequestHandler):
                     *LIST_FIELDS,
                 )
             )
-            searchable = f"{searchable} {path.parent.name} {body}".casefold()
+            categories = group_values(meta, "categories", self.repo.category_aliases)
+            category_text = category_search_text(categories, self.repo.category_aliases)
+            searchable = f"{searchable} {path.parent.name} {body} {category_text}".casefold()
             if not all(term in searchable for term in query):
                 continue
             if any(
@@ -470,7 +472,7 @@ class Handler(BaseHTTPRequestHandler):
         if group in group_fields and rows:
             groups = {}
             for row, (_, meta) in zip(rendered_rows, rows):
-                for label in group_values(meta, group) or ("",):
+                for label in group_values(meta, group, self.repo.category_aliases) or ("",):
                     groups.setdefault(label.casefold(), (label, []))[1].append(row)
             sections = []
             for key in sorted(groups, key=lambda key: (not key, key)):
@@ -501,35 +503,53 @@ class Handler(BaseHTTPRequestHandler):
                 values.get("status"),
                 "All statuses",
             )
-            + select("group", "Group by", group_fields.items(), group, "None")
+            + select("group", "Group by", [("none", "None"), *group_fields.items()], group)
             + select("sort", "Sort by", sort_options.items(), sort)
         )
         self.page(
             "Article catalog",
-            f"""<h1>Article catalog</h1><form><div class="grid">{filters}</div>
+            f"""<h1>Article catalog</h1><form id="catalog-filters"><div class="grid">{filters}</div>
 <button>Search</button></form>
 <div class="catalog-results">{results}</div>""",
         )
 
-    def standard_metadata_fields(self, metadata, names, *, form_id=""):
+    def classification_suggestions(self, rows):
+        choices = {name: {} for name in LIST_FIELDS}
+        for label in self.repo.category_aliases.values():
+            choices["categories"][clean_category(label).casefold()] = label
+        for _, metadata in rows:
+            for name, options in choices.items():
+                for label in group_values(metadata, name, self.repo.category_aliases):
+                    options.setdefault(label.casefold(), label)
+        return {name: [options[key] for key in sorted(options)] for name, options in choices.items()}
+
+    def standard_metadata_fields(self, metadata, names, *, form_id="", suggestions=None):
         fields = []
         for name in names:
             label = FIELDS[name]
             value = metadata.get(name, "")
             if name in LIST_FIELDS:
-                label += " (comma separated)"
-                if isinstance(value, list):
-                    value = ", ".join(map(str, value))
-            fields.append(
-                field(
+                values = value if isinstance(value, list) else [value]
+                values = [item for item in values if isinstance(item, str) and item.strip()]
+                form = f' form="{form_id}"' if form_id else ""
+                aliases = self.repo.category_aliases if name == "categories" else {}
+                fields.append(
+                    f'<div class="classification-field" data-values="{esc(json.dumps(values))}" '
+                    f'data-choices="{esc(json.dumps(suggestions[name]))}" '
+                    f'data-aliases="{esc(json.dumps(aliases))}">'
+                    f'<label for="field-{name}">{label}</label>'
+                    f'<input id="field-{name}" name="{name}" value="{esc(", ".join(values))}"{form}>'
+                    '<noscript><small>Separate values with commas.</small></noscript></div>'
+                )
+            else:
+                fields.append(field(
                     name,
                     label,
                     value,
                     "date" if name == "review_on" else "text",
                     name in ("title", "owner"),
                     form_id=form_id,
-                )
-            )
+                ))
         return "".join(fields)
 
     def related_field(self, metadata, *, form_id=""):
@@ -598,6 +618,17 @@ class Handler(BaseHTTPRequestHandler):
     def submitted_metadata(self, values):
         metadata = {key: values.get(key, "").strip() for key in FIELDS}
         for key in (*LIST_FIELDS, "related"):
+            if key in LIST_FIELDS and key in values and values.get("classification_format") == "json":
+                try:
+                    items = json.loads(values[key])
+                except json.JSONDecodeError:
+                    raise ValueError(f"Invalid {FIELDS[key].lower()} list.") from None
+                if not isinstance(items, list) or not all(
+                    isinstance(item, str) and item.strip() for item in items
+                ):
+                    raise ValueError(f"Invalid {FIELDS[key].lower()} list.")
+                metadata[key] = items
+                continue
             metadata[key] = list(
                 dict.fromkeys(
                     item.strip()
@@ -615,7 +646,13 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Use YYYY-MM-DD for the review date.")
         return metadata
 
+    def normalize_classification(self, metadata, previous):
+        for name in LIST_FIELDS:
+            if metadata[name] != previous.get(name, []):
+                metadata[name] = list(group_values(metadata, name, self.repo.category_aliases))
+
     def create_form(self, _):
+        rows = catalog_rows(self.repo)
         languages = select(
             "language",
             "Language",
@@ -634,7 +671,7 @@ class Handler(BaseHTTPRequestHandler):
                 f"{path.parent.name}/{path.stem}",
                 f"{meta.get('title', path.stem)} ({path.parent.name}, {path.stem})",
             )
-            for path, meta in catalog_rows(self.repo)
+            for path, meta in rows
             if "translation_of" not in meta
         ]
         translation = select(
@@ -642,7 +679,8 @@ class Handler(BaseHTTPRequestHandler):
         )
         details = self.standard_metadata_fields({}, ("title", "owner"))
         optional = self.standard_metadata_fields(
-            {}, ("description", "review_on", *LIST_FIELDS)
+            {}, ("description", "review_on", *LIST_FIELDS),
+            suggestions=self.classification_suggestions(rows),
         ) + self.related_field({})
         custom = self.custom_metadata_fields({}, creating=True)
         custom_section = (
@@ -677,6 +715,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def create(self, values):
         metadata = self.submitted_metadata(values)
+        self.normalize_classification(metadata, {})
         metadata.update(self.submitted_custom_metadata(values))
         metadata.update(
             language=values.get("language", ""), type=values.get("type", "")
@@ -757,7 +796,10 @@ class Handler(BaseHTTPRequestHandler):
         basics = self.standard_metadata_fields(
             metadata, ("title", "description", "owner", "review_on"), form_id=form_id
         )
-        classification = self.standard_metadata_fields(metadata, LIST_FIELDS, form_id=form_id)
+        classification = self.standard_metadata_fields(
+            metadata, LIST_FIELDS, form_id=form_id,
+            suggestions=self.classification_suggestions(catalog_rows(self.repo)),
+        )
         custom = self.custom_metadata_fields(metadata, form_id=form_id)
         custom_section = (
             f'<details class="editor-card"><summary>Custom metadata</summary>'
@@ -874,6 +916,7 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
                 )
             metadata, body = parse_article(data.decode("utf-8"))
             updates = self.submitted_metadata(values)
+            self.normalize_classification(updates, metadata)
             if (
                 values.get("status") not in STATUSES
                 or values.get("type") not in self.repo.templates

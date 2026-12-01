@@ -36,6 +36,28 @@
 
 模板规定必须出现的 Markdown 二级标题。可为不同语言配置不同的标题，参见演示配置。校验会检查结构、日期、译文状态和文件引用。发布前应核实技术步骤以及译文含义。
 
+### 目录分组和类别别名
+
+工作区和发布站点默认按类别分组。可在 `kbforge.yaml` 中合并可选的顶层 `catalog` 对象，以更改默认分组或合并类别名称的不同写法。
+
+```json
+{
+  "catalog": {
+    "default_group": "categories",
+    "category_aliases": {
+      "Room displays": ["Display screens", "Room monitors"],
+      "Cabling": []
+    }
+  }
+}
+```
+
+可选值为 `categories`、`products`、`type`、`language`、`tags`、`regions`、`countries` 或 `none`。工作区也可使用 `owner`、`status` 和 `review_on`。这些值设为默认时，发布站点仍按类别分组。读者和编辑仍可为当前视图选择其他分组。
+
+`category_aliases` 的每个键都是要显示的类别名称，其列表包含其他写法。匹配时忽略大小写和多余空白。每个名称或别名只能归属一个类别。空列表可将类别加入编辑器建议，建议也会包含已有的类别名称。在文章编辑器中输入内容即可筛选建议，然后选择现有值，或按 Enter 添加新值。粘贴用英文逗号分隔的列表可一次添加多个值。选定的类别、产品、地区、国家或标签旁都会显示移除按钮。
+
+重启工作区并重新导出站点即可应用设置。搜索可匹配类别名称和别名。在工作区创建文章或修改类别字段时，会保存选定的类别名称。现有 Markdown 可以保留原来的类别值。使用 `--include-api` 重新导出后，发布 API 的 `groups.categories` 返回选定的类别名称。
+
 ### 自定义元数据字段
 
 在知识库的 `kbforge.yaml` 中添加可选的顶层对象 `metadata_fields`。将以下示例合并到现有配置中，然后重启 KB Forge。

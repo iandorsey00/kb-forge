@@ -24,7 +24,7 @@ from kbforge.network import (
 )
 from kbforge.publishing import export_html
 from kbforge.reader import PublishedSite, ReaderServer
-from kbforge.repository import Repository, load_article, save_article
+from kbforge.repository import Repository, load_article, save_article, write_json
 from kbforge.site_release import landing_page
 
 
@@ -335,11 +335,16 @@ class ReaderTest(unittest.TestCase):
         collection = self.root / "collection"
         shutil.copytree(EXAMPLE, collection)
         repo = Repository(collection)
+        repo.config["catalog"] = {
+            "default_group": "language",
+            "category_aliases": {"Hardware": ["Equipment"]},
+        }
+        write_json(collection / "kbforge.yaml", repo.config)
         article = repo.article_path("FIELD-000001", "en-US")
         metadata, body = load_article(article)
         save_article(
             article,
-            {**metadata, "owner": "Fictional private field", "categories": ["Hardware", "Setup"]},
+            {**metadata, "owner": "Fictional private field", "categories": ["Equipment", "Hardware", "Setup"]},
             body,
             raw_body=True,
         )
@@ -353,6 +358,7 @@ class ReaderTest(unittest.TestCase):
             ]), 0)
 
         with running(self.listener(site)) as server:
+            self.assertIn(b'<option value="language" selected>Language</option>', request(server, "/")[2])
             status, headers, data = request(server, "/api/v1/catalog.json")
             self.assertEqual(status, 200)
             self.assertEqual(headers["Content-Type"], "application/json; charset=utf-8")
@@ -372,6 +378,7 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(sha256(data).hexdigest(), edition["sha256"])
             record = json.loads(data)
             self.assertIn("No signal", record["text"])
+            self.assertEqual(record["groups"]["categories"], ["Hardware", "Setup"])
             self.assertNotIn("Fictional private field", data.decode())
             self.assertEqual(record["html"], "articles/FIELD-000001/en-US.html")
             for article in ("FIELD-000003/zh-CN", "FIELD-000004/en-US"):

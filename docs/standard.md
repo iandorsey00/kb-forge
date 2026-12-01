@@ -36,6 +36,28 @@ Use UTF-8. Configuration, the registry, and front matter use JSON object syntax,
 
 A template specifies the required second-level Markdown headings. Heading names can be configured separately for each language, as shown in the demo configuration. The validator checks structure, date and translation status, and file references. Review the technical steps and the meaning of the translation before publishing.
 
+### Catalog grouping and category aliases
+
+The workspace and published site open grouped by category. To change the default or consolidate category names, merge an optional top-level `catalog` object into `kbforge.yaml`.
+
+```json
+{
+  "catalog": {
+    "default_group": "categories",
+    "category_aliases": {
+      "Room displays": ["Display screens", "Room monitors"],
+      "Cabling": []
+    }
+  }
+}
+```
+
+Use `categories`, `products`, `type`, `language`, `tags`, `regions`, `countries`, or `none`. The workspace also accepts `owner`, `status`, and `review_on`. When one of these is selected as the default, the published site opens grouped by category. Readers and editors can still choose another grouping for the current view.
+
+Each key under `category_aliases` is the category name to display. Its list contains alternate names. Matching ignores case and extra whitespace. Each name or alias can belong to one category. An empty list adds a category to the editor suggestions, which also include existing category names. In the article editor, type to filter suggestions and select an existing value, or press Enter to add a new value. Paste comma-separated values to add several at once. Each selected category, product, region, country, or tag appears with a Remove button.
+
+Restart the workspace and export the site again to apply the settings. Search matches both the chosen name and its aliases. The workspace saves the chosen names when you create an article or change its Categories field. Existing Markdown can keep its original category values. The published API reports the chosen names in `groups.categories` after an export with `--include-api`.
+
 ### Custom metadata fields
 
 Add an optional top-level `metadata_fields` object to the collection's `kbforge.yaml`. Merge this example into the existing configuration and restart KB Forge.

@@ -154,7 +154,7 @@ For images that belong to a list item, place the cursor on the line with its lis
 
 ### Group articles in the catalog
 
-Use **Group by** in the workspace catalog or published site. Group by category for general browsing, product for product support, article type to find procedures or references, and language, tag, region, or country for more specific collections. The workspace also supports owner, status, and review date. An edition appears in each of its assigned groups. Search and filters narrow the results within the groups.
+Use **Group by** in the workspace catalog or published site. Group by category for general browsing, product for product support, article type to find procedures or references, and language, tag, region, or country for more specific collections. The workspace also supports owner, status, and review date. An edition appears in each of its assigned groups. Changing the grouping applies immediately and keeps the current search and filters. The catalog opens grouped by category by default. Configure another default and consolidate alternate names in [Catalog grouping and category aliases](docs/standard.md#catalog-grouping-and-category-aliases).
 
 ### Export Markdown packages
 

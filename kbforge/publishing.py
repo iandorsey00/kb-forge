@@ -16,7 +16,7 @@ import subprocess
 from unicodedata import normalize
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
-from .catalog import PUBLIC_GROUPS, public_groups
+from .catalog import DEFAULT_GROUP, PUBLIC_GROUPS, WORKSPACE_GROUPS, category_search_text, public_groups
 from .pdf import IMAGE_SUFFIXES, export_pdf, pdf_available, pdf_filename, pdf_theme, theme_asset
 from .fonts import font_notices, web_fonts
 from .site_api import API_VERSION, CATALOG_PATH, write_catalog, write_document
@@ -456,7 +456,7 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
             metadata, body = article
             if metadata.get("status") != "published":
                 raise ValueError(f"{path.parent.name} changed during export. Publish again after editing.")
-            groups = public_groups({**metadata, "language": language})
+            groups = public_groups({**metadata, "language": language}, repo.category_aliases)
             if include_pdfs:
                 pdf_path = output.with_suffix(".pdf")
                 try:
@@ -488,8 +488,9 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
                 )
             visible = SearchText()
             visible.feed(article_html)
+            category_text = category_search_text(groups["categories"], repo.category_aliases)
             search_text = " ".join(
-                [*visible.parts, edition["id"], language]
+                [*visible.parts, edition["id"], language, category_text]
                 + [str(metadata.get(key, "")) for key in LIST_FIELDS]
             )
             description = metadata.get("description")
@@ -556,16 +557,17 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
         group_label, all_articles, unspecified = (
             ("分组方式", "不分组", "未指定") if chinese else ("Group by", "None", "Unspecified")
         )
-        group_options = "".join(
-            f'<option value="{field}">{esc(labels[int(chinese)])}</option>'
-            for field, labels in PUBLIC_GROUPS.items()
-        )
+        default_group = DEFAULT_GROUP if repo.default_group in WORKSPACE_GROUPS else repo.default_group
+        group_options = []
+        for field, labels in PUBLIC_GROUPS.items():
+            selected = " selected" if field == default_group else ""
+            group_options.append(f'<option value="{field}"{selected}>{esc(labels[int(chinese)])}</option>')
         search = f'''<form id="reader-search" class="reader-search" role="search" hidden>
 <label for="reader-query">{search_label}</label>
 <input id="reader-query" type="search" placeholder="{placeholder}">
 <label for="reader-group">{group_label}</label>
 <select id="reader-group" data-unspecified="{unspecified}">
-<option value="">{all_articles}</option>{group_options}</select>
+<option value="">{all_articles}</option>{"".join(group_options)}</select>
 <p role="status" data-count="{result_count}" data-empty="{empty}"></p></form>'''
         content = (
             f'<header class="reader-hero">{logo}<h1>{esc(name)}</h1>{search if entries else ""}</header>'

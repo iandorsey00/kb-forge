@@ -51,11 +51,26 @@ class WorkflowTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, name):
                     Repository(self.root)
 
+    def test_invalid_catalog_settings(self):
+        for settings, message in (
+            ([], "catalog must be an object"),
+            ({"default_group": []}, "catalog.default_group"),
+            ({"category_aliases": {"Hardware": "Equipment"}}, "array of aliases"),
+            ({"category_aliases": {"Hardware": ["Equipment"], "equipment": []}}, "more than one category"),
+        ):
+            with self.subTest(settings=settings):
+                write_json(self.root / "kbforge.yaml", {**self.repo.config, "catalog": settings})
+                with self.assertRaisesRegex(ValueError, message):
+                    Repository(self.root)
+
     def test_article_workflow_over_http(self):
         self.repo.config["metadata_fields"] = {
             "internal": {"type": "boolean", "label": "Internal", "default": False},
             "legacy_id": {"type": "integer", "default": 0},
             "audience": {"type": "string"},
+        }
+        self.repo.config["catalog"] = {
+            "category_aliases": {"Hardware demo": ["Demo hardware", "Demo devices"]},
         }
         write_json(self.root / "kbforge.yaml", self.repo.config)
         self.repo = Repository(self.root)
@@ -130,11 +145,18 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(get("/update-status"), "Updates")
         article = self.repo.article_path("FIELD-000001", "en-US")
         metadata, body = load_article(article)
-        save_article(article, {**metadata, "categories": ["Hardware demo", "Setup demo"]}, body, raw_body=True)
-        groups = get("/catalog?group=categories&q=FIELD-000001&language=en-US")
+        save_article(article, {**metadata, "categories": ["demo  hardware", "Hardware demo", "Setup demo"]}, body, raw_body=True)
+        groups = get("/catalog?q=demo+devices&language=en-US")
+        self.assertIn('<option value="categories" selected>Category</option>', groups)
         self.assertIn('<h2>Hardware demo</h2>', groups)
         self.assertIn('<h2>Setup demo</h2>', groups)
+        self.assertNotIn('<h2>demo  hardware</h2>', groups)
         self.assertEqual(groups.count('href="/article?id=FIELD-000001&amp;language=en-US"'), 2)
+        self.assertEqual(load_article(article)[0]["categories"][0], "demo  hardware")
+        flat = get("/catalog?group=none&q=demo+devices&language=en-US")
+        self.assertIn('<option value="none" selected>None</option>', flat)
+        self.assertNotIn('class="catalog-group"', flat)
+        self.assertEqual(flat.count('href="/article?id=FIELD-000001&amp;language=en-US"'), 1)
         publish = get("/publish?id=FIELD-000001&language=en-US")
         self.assertIn("Download Markdown package", publish)
         headers, zip_data = request("GET", "/package?id=FIELD-000001", binary=True)
@@ -143,6 +165,12 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn("markdown/FIELD-000001/zh-CN.md", archive.namelist())
         create_form = get("/create")
         self.assertIn("Create draft", create_form)
+        self.assertEqual(create_form.count('class="classification-field"'), 5)
+        self.assertIn('id="field-categories" name="categories" value=""', create_form)
+        self.assertIn('&quot;Hardware demo&quot;', create_form)
+        self.assertIn('&quot;Setup demo&quot;', create_form)
+        self.assertIn('&quot;demo devices&quot;: &quot;Hardware demo&quot;', create_form)
+        self.assertIn('Separate values with commas.', create_form)
         self.assertIn("Additional details", create_form)
         self.assertIn("Custom metadata", create_form)
         self.assertIn('Internal<select name="custom.internal">', create_form)
@@ -164,6 +192,7 @@ class WorkflowTest(unittest.TestCase):
             language="en-US",
             type="procedure",
             tags="field-test",
+            categories=" Demo devices, hardware demo, Other ",
             review_on="2030-06-01",
             **{"custom.audience": "Field technicians"},
         )
@@ -174,6 +203,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertIs(type(metadata["legacy_id"]), int)
         self.assertEqual(metadata["legacy_id"], 0)
         self.assertEqual(metadata["audience"], "Field technicians")
+        self.assertEqual(metadata["categories"], ["Hardware demo", "Other"])
         metadata["external_reference"] = {"id": 37}
         save_article(path, metadata, body)
         query = "?id=FIELD-000005&language=en-US"
@@ -192,6 +222,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('<pre class="text"><code>  aligned', preview)
         self.assertEqual(path.read_bytes(), saved)
         fingerprint = re.search(r'name="fingerprint" value="([a-f0-9]+)"', editor)[1]
+        invalid = request(
+            "POST", "/edit" + query,
+            urlencode({"_token": "test-token", "fingerprint": fingerprint,
+                       "classification_format": "json", "products": "{}"}).encode(),
+            status=400,
+        )
+        self.assertIn("Invalid products list.", invalid)
+        self.assertEqual(path.read_bytes(), saved)
         rendered = post(
             "/edit" + query,
             fingerprint=fingerprint,
@@ -199,7 +237,10 @@ class WorkflowTest(unittest.TestCase):
             owner="Operations",
             type="procedure",
             status="published",
-            tags="field-test",
+            classification_format="json",
+            tags=json.dumps(["field-test", "FIELD-TEST"]),
+            categories=json.dumps(["Demo devices", "Hardware demo", "Other"]),
+            products=json.dumps(["Monitor, 75 inch"]),
             review_on="2030-06-01",
             body="## Purpose\n\nShow a table.\n\n## Steps\n\n| A | B |\n|---|---|\n| 1 | 2 |",
             **{"custom.internal": "", "custom.legacy_id": "37"},
@@ -210,6 +251,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(metadata["legacy_id"], 37)
         self.assertEqual(metadata["audience"], "Field technicians")
         self.assertEqual(metadata["external_reference"], {"id": 37})
+        self.assertEqual(metadata["tags"], ["field-test"])
+        self.assertEqual(metadata["categories"], ["Hardware demo", "Other"])
+        self.assertEqual(metadata["products"], ["Monitor, 75 inch"])
         save_article(path, {**metadata, "legacy_id": True}, body)
         self.assertIn(
             (
@@ -232,7 +276,7 @@ class WorkflowTest(unittest.TestCase):
                 alt="Example screen",
             )
         self.assertIn("New field procedure", get("/catalog?q=field-test"))
-        descending = get("/catalog?language=en-US&sort=number-desc")
+        descending = get("/catalog?language=en-US&group=none&sort=number-desc")
         self.assertLess(descending.index("FIELD-000005"), descending.index("FIELD-000001"))
         self.assertIn("New field procedure", get("/catalog?q=show+a+table"))
         self.assertNotIn("New field procedure", get("/catalog?q=unmatched"))
@@ -385,12 +429,19 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('<img src="data:image/png;base64,', index)
         self.assertIn('href="articles/FIELD-000001/zh-CN.html"', index)
         self.assertIn('id="reader-search"', index)
+        self.assertIn('<option value="categories" selected>Category</option>', index)
         self.assertIn("Confirm the input number", index)
         self.assertNotIn("FIELD-000004", index)
         page = (destination / "articles/FIELD-000001/en-US.html").read_text(
             encoding="utf-8"
         )
         self.assertIn('href="../FIELD-000002/en-US.html"', page)
+        self.repo.config["catalog"] = {"default_group": "owner"}
+        self.repo.validate_config()
+        owner_site = self.root.parent / "owner-site"
+        export_html(self.repo, owner_site, include_pdfs=False)
+        owner_index = (owner_site / "index.html").read_text(encoding="utf-8")
+        self.assertIn('<option value="categories" selected>Category</option>', owner_index)
         self.assertIn('href="../../index.html"', page)
         self.assertIn("Support Workspace", page)
         self.assertIn("Northshore Field Services", page)

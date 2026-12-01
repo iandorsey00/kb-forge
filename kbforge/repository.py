@@ -8,6 +8,8 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
+from .catalog import catalog_settings
+
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 LANGUAGE = re.compile(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*")
 ASSET = re.compile(r"[a-z0-9][a-z0-9-]*\.(?:png|jpg|gif|webp)")
@@ -256,6 +258,7 @@ class Repository:
 
     def validate_config(self):
         self.custom_fields = custom_field_definitions(self.config)
+        self.default_group, self.category_aliases = catalog_settings(self.config)
         validate_identifiers(self.config["identifiers"])
         if not self.config["languages"] or any(
             not LANGUAGE.fullmatch(language) for language in self.config["languages"]
