@@ -16,8 +16,10 @@ import subprocess
 from unicodedata import normalize
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
+from .catalog import PUBLIC_GROUPS, public_groups
 from .pdf import IMAGE_SUFFIXES, export_pdf, pdf_available, pdf_filename, pdf_theme, theme_asset
 from .fonts import font_notices, web_fonts
+from .site_api import API_VERSION, CATALOG_PATH, write_catalog, write_document
 from .repository import (
     ASSET,
     LIST_FIELDS,
@@ -54,7 +56,7 @@ class SearchText(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag == "img" and (alt := dict(attrs).get("alt")):
-            self.parts.append(alt)
+            self.parts.append(f" {alt} ")
 
 
 def article_url(path, page="article"):
@@ -174,8 +176,10 @@ def render_body(repo, path, body, link_for=article_url):
     )
 
 
-def branded_article(repo, path, link_for=article_url):
-    metadata, body = load_article(path)
+def branded_article(repo, path, link_for=article_url, *, article=None, rendered=None):
+    metadata, body = article if article is not None else load_article(path)
+    if rendered is None:
+        rendered = render_body(repo, path, body, link_for)
     brand = repo.config["branding"]
     color = brand.get("color", "")
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
@@ -249,7 +253,7 @@ def branded_article(repo, path, link_for=article_url):
 <div class="document-control">{esc(metadata.get("id", ""))} ·
 {labels[0]} {esc(metadata.get("revision", ""))} · {labels[1]} {esc(metadata.get("updated_on", ""))} ·
 {labels[2]}{status_separator}{esc(status)}</div>{byline}</header>
-{pictures["cover_image"]}{render_body(repo, path, body, link_for)}
+{pictures["cover_image"]}{rendered}
 {related_html}{pictures["footer_image"]}</article>'''
 
 
@@ -364,7 +368,7 @@ def site_editions(repo, include_pdfs, *, strict=False):
     return published
 
 
-def export_html(repo, destination, *, include_pdfs=True, release=None, published=None):
+def export_html(repo, destination, *, include_pdfs=True, include_api=False, release=None, published=None):
     """Build a portable site with relative links to articles and their PDFs."""
 
     if published is None:
@@ -404,6 +408,10 @@ def export_html(repo, destination, *, include_pdfs=True, release=None, published
         script_policy = f"; script-src 'sha256-{script_hash}'" if homepage else ""
         script = f"<script>{search_script}</script>" if homepage else ""
         layout = "reader-home" if homepage else "reader-article"
+        api_link = (
+            f'<link rel="alternate" type="application/json" href="{CATALOG_PATH}">'
+            if include_api and stylesheet == "style.css" else ""
+        )
         fonts_link = (
             f'<link rel="stylesheet" href="{esc(stylesheet.removesuffix("style.css") + "fonts.css")}">'
             if font_css and not homepage
@@ -412,7 +420,7 @@ def export_html(repo, destination, *, include_pdfs=True, release=None, published
         return f"""<!doctype html><html lang="{esc(language)}"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; img-src data:; font-src 'self'; base-uri 'none'; form-action 'none'{script_policy}">
-<title>{esc(title)}</title><link rel="stylesheet" href="{esc(stylesheet)}">{fonts_link}
+<title>{esc(title)}</title><link rel="stylesheet" href="{esc(stylesheet)}">{fonts_link}{api_link}
 </head><body class="reader-site" style="{esc(site_style)}"><main class="{layout}">{content}</main>{script}</body></html>"""
 
     if published and include_pdfs and not pdf_available():
@@ -435,6 +443,7 @@ def export_html(repo, destination, *, include_pdfs=True, release=None, published
                 (destination / "fonts" / asset).write_bytes(data)
                 assets.append(f"fonts/{asset}")
         entries = []
+        api_entries = []
         index_links = {}
         for path, edition in published.items():
             title = edition["title"]
@@ -443,10 +452,15 @@ def export_html(repo, destination, *, include_pdfs=True, release=None, published
             output.parent.mkdir(parents=True, exist_ok=True)
             article_folder = output.parent.relative_to(destination).as_posix()
             index_download = article_download = ""
+            article = load_article(path)
+            metadata, body = article
+            if metadata.get("status") != "published":
+                raise ValueError(f"{path.parent.name} changed during export. Publish again after editing.")
+            groups = public_groups({**metadata, "language": language})
             if include_pdfs:
                 pdf_path = output.with_suffix(".pdf")
                 try:
-                    pdf_path.write_bytes(export_pdf(repo, path))
+                    pdf_path.write_bytes(export_pdf(repo, path, article=article))
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     raise ValueError(
                         f"Could not export PDF for {path.parent.name} ({path.stem}): {error}"
@@ -458,12 +472,22 @@ def export_html(repo, destination, *, include_pdfs=True, release=None, published
                 filename = esc(pdf_filename(edition["id"], title))
                 index_download = f'<a class="reader-pdf" href="{esc(index_pdf)}" download="{filename}">{label}</a>'
                 article_download = f'<a class="reader-pdf" href="{esc(quote(pdf_path.name))}" download="{filename}">{label}</a>'
+
+            def article_link(other):
+                return link_for(other, article_folder)
+
+            body_html = render_body(repo, path, body, article_link)
             article_html = branded_article(
-                repo, path, lambda other: link_for(other, article_folder)
+                repo, path, article_link, article=article, rendered=body_html
             )
+            if include_api:
+                readable = SearchText()
+                readable.feed(body_html)
+                api_entries.append(
+                    write_document(destination, edition, metadata, groups, "".join(readable.parts).strip())
+                )
             visible = SearchText()
             visible.feed(article_html)
-            metadata, _ = load_article(path)
             search_text = " ".join(
                 [*visible.parts, edition["id"], language]
                 + [str(metadata.get(key, "")) for key in LIST_FIELDS]
@@ -473,7 +497,8 @@ def export_html(repo, destination, *, include_pdfs=True, release=None, published
             link = f'<a href="{esc(link_for(path))}">{esc(title)}</a>'
             index_links[edition["html"]] = link
             entries.append(
-                f'<li data-search="{esc(search_text)}"><div><h3>{link}</h3>'
+                f'<li data-search="{esc(search_text)}" data-groups="{esc(json.dumps(groups, ensure_ascii=False))}">'
+                f'<div><h3>{link}</h3>'
                 f'<span class="reader-meta">{esc(edition["id"])} · {esc(language)}</span>'
                 f"{summary}</div>{index_download}</li>"
             )
@@ -488,7 +513,8 @@ def export_html(repo, destination, *, include_pdfs=True, release=None, published
             )
         no_articles = "暂无已发布的文章。" if chinese else "No published articles."
         listing = (
-            '<ul class="reader-list">' + "".join(entries) + "</ul>"
+            '<ul id="reader-list" class="reader-list">' + "".join(entries) + "</ul>"
+            '<div id="reader-groups"></div>'
             if entries
             else f"<p>{no_articles}</p>"
         )
@@ -527,9 +553,19 @@ def export_html(repo, destination, *, include_pdfs=True, release=None, published
                 "Articles",
             )
         )
+        group_label, all_articles, unspecified = (
+            ("分组方式", "不分组", "未指定") if chinese else ("Group by", "None", "Unspecified")
+        )
+        group_options = "".join(
+            f'<option value="{field}">{esc(labels[int(chinese)])}</option>'
+            for field, labels in PUBLIC_GROUPS.items()
+        )
         search = f'''<form id="reader-search" class="reader-search" role="search" hidden>
 <label for="reader-query">{search_label}</label>
 <input id="reader-query" type="search" placeholder="{placeholder}">
+<label for="reader-group">{group_label}</label>
+<select id="reader-group" data-unspecified="{unspecified}">
+<option value="">{all_articles}</option>{group_options}</select>
 <p role="status" data-count="{result_count}" data-empty="{empty}"></p></form>'''
         content = (
             f'<header class="reader-hero">{logo}<h1>{esc(name)}</h1>{search if entries else ""}</header>'
@@ -543,6 +579,9 @@ def export_html(repo, destination, *, include_pdfs=True, release=None, published
             "editions": list(published.values()),
             **(release or {}),
         }
+        if include_api:
+            write_catalog(destination, api_entries, release)
+            manifest["api_version"] = API_VERSION
         if assets:
             manifest["font_assets"] = assets
         (destination / "manifest.json").write_text(

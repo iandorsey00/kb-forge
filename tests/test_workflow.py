@@ -1,7 +1,8 @@
+from contextlib import redirect_stdout
 import base64
 import hashlib
 import json
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 import re
 import shutil
@@ -10,10 +11,12 @@ import threading
 import unittest
 from urllib.parse import urlencode
 from types import SimpleNamespace
+from unittest.mock import patch
+from zipfile import ZipFile
 
-from kbforge.app import Handler
+from kbforge.app import Handler, main
 from kbforge.migrate import migrate_articles
-from kbforge.package import import_package
+from kbforge.package import export_packages, import_package
 from kbforge.pdf import pdf_available
 from kbforge.publishing import export_html
 from kbforge.renumber import renumber
@@ -125,6 +128,19 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("<strong>LAN preview</strong>", result)
         server.server_address = ("127.0.0.1", 8765)
         self.assertEqual(get("/update-status"), "Updates")
+        article = self.repo.article_path("FIELD-000001", "en-US")
+        metadata, body = load_article(article)
+        save_article(article, {**metadata, "categories": ["Hardware demo", "Setup demo"]}, body, raw_body=True)
+        groups = get("/catalog?group=categories&q=FIELD-000001&language=en-US")
+        self.assertIn('<h2>Hardware demo</h2>', groups)
+        self.assertIn('<h2>Setup demo</h2>', groups)
+        self.assertEqual(groups.count('href="/article?id=FIELD-000001&amp;language=en-US"'), 2)
+        publish = get("/publish?id=FIELD-000001&language=en-US")
+        self.assertIn("Download Markdown package", publish)
+        headers, zip_data = request("GET", "/package?id=FIELD-000001", binary=True)
+        self.assertIn("Content-Type: application/zip", headers)
+        with ZipFile(BytesIO(zip_data)) as archive:
+            self.assertIn("markdown/FIELD-000001/zh-CN.md", archive.namelist())
         create_form = get("/create")
         self.assertIn("Create draft", create_form)
         self.assertIn("Additional details", create_form)
@@ -410,6 +426,45 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn(f"../{new}/en-US.md", body)
         with self.assertRaisesRegex(ValueError, "already in use or reserved"):
             renumber(self.repo, new, old, force=True)
+
+    def test_export_markdown_packages_includes_source_and_images(self):
+        path = self.root.parent / "markdown.zip"
+        cover = self.repo.path("branding", "example-cover.pdf")
+        cover.write_bytes(b"%PDF-fake cover")
+        article = self.repo.article_path("FIELD-000001", "en-US")
+        metadata, body = load_article(article)
+        save_article(article, {**metadata, "cover_pdf": cover.name}, body, raw_body=True)
+        with patch("kbforge.app.shutil.which", return_value=None), redirect_stdout(StringIO()):
+            self.assertEqual(main([str(self.root), "--export-packages", "--output", str(path)]), 0)
+        with ZipFile(path) as archive:
+            article = "markdown/FIELD-000001"
+            self.assertEqual(archive.read(f"{article}/en-US.md"), self.repo.article_path("FIELD-000001", "en-US").read_bytes())
+            self.assertEqual(archive.read(f"{article}/assets/input-selector.png"), (EXAMPLE / "articles/FIELD-000001/assets/input-selector.png").read_bytes())
+            self.assertIn("markdown/FIELD-000004/en-US.md", archive.namelist())
+            self.assertNotIn("kbforge.yaml", archive.namelist())
+            self.assertEqual(archive.read("branding/example-cover.pdf"), cover.read_bytes())
+            names = set(archive.namelist()) - {"branding/example-cover.pdf"}
+            self.assertTrue(all(name.startswith("markdown/") for name in names))
+        with self.assertRaises(FileExistsError):
+            export_packages(self.repo, path)
+        missing = self.root.parent / "missing.zip"
+        with self.assertRaisesRegex(ValueError, "No Markdown editions"):
+            export_packages(self.repo, missing, article_id="MISSING-00001")
+        self.assertFalse(missing.exists())
+
+    @unittest.skipUnless(pdf_available(), "Optional PDF dependencies are missing")
+    def test_one_package_can_include_all_edition_pdfs(self):
+        output = self.root.parent / "combined.zip"
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main([
+                str(self.root), "--export-package", "FIELD-000001", "--with-pdfs", "--output", str(output)
+            ]), 0)
+        with ZipFile(output) as archive:
+            self.assertIn("markdown/FIELD-000001/en-US.md", archive.namelist())
+            self.assertIn("markdown/FIELD-000001/zh-CN.md", archive.namelist())
+            self.assertIn("markdown/FIELD-000001/assets/input-selector.png", archive.namelist())
+            for language in ("en-US", "zh-CN"):
+                self.assertTrue(archive.read(f"pdf/FIELD-000001/{language}.pdf").startswith(b"%PDF"))
 
     def test_import_article_package_validates_and_preserves_source(self):
         source = self.root.parent / "article-package"

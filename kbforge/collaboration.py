@@ -227,7 +227,7 @@ def merge_source(base, local, remote, output):
     registry_at(output)
 
 
-def push_site(repo, location, *, include_pdfs=True, apply=False):
+def push_site(repo, location, *, include_pdfs=True, include_api=False, apply=False):
     location = location.resolve()
     if repo.root.is_relative_to(location) or location.is_relative_to(repo.root):
         raise ValueError(
@@ -291,6 +291,7 @@ def push_site(repo, location, *, include_pdfs=True, apply=False):
                 Repository(incoming),
                 location / "site",
                 include_pdfs=include_pdfs,
+                include_api=include_api,
                 apply=apply,
                 save_source=save_source,
             )

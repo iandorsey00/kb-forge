@@ -1,14 +1,17 @@
 """Exercise configuration, read-only HTTP behavior and published-site integration."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
+from hashlib import sha256
 from http.client import HTTPConnection
 from importlib.util import find_spec
+from io import StringIO
 from ipaddress import ip_address
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import json
+import shutil
 import socket
 import tempfile
 import threading
@@ -21,7 +24,7 @@ from kbforge.network import (
 )
 from kbforge.publishing import export_html
 from kbforge.reader import PublishedSite, ReaderServer
-from kbforge.repository import Repository
+from kbforge.repository import Repository, load_article, save_article
 from kbforge.site_release import landing_page
 
 
@@ -326,6 +329,54 @@ class ReaderTest(unittest.TestCase):
             self.assertIn(b"data:image/png;base64,", page)
             self.assertEqual(request(server, "/style.css")[0], 200)
             self.assertEqual(request(server, "/articles/FIELD-000004/en-US.html")[0], 404)
+            self.assertEqual(request(server, "/api/v1/catalog.json")[0], 404)
+
+    def test_published_api_catalog_and_edition_are_available_by_http(self):
+        collection = self.root / "collection"
+        shutil.copytree(EXAMPLE, collection)
+        repo = Repository(collection)
+        article = repo.article_path("FIELD-000001", "en-US")
+        metadata, body = load_article(article)
+        save_article(
+            article,
+            {**metadata, "owner": "Fictional private field", "categories": ["Hardware", "Setup"]},
+            body,
+            raw_body=True,
+        )
+        path = repo.article_path("FIELD-000003", "zh-CN")
+        metadata, body = load_article(path)
+        save_article(path, {**metadata, "status": "retired"}, body)
+        site = self.root / "api-site"
+        with redirect_stdout(StringIO()):
+            self.assertEqual(app.main([
+                str(collection), "--export-site", "--html-only", "--include-api", "--output", str(site)
+            ]), 0)
+
+        with running(self.listener(site)) as server:
+            status, headers, data = request(server, "/api/v1/catalog.json")
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["Content-Type"], "application/json; charset=utf-8")
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            catalog = json.loads(data)
+            self.assertEqual(catalog["version"], 1)
+            self.assertEqual(
+                {(item["id"], item["language"]) for item in catalog["articles"]},
+                {("FIELD-000001", "en-US"), ("FIELD-000001", "zh-CN"), ("FIELD-000002", "en-US")},
+            )
+            edition = next(item for item in catalog["articles"] if item["id"] == "FIELD-000001" and item["language"] == "en-US")
+            self.assertEqual(edition["groups"]["categories"], ["Hardware", "Setup"])
+            self.assertNotIn("pdf", edition)
+            self.assertNotIn("text", edition)
+            status, _, data = request(server, "/" + edition["document"])
+            self.assertEqual(status, 200)
+            self.assertEqual(sha256(data).hexdigest(), edition["sha256"])
+            record = json.loads(data)
+            self.assertIn("No signal", record["text"])
+            self.assertNotIn("Fictional private field", data.decode())
+            self.assertEqual(record["html"], "articles/FIELD-000001/en-US.html")
+            for article in ("FIELD-000003/zh-CN", "FIELD-000004/en-US"):
+                self.assertEqual(request(server, f"/api/v1/articles/{article}.json")[0], 404)
+            self.assertEqual(request(server, "/api/v1/catalog.json", method="POST")[0], 405)
 
 
 if __name__ == "__main__":

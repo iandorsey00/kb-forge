@@ -153,6 +153,21 @@ python3 -m kbforge "/path/to/support-kb-prerelease"
 
 如果图片属于列表项，请将光标放在包含列表标记的那一行，KB Forge 会自动设置缩进。如需手动调整，请按列表项正文前的字符数设置 **Indentation for list images**（列表图片缩进），将列表标记计入。比如，`1. 步骤` 缩进 3 个空格，`- 步骤` 缩进 2 个空格。复用已有附件时，填写 **Alternative text for reused image**（复用图片的替代文字）及 **Image width**（图片宽度），再点击 **Insert**（插入）。也可在 Markdown 中通过 `{width=60%}` 调整宽度。参阅 [Markdown 示例](docs/standard.zh-CN.md#图片链接和品牌样式)。如果放弃草稿，可通过校验查找未引用的资源。
 
+### 在目录中对文章分组
+
+在工作区目录或发布站点中选择**分组方式**。可按类别概览文章，按产品查找支持资料，按文章类型查找操作规程或参考文档，也可按语言、标签、地区或国家分组。工作区还支持按负责人、状态和复审日期分组。一个文章版本会出现在其所属的每个分组中。搜索和筛选会缩小各分组的结果范围。
+
+### 导出 Markdown 文章包
+
+在工作区打开文章，选择 **Publish → Download Markdown package** 或 **Download Markdown and PDFs**。两种方式均包含该文章的所有语言版本。使用以下命令可导出单篇文章，或将整个知识库的文章包导出到一个 ZIP：
+
+```sh
+python3 -m kbforge work-collection --export-package FIELD-000001 --output article.zip
+python3 -m kbforge work-collection --export-packages --with-pdfs --output article-packages.zip
+```
+
+ZIP 在 `markdown/<id>/` 下保留 Markdown 元数据和文章图片。组合导出还会在 `pdf/<id>/` 下生成带品牌样式的 PDF，并需要可选的 PDF 依赖。要将文章移入兼容的知识库，可解压 ZIP，并将 `markdown/<id>/` 文件夹传给 `--import-package`。请将 ZIP 中 `branding/` 下的文章专用封面复制到目标知识库的品牌资源目录。批量导出可保留文章文件夹之间的相对链接。[单独导出主题](#将主题迁移到另一个知识库)可迁移整个知识库的品牌样式。批量导出也包含草稿和已停用版本，请像处理知识库源文件一样保护 ZIP。如果任何文章版本缺少图片或发生其他 PDF 渲染错误，组合导出会停止并移除不完整的 ZIP。请修复报告的问题后重新运行命令。
+
 ### 将已发布的 PDF 导出到一个文件夹
 
 ```sh
@@ -170,6 +185,10 @@ python3 -m kbforge work-collection --export-site --output published-site
 请先安装上文的 PDF 依赖，并使用新目录。结果包括索引页、共享样式表、记录文章编号、语言、修订号及相对输出路径的 `manifest.json`，以及每个已发布语言版本的品牌 HTML 页面和 PDF。以输出目录为基准，每个语言版本的文件并排保存在 `articles/<id>/<language>.html` 和 `articles/<id>/<language>.pdf`。首页为根目录下的 `index.html`，首页和各文章页均提供对应 PDF 的下载链接，下载文件名为 `<编号> <标题>.pdf`。首页可搜索已发布文章的正文、标题、编号和标签，无需服务器或网络连接。KB Forge 工作区的导航栏和目录页可以搜索正文和元数据，包括草稿。图片嵌入 HTML 页面，站内链接使用相对路径。可在本地打开 `index.html`，也可将整个输出目录部署到静态网站主机。
 
 如果 PDF 生成失败，导出会报告文章编号和语言，并删除未完成的输出。中文 PDF 需要包含所需汉字的字体。使用 `--export-site --html-only` 可省略 PDF 及其链接。仅导出 HTML 时，自定义网页字体需使用 FontTools，无需安装 ReportLab 或 pypdf。
+
+### 已发布文档 API
+
+导出或发布站点时加上 `--include-api`，即可生成已发布版本的 JSON。请参阅 [API 指南](docs/api.zh-CN.md)，了解 Windows 快速测试、端点与字段、访问策略及增量同步流程。
 
 ### 发布和回滚站点
 
