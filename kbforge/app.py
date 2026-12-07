@@ -51,8 +51,10 @@ from .repository import (
     custom_value_matches,
     initialize_collection,
     image_width,
+    initial_draft,
     load_article,
     parse_article,
+    record_article_edit,
     save_article,
 )
 
@@ -71,8 +73,12 @@ FIELDS = {
     "regions": "Regions",
     "countries": "Countries",
     "tags": "Keywords and tags",
+    "related": "Related articles",
     "review_on": "Review date",
 }
+
+
+CLASSIFICATION_FIELDS = (*LIST_FIELDS, "related")
 
 
 def select(name, label, values, selected="", empty="", *, form_id=""):
@@ -400,9 +406,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def catalog(self, values):
         rows = []
-        group = values.get("group", self.repo.default_group)
         group_fields = {field: labels[0] for field, labels in PUBLIC_GROUPS.items()}
         group_fields.update(WORKSPACE_GROUPS)
+        group = values.get("group")
+        if group not in group_fields and group != "none":
+            group = self.repo.default_group
+        collection_key = hashlib.sha256(str(self.repo.root).encode("utf-8")).hexdigest()
         query = values.get("q", "").casefold().split()
         for path, meta, body, error in self.repo.scan():
             if error:
@@ -508,38 +517,54 @@ class Handler(BaseHTTPRequestHandler):
         )
         self.page(
             "Article catalog",
-            f"""<h1>Article catalog</h1><form id="catalog-filters"><div class="grid">{filters}</div>
+            f"""<h1>Article catalog</h1><form id="catalog-filters" data-collection="{collection_key}"><div class="grid">{filters}</div>
 <button>Search</button></form>
 <div class="catalog-results">{results}</div>""",
         )
 
-    def classification_suggestions(self, rows):
-        choices = {name: {} for name in LIST_FIELDS}
+    def classification_suggestions(self, rows, *, article_id=None, language=None):
+        choices = {name: {} for name in ("owner", *LIST_FIELDS)}
+        related = {}
         for label in self.repo.category_aliases.values():
             choices["categories"][clean_category(label).casefold()] = label
-        for _, metadata in rows:
+        for path, metadata, _ in rows:
+            if path.parent.name != article_id and isinstance(title := metadata.get("title"), str):
+                related.setdefault(path.parent.name, {})[path.stem] = title
             for name, options in choices.items():
                 for label in group_values(metadata, name, self.repo.category_aliases):
                     options.setdefault(label.casefold(), label)
-        return {name: [options[key] for key in sorted(options)] for name, options in choices.items()}
+        suggestions = {name: [options[key] for key in sorted(options)] for name, options in choices.items()}
+        suggestions["related"] = [
+            {
+                "value": target,
+                "title": f"{target} · {titles.get(language) or next(iter(titles.values()))}",
+                "keywords": " ".join(titles.values()),
+            }
+            for target, titles in related.items()
+        ]
+        return suggestions
 
     def standard_metadata_fields(self, metadata, names, *, form_id="", suggestions=None):
         fields = []
         for name in names:
             label = FIELDS[name]
             value = metadata.get(name, "")
-            if name in LIST_FIELDS:
+            if suggestions and name in suggestions:
                 values = value if isinstance(value, list) else [value]
                 values = [item for item in values if isinstance(item, str) and item.strip()]
                 form = f' form="{form_id}"' if form_id else ""
                 aliases = self.repo.category_aliases if name == "categories" else {}
+                single = name == "owner"
+                mode = " data-single" if single else ""
+                required = " required" if single else ""
+                fallback = "" if single else '<noscript><small>Separate values with commas.</small></noscript>'
                 fields.append(
-                    f'<div class="classification-field" data-values="{esc(json.dumps(values))}" '
+                    f'<div class="classification-field"{mode} data-values="{esc(json.dumps(values))}" '
                     f'data-choices="{esc(json.dumps(suggestions[name]))}" '
                     f'data-aliases="{esc(json.dumps(aliases))}">'
                     f'<label for="field-{name}">{label}</label>'
-                    f'<input id="field-{name}" name="{name}" value="{esc(", ".join(values))}"{form}>'
-                    '<noscript><small>Separate values with commas.</small></noscript></div>'
+                    f'<input id="field-{name}" name="{name}" value="{esc(", ".join(values))}"{form}{required}>'
+                    f'{fallback}</div>'
                 )
             else:
                 fields.append(field(
@@ -547,21 +572,10 @@ class Handler(BaseHTTPRequestHandler):
                     label,
                     value,
                     "date" if name == "review_on" else "text",
-                    name in ("title", "owner"),
+                    name == "title",
                     form_id=form_id,
                 ))
         return "".join(fields)
-
-    def related_field(self, metadata, *, form_id=""):
-        related = metadata.get("related") or []
-        if isinstance(related, list):
-            related = ", ".join(map(str, related))
-        return field(
-            "related",
-            "Related article IDs (comma separated)",
-            related,
-            form_id=form_id,
-        )
 
     def custom_metadata_fields(self, metadata, *, creating=False, form_id=""):
         fields = []
@@ -617,11 +631,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def submitted_metadata(self, values):
         metadata = {key: values.get(key, "").strip() for key in FIELDS}
-        for key in (*LIST_FIELDS, "related"):
-            if key in LIST_FIELDS and key in values and values.get("classification_format") == "json":
+        for key in CLASSIFICATION_FIELDS:
+            if key in values and values.get("classification_format") == "json":
                 try:
                     items = json.loads(values[key])
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, RecursionError):
                     raise ValueError(f"Invalid {FIELDS[key].lower()} list.") from None
                 if not isinstance(items, list) or not all(
                     isinstance(item, str) and item.strip() for item in items
@@ -650,9 +664,11 @@ class Handler(BaseHTTPRequestHandler):
         for name in LIST_FIELDS:
             if metadata[name] != previous.get(name, []):
                 metadata[name] = list(group_values(metadata, name, self.repo.category_aliases))
+        if metadata["related"] != previous.get("related", []):
+            metadata["related"] = list(dict.fromkeys(metadata["related"]))
 
     def create_form(self, _):
-        rows = catalog_rows(self.repo)
+        rows = [(path, meta, body) for path, meta, body, error in self.repo.scan() if not error]
         languages = select(
             "language",
             "Language",
@@ -671,17 +687,17 @@ class Handler(BaseHTTPRequestHandler):
                 f"{path.parent.name}/{path.stem}",
                 f"{meta.get('title', path.stem)} ({path.parent.name}, {path.stem})",
             )
-            for path, meta in rows
-            if "translation_of" not in meta
+            for path, meta, body in rows
+            if "translation_of" not in meta and not initial_draft(meta, body)
         ]
         translation = select(
             "translation", "Source edition", sources, empty="New article"
         )
-        details = self.standard_metadata_fields({}, ("title", "owner"))
+        suggestions = self.classification_suggestions(rows, language=self.repo.config["languages"][0])
+        details = self.standard_metadata_fields({}, ("title", "owner"), suggestions=suggestions)
         optional = self.standard_metadata_fields(
-            {}, ("description", "review_on", *LIST_FIELDS),
-            suggestions=self.classification_suggestions(rows),
-        ) + self.related_field({})
+            {}, ("description", "review_on", *CLASSIFICATION_FIELDS), suggestions=suggestions,
+        )
         custom = self.custom_metadata_fields({}, creating=True)
         custom_section = (
             f'<details class="create-section"><summary>Custom metadata</summary>'
@@ -793,12 +809,16 @@ class Handler(BaseHTTPRequestHandler):
             for file in sorted(self.repo.path("articles", path.parent.name, "assets").glob("*"))
             if ASSET.fullmatch(file.name) and file.is_file() and not file.is_symlink()
         )
+        suggestions = self.classification_suggestions(
+            ((candidate, meta, body) for candidate, meta, body, error in self.repo.scan() if not error),
+            article_id=path.parent.name, language=path.stem,
+        )
         basics = self.standard_metadata_fields(
-            metadata, ("title", "description", "owner", "review_on"), form_id=form_id
+            metadata, ("title", "description", "owner", "review_on"),
+            form_id=form_id, suggestions=suggestions,
         )
         classification = self.standard_metadata_fields(
-            metadata, LIST_FIELDS, form_id=form_id,
-            suggestions=self.classification_suggestions(catalog_rows(self.repo)),
+            metadata, CLASSIFICATION_FIELDS, form_id=form_id, suggestions=suggestions,
         )
         custom = self.custom_metadata_fields(metadata, form_id=form_id)
         custom_section = (
@@ -841,9 +861,9 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
 <div class="editor-card-header">
 <h2 id="editor-content-title">Content</h2>
 <div class="editor-modes" id="editor-modes" role="group" aria-label="Editor view" hidden>
-<button type="button" data-mode="write" aria-pressed="true">Write</button>
-<button type="button" data-mode="split" aria-pressed="false">Split</button>
-<button type="button" data-mode="preview" aria-pressed="false">Preview</button>
+<button type="button" data-mode="write" aria-controls="article-markdown" aria-pressed="true">Write</button>
+<button type="button" data-mode="split" aria-controls="article-markdown editor-preview" aria-pressed="false">Split</button>
+<button type="button" data-mode="preview" aria-controls="editor-preview" aria-pressed="false">Preview</button>
 </div></div>
 <div class="editor-tools">
 <div id="markdown-tools" role="group" aria-label="Markdown formatting" hidden>
@@ -855,16 +875,30 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
 </div>
 <a href="#image-drawer" id="open-image-drawer">Images</a>
 </div>
+<details class="markdown-guide" id="markdown-guide">
+<summary>Markdown guide</summary>
+<p>Use the toolbar to insert formatting. Open Preview to see how your article will look.</p>
+<dl>
+<dt>Section heading</dt><dd><code>## Steps</code></dd>
+<dt>Bold and italics</dt><dd><code>**Important**</code> and <code>*optional*</code></dd>
+<dt>List items</dt><dd><code>- An item</code> or <code>1. A numbered step</code></dd>
+<dt>Link</dt><dd><code>[Link text](https://example.com)</code></dd>
+<dt>Image</dt><dd>Use Images to attach a file, describe it, and set its width.</dd>
+<dt>Table</dt><dd><pre><code>| Check | Result |
+| --- | --- |
+| Power | On |</code></pre></dd>
+</dl>
+</details>
 <div class="editor-panes" data-mode="write">
 <div class="editor-source">
 <label for="article-markdown">Markdown</label>
 <textarea id="article-markdown" name="body" spellcheck="true">
 {esc(body.removeprefix(chr(10)))}</textarea>
 </div>
-<section class="editor-preview" aria-labelledby="editor-preview-title" hidden>
+<section id="editor-preview" class="editor-preview" aria-labelledby="editor-preview-title" hidden>
 <h3 id="editor-preview-title">Preview</h3>
 <div id="editor-preview-status" role="status"></div>
-<div id="editor-preview-content" class="publication" lang="{esc(path.stem)}"></div>
+<div id="editor-preview-content"></div>
 </section></div>
 <footer class="editor-status" id="editor-line-count" hidden></footer>
 </section></form>
@@ -872,7 +906,7 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
 <details class="editor-card editor-details" open><summary>Article details</summary>
 <div class="editor-fields">{basics}{types}{status}{translation}</div></details>
 <details class="editor-card"><summary>Classification</summary>
-<div class="editor-fields">{classification}{self.related_field(metadata, form_id=form_id)}</div></details>
+<div class="editor-fields">{classification}</div></details>
 {custom_section}
 <details class="editor-card" id="image-drawer"><summary>Images</summary>
 <form class="editor-images" id="image-upload" method="post" action="{esc(article_url(path, "image"))}">
@@ -901,7 +935,8 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
         path = self.path_from(values)
         if not path.is_file():
             raise ValueError("Open an existing article to preview its Markdown.")
-        self.send_content(render_body(self.repo, path, values.get("body", "")))
+        metadata, _ = load_article(path)
+        self.send_content(branded_article(self.repo, path, article=(metadata, values.get("body", ""))))
 
     def edit(self, values):
         """Reject stale editor tabs so a save cannot silently overwrite a newer edit."""
@@ -936,6 +971,10 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
             new_body = values.get("body", "").replace("\r\n", "\n").replace("\r", "\n")
             if body.startswith("\n"):
                 new_body = "\n" + new_body
+            updates = {
+                key: value for key, value in updates.items()
+                if key in metadata or value not in ("", [])
+            }
             changed = body != new_body or any(
                 metadata.get(key) != value for key, value in updates.items()
             )
@@ -951,8 +990,7 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
                     changed = True
                     metadata[name] = value
             if changed:
-                updates["revision"] = metadata["revision"] + 1
-                updates["updated_on"] = date.today().isoformat()
+                record_article_edit(metadata, body)
                 save_article(path, {**metadata, **updates}, new_body, raw_body=True)
         location = article_url(path)
         if self.headers.get("Accept") == "text/plain":
@@ -990,10 +1028,7 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
                 )
                 return
             try:
-                metadata.update(
-                    revision=metadata["revision"] + 1,
-                    updated_on=date.today().isoformat(),
-                )
+                record_article_edit(metadata, body)
                 separator = "" if body.endswith("\n\n") else "\n" if body.endswith("\n") else "\n\n"
                 save_article(path, metadata, body + separator + markdown + "\n", raw_body=True)
             except (OSError, KeyError, TypeError):

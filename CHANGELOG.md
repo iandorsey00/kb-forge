@@ -1,5 +1,19 @@
 # Changelog · 更新日志
 
+## v0.14.0
+
+- Keep the first changed save of a new draft at revision 1. No-op saves and previews preserve the revision, and translations record the authored source revision.
+- Add autocomplete chips for related articles and the required single Owner field.
+- Remember catalog and published site grouping per browser, including None.
+- Show unsaved Markdown in the branded article layout and add a collapsible Markdown guide to the editor.
+
+### 简体中文
+
+- 新草稿首次保存实际改动时保留修订版 1。无改动的保存和预览不会更新修订号。译文记录已编写的源版本修订号。
+- 相关文章和必填的单一负责人字段支持自动补全与可移除的选项。
+- 浏览器可记住目录和发布站点的分组设置，包括不分组。
+- 按品牌文章版式预览尚未保存的 Markdown，并在编辑器中提供可折叠的 Markdown 指南。
+
 ## v0.13.0
 
 - Apply catalog grouping immediately, support a collection default, and consolidate category names with configurable aliases.

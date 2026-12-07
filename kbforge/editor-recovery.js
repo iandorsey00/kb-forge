@@ -71,7 +71,8 @@ function setupDraftRecovery(form) {
             label.textContent = classification?.querySelector("label")?.textContent
                 || field?.labels?.[0]?.childNodes[0]?.textContent?.trim() || name;
             const text = document.createElement("dd");
-            const displayValue = classification ? decodeClassificationValues(value).join(", ") : value;
+            const displayValue = classification?.matches(":not([data-single])")
+                ? decodeClassificationValues(value).join(", ") : value;
             text.textContent = displayValue || "(empty)";
             reviewFields.append(label, text);
         }

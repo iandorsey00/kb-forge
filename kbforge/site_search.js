@@ -77,6 +77,33 @@
 
     input.addEventListener("input", filter);
     input.addEventListener("search", filter);
-    grouping.addEventListener("change", regroup);
-    regroup();
+    const defaultGroup = grouping.value;
+    const storageKey = "kbforge:reader-group:" + location.pathname.replace(/\/index\.html$/, "/");
+    function restoreGrouping() {
+        const query = new URLSearchParams(location.search);
+        let preferred = query.get("group");
+        if (!query.has("group")) {
+            try {
+                preferred = localStorage.getItem(storageKey);
+            } catch {
+                // Opening a static export with restricted storage still works.
+            }
+        }
+        if (preferred === "none") preferred = "";
+        grouping.value = [...grouping.options].some(option => option.value === preferred) ? preferred : defaultGroup;
+        regroup();
+    }
+
+    grouping.addEventListener("change", () => {
+        try {
+            localStorage.setItem(storageKey, grouping.value || "none");
+        } catch {
+            // Storage is optional.
+        }
+        regroup();
+    });
+    window.addEventListener("pageshow", event => {
+        if (event.persisted) restoreGrouping();
+    });
+    restoreGrouping();
 })();

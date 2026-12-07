@@ -6,6 +6,7 @@ import re
 import subprocess
 import tempfile
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 
 from .catalog import catalog_settings
@@ -21,6 +22,7 @@ IMAGE_TYPES = {
 }
 STATUSES = ("draft", "published", "retired")
 LIST_FIELDS = ("products", "categories", "regions", "countries", "tags")
+INITIAL_BODY = "_kbforge_initial_body_sha256"
 BUILTIN_FIELDS = {
     "id",
     "language",
@@ -40,6 +42,7 @@ BUILTIN_FIELDS = {
     "cover_pdf",
     "release_note",
     *LIST_FIELDS,
+    INITIAL_BODY,
 }
 CUSTOM_TYPES = {"boolean": bool, "integer": int, "string": str}
 
@@ -142,6 +145,26 @@ def save_article(path, metadata, body, *, raw_body=False):
         if not body.endswith("\n"):
             body += "\n"
     atomic_text(path, f"---\n{front_matter}\n---\n{body}")
+
+
+def template_body_hash(body):
+    return sha256(body.strip("\n").encode("utf-8")).hexdigest()
+
+
+def initial_draft(metadata, body):
+    return (
+        INITIAL_BODY in metadata
+        and metadata.get("status") == "draft"
+        and metadata.get("revision") == 1
+        and metadata[INITIAL_BODY] == template_body_hash(body)
+    )
+
+
+def record_article_edit(metadata, body):
+    if not initial_draft(metadata, body):
+        metadata["revision"] += 1
+    metadata.pop(INITIAL_BODY, None)
+    metadata["updated_on"] = date.today().isoformat()
 
 
 def pandoc(markdown, output):
@@ -364,13 +387,15 @@ class Repository:
                 metadata[name] = value
         if translation_of:
             source_id, _, source_language = translation_of.partition("/")
-            source, _ = load_article(self.article_path(source_id, source_language))
+            source, source_body = load_article(self.article_path(source_id, source_language))
             if (
                 source.get("translation_of")
                 or source.get("id") != source_id
                 or source.get("language") != source_language
             ):
                 raise ValueError("Select a valid source edition.")
+            if initial_draft(source, source_body):
+                raise ValueError("Save the first source revision before creating a translation.")
             if type(source.get("revision")) is not int or source["revision"] < 1:
                 raise ValueError("The source edition needs a valid revision.")
             metadata["translation_of"] = source_language
@@ -383,10 +408,11 @@ class Repository:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path("articles", article_id, "assets").mkdir(exist_ok=True)
         sections = self.templates[metadata["type"]]["sections"]
-        body = "\n\n".join(f"## {section}" for section in sections)
+        body = "\n" + "\n\n".join(f"## {section}" for section in sections) + "\n"
+        metadata[INITIAL_BODY] = template_body_hash(body)
         with path.open("x", encoding="utf-8", newline="\n") as stream:
             front_matter = json.dumps(metadata, ensure_ascii=False, indent=2)
-            stream.write(f"---\n{front_matter}\n---\n\n{body}\n")
+            stream.write(f"---\n{front_matter}\n---\n{body}")
         return path
 
     def store_image(self, article_id, filename, data):

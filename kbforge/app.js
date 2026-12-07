@@ -21,7 +21,36 @@ if (updatesLink) {
 
 const catalogFilters = document.querySelector("#catalog-filters");
 if (catalogFilters) {
-    catalogFilters.elements.group.addEventListener("change", () => catalogFilters.requestSubmit());
+    const grouping = catalogFilters.elements.group;
+    const key = "kbforge:catalog-group:" + catalogFilters.dataset.collection;
+
+    function restoreGrouping() {
+        const url = new URL(location.href);
+        if (url.searchParams.has("group")) return;
+        let remembered;
+        try {
+            remembered = localStorage.getItem(key);
+        } catch {
+            return;
+        }
+        if (remembered !== grouping.value && [...grouping.options].some(option => option.value === remembered)) {
+            url.searchParams.set("group", remembered);
+            location.replace(url);
+        }
+    }
+
+    grouping.addEventListener("change", () => {
+        try {
+            localStorage.setItem(key, grouping.value);
+        } catch {
+            // Group changes still work when browser storage is unavailable.
+        }
+        catalogFilters.requestSubmit();
+    });
+    window.addEventListener("pageshow", event => {
+        if (event.persisted) restoreGrouping();
+    });
+    restoreGrouping();
 }
 
 const classificationFields = document.querySelectorAll(".classification-field");
@@ -47,11 +76,16 @@ function decodeClassificationValues(value) {
 
 function setupClassificationField(root, form) {
     const field = root.querySelector("input");
+    const single = root.hasAttribute("data-single");
     const label = root.querySelector("label");
-    const choices = JSON.parse(root.dataset.choices);
+    const choices = JSON.parse(root.dataset.choices).map(choice =>
+        typeof choice === "string" ? {value: choice, title: choice} : choice
+    );
+    const labels = new Map(choices.map(({value, title}) => [value, title]));
     const aliases = new Map(Object.entries(JSON.parse(root.dataset.aliases)));
-    const key = value => value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
-    const canonical = value => aliases.get(key(value)) ?? value.trim();
+    const searchKey = value => value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+    const key = field.name === "related" ? value => value.trim() : searchKey;
+    const canonical = value => aliases.get(searchKey(value)) ?? value.trim();
     const unique = values => {
         const names = new Map();
         for (const value of values) {
@@ -70,7 +104,8 @@ function setupClassificationField(root, form) {
     const input = document.createElement("input");
     input.id = field.id + "-input";
     input.autocomplete = "off";
-    input.placeholder = "Type or select a value";
+    if (single && field.hasAttribute("form")) input.setAttribute("form", form.id);
+    input.placeholder = single ? "Type or select an owner" : "Type or select a value";
     input.setAttribute("role", "combobox");
     input.setAttribute("aria-autocomplete", "list");
     const suggestions = document.createElement("ul");
@@ -86,6 +121,7 @@ function setupClassificationField(root, form) {
 
     let stored = JSON.parse(root.dataset.values);
     let selected = unique(stored);
+    const serialize = items => single ? (items[0] ?? "") : JSON.stringify(items);
     let offered = [];
     let active = -1;
 
@@ -98,8 +134,10 @@ function setupClassificationField(root, form) {
 
     function renderChips() {
         chips.hidden = !selected.size;
+        input.required = single && !selected.size;
         chips.replaceChildren(...Array.from(selected, ([name, value]) => {
             const item = document.createElement("li");
+            item.title = labels.get(value) ?? value;
             const button = document.createElement("button");
             button.type = "button";
             button.dataset.value = name;
@@ -110,20 +148,26 @@ function setupClassificationField(root, form) {
         }));
     }
 
+    function withValues(values) {
+        const incoming = unique(values);
+        return single && incoming.size ? incoming : unique([...selected.values(), ...incoming.values()]);
+    }
+
     function sync(pending = false) {
-        const items = pending && input.value.trim()
-            ? [...unique([...selected.values(), input.value]).values()]
-            : stored;
-        const serialized = JSON.stringify(items);
+        const items = pending && input.value.trim() ? [...withValues([input.value]).values()] : stored;
+        const serialized = serialize(items);
         if (serialized === field.value) return;
         field.value = serialized;
         field.dispatchEvent(new Event("input", {bubbles: true}));
     }
 
     function add(values) {
-        const next = unique([...selected.values(), ...values]);
+        const next = withValues(values);
         input.value = "";
-        if (next.size !== selected.size) {
+        const changed = single
+            ? next.values().next().value !== selected.values().next().value
+            : next.size !== selected.size;
+        if (changed) {
             selected = next;
             stored = [...selected.values()];
             renderChips();
@@ -133,17 +177,17 @@ function setupClassificationField(root, form) {
     }
 
     function offer() {
-        const query = key(input.value);
+        const query = searchKey(input.value);
         const aliasMatches = new Set(
             [...aliases].filter(([alias]) => alias.includes(query)).map(([, label]) => key(label))
         );
-        offered = choices.filter(value => {
-            const name = key(value);
-            return !selected.has(name) && (name.includes(query) || aliasMatches.has(name));
-        }).slice(0, 8).map(value => ({value, title: value}));
+        offered = choices.filter(({value, title, keywords = ""}) =>
+            !selected.has(key(value)) &&
+            (searchKey(title + " " + keywords).includes(query) || aliasMatches.has(key(value)))
+        ).slice(0, 8);
         const typed = canonical(input.value);
         const name = key(typed);
-        if (query && !selected.has(name) && !choices.some(choice => key(choice) === name)) {
+        if (query && !selected.has(name) && !choices.some(choice => key(choice.value) === name)) {
             offered.push({value: typed, title: "Add “" + typed + "”"});
         }
         hideOptions();
@@ -176,7 +220,7 @@ function setupClassificationField(root, form) {
     input.addEventListener("focus", offer);
     input.addEventListener("input", event => {
         if (event.isComposing) return;
-        if (input.value.includes(",")) {
+        if (!single && input.value.includes(",")) {
             add(input.value.split(","));
         } else {
             sync(true);
@@ -185,7 +229,7 @@ function setupClassificationField(root, form) {
     });
     input.addEventListener("paste", event => {
         const pasted = event.clipboardData.getData("text");
-        if (!/[,\r\n]/.test(pasted)) return;
+        if (single || !/[,\r\n]/.test(pasted)) return;
         event.preventDefault();
         input.setRangeText(pasted.replace(/[\r\n]+/g, ","));
         add(input.value.split(","));
@@ -222,15 +266,15 @@ function setupClassificationField(root, form) {
     });
     form.addEventListener("submit", () => add([input.value]), {capture: true});
     form.addEventListener("kbforge:restore-draft", () => {
-        stored = decodeClassificationValues(field.value);
+        stored = single ? [field.value] : decodeClassificationValues(field.value);
         selected = unique(stored);
         input.value = "";
-        field.value = JSON.stringify(stored);
+        field.value = serialize(stored);
         renderChips();
         hideOptions();
     });
 
-    field.value = JSON.stringify(stored);
+    field.value = serialize(stored);
     renderChips();
     hideOptions();
 }
@@ -268,11 +312,6 @@ if (editor) {
 
     async function renderPreview() {
         const markdown = body.value;
-        if (!markdown.trim()) {
-            previewContent.replaceChildren();
-            previewStatus.textContent = "Start writing to see a preview.";
-            return;
-        }
         pending = new AbortController();
         const {signal} = pending;
         previewStatus.textContent = "Rendering preview…";

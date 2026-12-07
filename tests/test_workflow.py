@@ -165,7 +165,9 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn("markdown/FIELD-000001/zh-CN.md", archive.namelist())
         create_form = get("/create")
         self.assertIn("Create draft", create_form)
-        self.assertEqual(create_form.count('class="classification-field"'), 5)
+        self.assertEqual(create_form.count('class="classification-field"'), 7)
+        self.assertIn('id="field-owner" name="owner" value="" required', create_form)
+        self.assertIn("North America loaner cable addendum", create_form)
         self.assertIn('id="field-categories" name="categories" value=""', create_form)
         self.assertIn('&quot;Hardware demo&quot;', create_form)
         self.assertIn('&quot;Setup demo&quot;', create_form)
@@ -217,6 +219,8 @@ class WorkflowTest(unittest.TestCase):
             body="## Unsaved draft\n\n**Bold**\n\n- [ ] Open\n- [x] Done\n\n```text\n  aligned\n```",
         )
         self.assertIn("<strong>Bold</strong>", preview)
+        self.assertIn('<article class="publication"', preview)
+        self.assertIn("<h1>New field procedure</h1>", preview)
         self.assertIn("Unsaved draft", preview)
         self.assertEqual(preview.count('<input type="checkbox" disabled'), 2)
         self.assertIn('<pre class="text"><code>  aligned', preview)
@@ -241,6 +245,7 @@ class WorkflowTest(unittest.TestCase):
             tags=json.dumps(["field-test", "FIELD-TEST"]),
             categories=json.dumps(["Demo devices", "Hardware demo", "Other"]),
             products=json.dumps(["Monitor, 75 inch"]),
+            related=json.dumps(["FIELD-000002", "FIELD-000001", "FIELD-000002"]),
             review_on="2030-06-01",
             body="## Purpose\n\nShow a table.\n\n## Steps\n\n| A | B |\n|---|---|\n| 1 | 2 |",
             **{"custom.internal": "", "custom.legacy_id": "37"},
@@ -254,6 +259,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(metadata["tags"], ["field-test"])
         self.assertEqual(metadata["categories"], ["Hardware demo", "Other"])
         self.assertEqual(metadata["products"], ["Monitor, 75 inch"])
+        self.assertEqual(metadata["related"], ["FIELD-000002", "FIELD-000001"])
         save_article(path, {**metadata, "legacy_id": True}, body)
         self.assertIn(
             (
@@ -292,7 +298,7 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn("FIELD-000005%20New%20field%20procedure.pdf", headers)
             self.assertTrue(pdf.startswith(b"%PDF-"))
         self.assertNotIn("FIELD-000005", get("/validate"))
-        self.assertEqual(load_article(path)[0]["revision"], 4)
+        self.assertEqual(load_article(path)[0]["revision"], 3)
         self.assertIn("![Example screen](assets/my-screenshot-2.png)", path.read_text())
         self.assertEqual(
             (path.parent / "assets/my-screenshot-2.png").read_bytes(), image

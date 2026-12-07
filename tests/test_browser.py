@@ -1,0 +1,273 @@
+"""Browser acceptance for the editor and catalog using a disposable collection."""
+
+from ipaddress import ip_address
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Lock, Thread
+from urllib.request import urlopen
+import json
+import os
+import shutil
+import subprocess
+import time
+import unittest
+
+from kbforge.app import Handler
+from kbforge.network import AddressHTTPServer
+from kbforge.publishing import export_html
+from kbforge.repository import INITIAL_BODY, Repository, load_article, write_json
+
+try:
+    from websocket import create_connection
+except ImportError:
+    create_connection = None
+
+CHROME = os.getenv("KBFORGE_CHROME")
+EXAMPLE = Path(__file__).resolve().parents[1] / "example"
+
+
+class QuietHandler(Handler):
+    def log_message(self, *args):
+        pass
+
+
+@unittest.skipUnless(CHROME and create_connection and shutil.which("pandoc"),
+                     "Set KBFORGE_CHROME and install Pandoc and websocket-client.")
+class BrowserTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        collection = self.root / "collection"
+        shutil.copytree(EXAMPLE, collection)
+        config = Repository(collection).config
+        config["catalog"] = {"category_aliases": {"Support desk": ["Field support"]}}
+        write_json(collection / "kbforge.yaml", config)
+        self.repo = Repository(collection)
+        server = self.enterContext(AddressHTTPServer(
+            ip_address("127.0.0.1"), 0,
+            lambda *args: QuietHandler(self.repo, "browser-fixture", *args),
+        ))
+        server.write_lock = Lock()
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        self.base = f"http://127.0.0.1:{server.server_port}"
+        profile = self.root / "browser"
+        chrome = subprocess.Popen([
+            CHROME, "--headless", "--remote-debugging-port=0", f"--user-data-dir={profile}",
+            "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
+            "--disable-sync", "--disable-component-update", "--no-proxy-server", "about:blank",
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(self.stop, chrome)
+        port_file = profile / "DevToolsActivePort"
+        self.wait(port_file.exists, "Chrome to start")
+        port = port_file.read_text().splitlines()[0]
+        with urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as response:
+            page = next(tab for tab in json.load(response) if tab["type"] == "page")
+        self.socket = create_connection(page["webSocketDebuggerUrl"], timeout=10, suppress_origin=True)
+        self.addCleanup(self.socket.close)
+        self.message_id = 0
+
+    @staticmethod
+    def stop(chrome):
+        chrome.terminate()
+        try:
+            chrome.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            chrome.kill()
+            chrome.wait(timeout=5)
+
+    def wait(self, condition, description):
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            if condition():
+                return
+            time.sleep(0.05)
+        self.fail(f"Timed out waiting for {description}")
+
+    def cdp(self, method, **params):
+        self.message_id += 1
+        self.socket.send(json.dumps({"id": self.message_id, "method": method, "params": params}))
+        while True:
+            reply = json.loads(self.socket.recv())
+            if reply.get("id") == self.message_id:
+                self.assertNotIn("error", reply)
+                return reply["result"]
+
+    def js(self, expression):
+        result = self.cdp("Runtime.evaluate", expression=expression, returnByValue=True)
+        self.assertNotIn("exceptionDetails", result)
+        return result["result"].get("value")
+
+    def visit(self, url, condition):
+        self.cdp("Page.navigate", url=url)
+        self.wait(lambda: self.js(f"document.readyState === 'complete' && ({condition})"), url)
+
+    def workspace(self, path, ready):
+        url = self.base + path
+        self.visit(url, f"location.href === {json.dumps(url)} && ({ready})")
+
+    def click(self, selector):
+        self.js(f"document.querySelector({json.dumps(selector)}).click()")
+
+    def input(self, selector, value):
+        self.js(f"""(() => {{
+            const field = document.querySelector({json.dumps(selector)});
+            field.focus();
+            field.value = {json.dumps(value)};
+            field.dispatchEvent(new Event('input', {{bubbles:true}}));
+        }})()""")
+
+    def save(self):
+        self.click("#editor-save")
+        self.wait(lambda: self.js("location.pathname === '/article' && !!document.querySelector('.publication')"),
+                  "the saved article")
+
+    def create(self, title, language, *, translation=""):
+        self.workspace("/create", "!!document.querySelector('#field-related-input')")
+        self.input("input[name=title]", title)
+        self.input("#field-owner-input", "Fictional documentation team")
+        self.js(f"""document.querySelector('select[name=type]').value = 'procedure';
+            document.querySelector('select[name=language]').value = {json.dumps(language)};
+            document.querySelector('select[name=translation]').value = {json.dumps(translation)};""")
+
+    def test_revision_preview_related_chips_and_translation(self):
+        editor = "/edit?id=FIELD-000005&language=en-US"
+        article = self.repo.article_path("FIELD-000005", "en-US")
+        self.create("Check an example display", "en-US")
+        self.js("document.querySelector('.create-card details').open = true")
+        self.input("#field-related-input", "loaner cable")
+        self.assertIn("FIELD-000002", self.js("document.querySelector('#field-related-suggestions').textContent"))
+        self.click("#field-related-suggestions [role=option]")
+        self.input("#field-related-input", "FIELD-000001,")
+        self.click(".create-actions button")
+        self.wait(lambda: self.js("location.pathname === '/edit' && !!document.querySelector('#article-editor')"),
+                  "the new editor")
+        original = article.read_bytes()
+        self.assertEqual(load_article(article)[0]["related"], ["FIELD-000002", "FIELD-000001"])
+        self.save()
+        self.assertEqual(article.read_bytes(), original)
+
+        self.create("示例显示屏", "zh-CN")
+        self.assertFalse(self.js("Array.from(document.querySelector('select[name=translation]').options).some(option => option.value === 'FIELD-000005/en-US')"))
+        self.workspace(editor, "!!document.querySelector('#editor-modes:not([hidden])')")
+        assets = article.parent / "assets"
+        shutil.copyfile(EXAMPLE / "articles/FIELD-000001/assets/input-selector.png", assets / "input.png")
+        markdown = (
+            "## Purpose\n\nFictional display check.\n\n## Steps\n\n"
+            "![Example](assets/input.png){width=60%}\n\n"
+            "| Check | Result |\n|---|---|\n| Power | On |\n\n"
+            "[Start](#purpose) and [More](../FIELD-000002/en-US.md).\n"
+        )
+        self.assertTrue(self.js("!document.querySelector('#markdown-guide').open"))
+        self.click("#markdown-guide summary")
+        self.assertIn("## Steps", self.js("document.querySelector('#markdown-guide code').textContent"))
+        self.input("#article-markdown", markdown)
+        self.click('[data-mode="preview"]')
+        self.wait(lambda: self.js("!!document.querySelector('#editor-preview-content article table')"), "branded preview")
+        self.assertTrue(self.js("""(() => {
+            const preview = document.querySelector('#editor-preview-content article.publication');
+            const image = preview.querySelector('img[alt=Example]');
+            return preview.querySelector('h1').textContent === 'Check an example display'
+                && image.src.startsWith('data:image/png') && image.style.width === '60%'
+                && !!preview.querySelector('a[href="#preview-purpose"]')
+                && !!preview.querySelector('a[href*="id=FIELD-000002"][target="_blank"]');
+        })()"""))
+        self.assertEqual(article.read_bytes(), original)
+        self.click('[data-mode="split"]')
+        self.click('[data-mode="write"]')
+        self.assertTrue(self.js("document.querySelector('#markdown-guide').open"))
+        self.assertEqual(self.js("document.querySelector('#article-markdown').value"), markdown)
+        self.save()
+        metadata, _ = load_article(article)
+        self.assertEqual(metadata["revision"], 1)
+        self.assertNotIn(INITIAL_BODY, metadata)
+
+        authored = article.read_bytes()
+        self.workspace(editor, "!!document.querySelector('#field-related-input')")
+        self.assertEqual(json.loads(self.js("document.querySelector('#field-related').value")),
+                         ["FIELD-000002", "FIELD-000001"])
+        self.save()
+        self.assertEqual(article.read_bytes(), authored)
+
+        translation = self.repo.article_path("FIELD-000005", "zh-CN")
+        self.create("示例显示屏", "zh-CN", translation="FIELD-000005/en-US")
+        self.click(".create-actions button")
+        self.wait(lambda: self.js("location.search.includes('language=zh-CN') && !!document.querySelector('#article-markdown')"),
+                  "the translation editor")
+        self.input("#article-markdown", "## Purpose\n\n检查显示屏。\n\n## Steps\n\n确认电源。\n")
+        self.save()
+        self.assertEqual(load_article(translation)[0]["revision"], 1)
+        self.assertEqual(load_article(translation)[0]["source_revision"], 1)
+
+        self.workspace(editor, "!!document.querySelector('#field-related-input')")
+        self.js("document.querySelector('#field-related').closest('details').open = true")
+        self.click('#field-related + noscript + .classification-control [aria-label="Remove FIELD-000002"]')
+        self.save()
+        self.assertEqual(load_article(article)[0]["revision"], 2)
+        self.assertEqual(load_article(article)[0]["related"], ["FIELD-000001"])
+        self.assertEqual(load_article(translation)[0]["source_revision"], 1)
+        self.assertTrue(any("Translation is outdated" in message
+                            for _, _, message in self.repo.validate(only_id="FIELD-000005")))
+
+    def test_owner_selection_replacement_and_required_value(self):
+        editor = "/edit?id=FIELD-000005&language=en-US"
+        article = self.repo.article_path("FIELD-000005", "en-US")
+        self.create("Example owner selection", "en-US")
+        self.input("#field-owner-input", "field oper")
+        self.assertIn("Field Operations", self.js("document.querySelector('#field-owner-suggestions').textContent"))
+        self.click("#field-owner-suggestions [role=option]")
+        self.click(".create-actions button")
+        self.wait(lambda: self.js("location.pathname === '/edit' && !!document.querySelector('#field-owner-input')"),
+                  "the new editor")
+        self.assertEqual(load_article(article)[0]["owner"], "Field Operations")
+        self.click('#field-owner ~ .classification-control [aria-label="Remove Field Operations"]')
+        self.assertTrue(self.js("document.querySelector('#field-owner-input').validity.valueMissing"))
+        saved = article.read_bytes()
+        self.click("#editor-save")
+        self.assertEqual(self.js("location.pathname"), "/edit")
+        self.assertEqual(article.read_bytes(), saved)
+        self.input("#field-owner-input", "Support, Training")
+        self.save()
+        self.assertEqual(load_article(article)[0]["owner"], "Support, Training")
+        self.workspace(editor, "!!document.querySelector('#field-owner-input')")
+        self.input("#field-owner-input", "field oper")
+        self.click("#field-owner-suggestions [role=option]")
+        self.assertEqual(self.js("document.querySelectorAll('#field-owner ~ .classification-control .classification-chips li').length"), 1)
+        self.save()
+        self.assertEqual(load_article(article)[0]["owner"], "Field Operations")
+
+    def test_grouping_navigation_and_collection_isolation(self):
+        selector = "#catalog-filters select[name=group]"
+        group = f"document.querySelector({json.dumps(selector)})"
+        self.workspace("/catalog?q=field+support", f"{group}?.value === 'categories'")
+        self.assertTrue(self.js("Array.from(document.querySelectorAll('.catalog-group h2')).some(h => h.textContent === 'Support desk')"))
+        self.js(f"{group}.value = 'none'; {group}.dispatchEvent(new Event('change'));")
+        self.wait(lambda: self.js("location.search.includes('group=none') && !document.querySelector('.catalog-group')"),
+                  "immediate regrouping")
+        self.assertEqual(self.js("new URLSearchParams(location.search).get('q')"), "field support")
+        self.workspace("/catalog?group=language", f"{group}?.value === 'language'")
+        self.click('nav.site a[href="/create"]')
+        self.wait(lambda: self.js("location.pathname === '/create'"), "navigation to create")
+        self.click('nav.site a[href="/catalog"]')
+        self.wait(lambda: self.js(f"location.search.includes('group=none') && {group}?.value === 'none'"),
+                  "the remembered None choice")
+        first = self.repo
+        other = self.root / "other"
+        shutil.copytree(EXAMPLE, other)
+        self.repo = Repository(other)
+        self.workspace("/catalog", f"{group}?.value === 'categories'")
+        self.assertNotIn("catalog", self.repo.config)
+        self.repo = first
+        site = self.root / "export"
+        export_html(self.repo, site, include_pdfs=False)
+        index = (site / "index.html").as_uri()
+        ready = "!document.querySelector('#reader-search').hidden"
+        self.visit(index + "?group=language", f"location.protocol === 'file:' && {ready}")
+        self.assertEqual(self.js("document.querySelector('#reader-group').value"), "language")
+        self.js("""const grouping = document.querySelector('#reader-group');
+            grouping.value = ''; grouping.dispatchEvent(new Event('change'));""")
+        self.click('#reader-list a[href="articles/FIELD-000001/en-US.html"]')
+        self.wait(lambda: self.js("location.pathname.endsWith('/en-US.html')"), "the published article")
+        self.click('a.reader-site-home')
+        self.wait(lambda: self.js("location.pathname.endsWith('/index.html') && !document.querySelector('#reader-list').hidden"),
+                  "the published grouping preference")

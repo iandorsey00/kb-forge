@@ -34,6 +34,8 @@ Use UTF-8. Configuration, the registry, and front matter use JSON object syntax,
 | `related` | Optional array of other article IDs |
 | `translation_of`, `source_revision` | Required on translations. Name the source language of the same article and record the exact source revision used. |
 
+The workspace gives a new template draft an internal `_kbforge_initial_body_sha256` marker. Its first changed save in KB Forge records revision 1 and removes the marker. For first authoring in an external editor, remove the marker and retain revision 1. Subsequent edits use the normal revision rules.
+
 A template specifies the required second-level Markdown headings. Heading names can be configured separately for each language, as shown in the demo configuration. The validator checks structure, date and translation status, and file references. Review the technical steps and the meaning of the translation before publishing.
 
 ### Catalog grouping and category aliases
@@ -54,7 +56,7 @@ The workspace and published site open grouped by category. To change the default
 
 Use `categories`, `products`, `type`, `language`, `tags`, `regions`, `countries`, or `none`. The workspace also accepts `owner`, `status`, and `review_on`. When one of these is selected as the default, the published site opens grouped by category. Readers and editors can still choose another grouping for the current view.
 
-Each key under `category_aliases` is the category name to display. Its list contains alternate names. Matching ignores case and extra whitespace. Each name or alias can belong to one category. An empty list adds a category to the editor suggestions, which also include existing category names. In the article editor, type to filter suggestions and select an existing value, or press Enter to add a new value. Paste comma-separated values to add several at once. Each selected category, product, region, country, or tag appears with a Remove button.
+Each key under `category_aliases` is the category name to display. Its list contains alternate names. Matching ignores case and extra whitespace. Each name or alias can belong to one category. An empty list adds a category to the editor suggestions, which also include existing category names. In the article editor, type to filter suggestions and select an existing value, or press Enter to add a new value. Paste comma-separated values to add several at once. Each selected category, product, region, country, tag, or related article appears with a Remove button. Search related articles by ID or title. A selection stores the article ID and preserves its position in the list. **Owner** also suggests existing values. Select one owner or type a new name or team. Choosing another owner replaces the current one.
 
 Restart the workspace and export the site again to apply the settings. Search matches both the chosen name and its aliases. The workspace saves the chosen names when you create an article or change its Categories field. Existing Markdown can keep its original category values. The published API reports the chosen names in `groups.categories` after an export with `--include-api`.
 
@@ -83,7 +85,7 @@ The example `internal` flag records intended audience. Site inclusion continues 
 
 Choose `identifiers.prefix`, `separator` (`-` or `_`), `digits` (1–12), and `start` (a positive integer). After reservation, keep the ID when a title, region, or other metadata changes. Keep registry entries when articles are retired or removed. This prevents reusing their IDs. New settings apply to newly reserved IDs. Historical and imported IDs can use earlier formats if they satisfy the permanent ID syntax.
 
-Each ID has one source edition and at most one edition per language. To translate, retain the ID, create another language file, and record the source language and revision. When the source changes, the validator warns until the translation is reviewed and its `source_revision` is updated. Any configured language may be the source. A single-language article is valid.
+Each ID has one source edition and at most one edition per language. Save the first authored revision before creating a translation from a new workspace draft. To translate, retain the ID, create another language file, and record the source language and revision. When the source changes, the validator warns until the translation is reviewed and its `source_revision` is updated. Any configured language may be the source. A single-language article is valid.
 
 Express applicability through `regions` and `countries`. A global article can use `["Global"]`. Give a regional addendum its own ID and link it to the global article using `related` and a relative Markdown link. A standalone regional procedure can declare its own applicability. The language tag identifies the language of the text.
 
