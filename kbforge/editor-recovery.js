@@ -13,8 +13,12 @@ function setupDraftRecovery(form) {
     const snapshot = () => Object.fromEntries(
         [...new FormData(form)].filter(([name]) => !["_token", "fingerprint", "classification_format"].includes(name))
     );
+    // Random bytes are available on both HTTPS and HTTP LAN workspaces.
+    const newKey = () => prefix + Array.from(
+        crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")
+    ).join("");
     const initial = snapshot();
-    let key = prefix + crypto.randomUUID();
+    let key = newKey();
     let previous = new Map();
     let copies = new Map();
     let timer;
@@ -116,7 +120,7 @@ function setupDraftRecovery(form) {
         const draft = copies.get(selected);
         if (restore.hidden || !draft || !checkpoint()) return;
         previous.set(selected, draft.raw);
-        key = prefix + crypto.randomUUID();
+        key = newKey();
         for (const [name, original] of Object.entries(initial)) {
             form.elements.namedItem(name).value = draft.fields[name] ?? original;
         }

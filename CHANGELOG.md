@@ -1,5 +1,13 @@
 # Changelog · 更新日志
 
+## v0.14.1
+
+- Restore Write, Split, Preview, and formatting controls on LAN HTTP by fixing draft recovery initialization.
+
+### 简体中文
+
+- 修复草稿恢复初始化，在局域网 HTTP 连接中恢复编写、分屏、预览和格式工具。
+
 ## v0.14.0
 
 - Keep the first changed save of a new draft at revision 1. No-op saves and previews preserve the revision, and translations record the authored source revision.

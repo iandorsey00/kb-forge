@@ -209,6 +209,36 @@ class BrowserTest(unittest.TestCase):
         self.assertTrue(any("Translation is outdated" in message
                             for _, _, message in self.repo.validate(only_id="FIELD-000005")))
 
+    def test_preview_and_recovery_when_random_uuid_is_unavailable(self):
+        self.cdp("Page.enable")
+        self.cdp("Page.addScriptToEvaluateOnNewDocument", source=(
+            'Object.defineProperty(window.crypto, "randomUUID", {value: undefined});'
+        ))
+        article = self.repo.article_path("FIELD-000001", "en-US")
+        original = article.read_bytes()
+        editor = "/edit?id=FIELD-000001&language=en-US"
+        self.workspace(editor, "!!document.querySelector('#editor-modes')")
+        self.assertEqual(self.js("typeof crypto.randomUUID"), "undefined")
+        self.assertFalse(self.js("document.querySelector('#editor-modes').hidden"))
+        self.js("""(() => {
+            const form = document.querySelector('#article-editor');
+            const prefix = 'kbforge:draft:v1:' + form.dataset.draftKey + ':';
+            localStorage.setItem(prefix + 'older-recovery', JSON.stringify({
+                base: form.elements.fingerprint.value,
+                fields: {body: 'Fictional browser recovery.'},
+                updated: Date.now()
+            }));
+        })()""")
+        self.cdp("Page.reload")
+        self.wait(lambda: self.js("!!document.querySelector('#editor-recovery:not([hidden])')"),
+                  "a prior recovery copy")
+        self.click("#recovery-restore")
+        self.assertIn("Fictional browser recovery", self.js("document.querySelector('#article-markdown').value"))
+        self.click('[data-mode="preview"]')
+        self.wait(lambda: self.js("document.querySelector('#editor-preview-content').textContent.includes('Fictional browser recovery')"),
+                  "rendered preview of the recovered draft")
+        self.assertEqual(article.read_bytes(), original)
+
     def test_owner_selection_replacement_and_required_value(self):
         editor = "/edit?id=FIELD-000005&language=en-US"
         article = self.repo.article_path("FIELD-000005", "en-US")
