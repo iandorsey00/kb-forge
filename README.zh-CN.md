@@ -37,6 +37,8 @@ python3 -m kbforge demo-work
 
 如需在另一台电脑上阅读已发布文章，请参阅[网络访问与共享部署](docs/network.zh-CN.md)。
 
+导入草稿时，打开 **Import article**（导入文章），选择 Markdown 或 ZIP，检查预览后确认。从主页可下载知识库专用的编写规范。有关导入、回收站与恢复，请参阅[知识库维护](docs/maintenance.zh-CN.md)。
+
 ### 体验演示流程
 
 1. 打开 **New article**（新建文章）。选择 **Procedure**（操作规程），将来源保持为 **New article**，填写标题和负责人。展开 **Additional details**（其他详细信息），设置未来的复审日期，再添加一个便于搜索的标签，例如 `demo-cable`。点击 **Create draft**（创建草稿）。在刚复制的演示资料中，新文章编号为 `FIELD-000005`。
@@ -103,17 +105,13 @@ python3 -m kbforge ../collections --backup-all-collections --output ../collectio
 
 ### 更新应用
 
-通过 Git 克隆安装时，可选择 **Updates → Check and install update**（更新 → 检查并安装更新），也可停止服务后，从应用目录运行以下命令。
+使用 **Updates → Check for stable updates**（检查稳定更新）查看可用的稳定版本、依赖或知识库规范的变化及浏览器草稿提示。请在所有已连接的设备上保存编辑，等待导入或备份结束，勾选确认后选择 **Install stable update**（安装稳定更新）。程序会在启动时及每隔 15 分钟执行一次后台检查。
 
-```sh
-python3 -m kbforge --update
-```
+更新器仅以 Git 快进方式安装当前上游分支中的稳定标签 `vX.Y.Z`。未发布提交和候选版本需要通过独立检出目录进行测试。若本地文件或提交阻止更新，可使用 `git status --short` 检查并妥善保留编辑后再试。
 
-应用会在启动时和之后每隔 15 分钟检查已配置的上游分支，并刷新 Git 跟踪信息。有可快进应用的更新时，导航栏中的 **Updates** 会变为 **Update app…**，仍打开同一个确认页面。选择 **Check and install update** 后才会安装更新。
+安装后，用相同的知识库路径、端口、监听参数和环境停止并重新启动 KB Forge。先从原地址检查 `/health`，再重新加载文章。v0.16.0 候选版暂缓自动重启。参阅[候选版验收指南](docs/acceptance-v0.16.zh-CN.md)。
 
-KB Forge 会获取当前分支所跟踪的远程分支，并仅通过快进方式更新。Git 会阻止覆盖冲突的本地文件。如果受 Git 跟踪的修改阻止更新，可用 `git status --short` 查看。如果存在仅本地拥有的提交，请通过 Git 处理。更新功能跟踪上游分支，与发布标签相互独立。通过界面更新后，按 **Ctrl+C** 停止服务，再重新启动。如果可选的 PDF 依赖有变更，请重新执行上文的安装命令。
-
-如果通过 ZIP 安装，请将[新版程序](https://github.com/iandorsey00/kb-forge/releases)解压到与旧版并列的新目录，并在启动时传入现有知识库路径。建议将知识库放在应用目录之外，以便单独替换软件。请先备份知识库，并确认新版可以打开，再移除旧版。
+服务停止后，也可以在 Git 检出目录执行 `python -m kbforge --update` 安装稳定版。使用压缩包安装时，将[新版程序](https://github.com/iandorsey00/kb-forge/releases)解压到与旧版并列的目录，并先在已验证的知识库备份或测试副本上启动，再切换生产环境。
 
 ### 创建空白知识库
 
@@ -168,7 +166,7 @@ python3 -m kbforge work-collection --export-package FIELD-000001 --output articl
 python3 -m kbforge work-collection --export-packages --with-pdfs --output article-packages.zip
 ```
 
-ZIP 在 `markdown/<id>/` 下保留 Markdown 元数据和文章图片。组合导出还会在 `pdf/<id>/` 下生成带品牌样式的 PDF，并需要可选的 PDF 依赖。要将文章移入兼容的知识库，可解压 ZIP，并将 `markdown/<id>/` 文件夹传给 `--import-package`。请将 ZIP 中 `branding/` 下的文章专用封面复制到目标知识库的品牌资源目录。批量导出可保留文章文件夹之间的相对链接。[单独导出主题](#将主题迁移到另一个知识库)可迁移整个知识库的品牌样式。批量导出也包含草稿和已停用版本，请像处理知识库源文件一样保护 ZIP。如果任何文章版本缺少图片或发生其他 PDF 渲染错误，组合导出会停止并移除不完整的 ZIP。请修复报告的问题后重新运行命令。
+ZIP 在 `markdown/<id>/` 下保留 Markdown 元数据和文章图片。组合导出还会在 `pdf/<id>/` 下生成带品牌样式的 PDF，并需要可选的 PDF 依赖。可使用 **Import article** 直接检查 ZIP，也可将解压后的 `markdown/<id>/` 目录传给 `--import-article`。请将 ZIP 中 `branding/` 下的文章专用封面复制到目标知识库的品牌资源目录。批量导出可保留文章文件夹之间的相对链接。[单独导出主题](#将主题迁移到另一个知识库)可迁移整个知识库的品牌样式。批量导出也包含草稿和已停用版本，请像处理知识库源文件一样保护 ZIP。如果任何文章版本缺少图片或发生其他 PDF 渲染错误，组合导出会停止并移除不完整的 ZIP。请修复报告的问题后重新运行命令。
 
 ### 将已发布的 PDF 导出到一个文件夹
 
@@ -287,4 +285,4 @@ python3 -m kbforge work-collection --run-scheduled-backup
 
 知识库移交后，已有文章应保留原编号。采用正式编号规则后，可为新文章使用新前缀。如需更改已有文章的编号，可用 `--renumber-all PREFIX DIGITS` [预览整个知识库的编号前缀或位数变更](docs/standard.zh-CN.md#手动迁移文章编号)。请将新旧编号对照表和备份一并保留。更新引用，然后重新生成受影响的导出文件。
 
-应用版本使用 `v0.1.0` 等 Git 标签，并记录在[更新日志](CHANGELOG.md)中。知识库格式与文章修订号独立于应用版本。应用内更新功能跟踪已配置的 Git 上游分支。
+应用版本使用 `v0.1.0` 等 Git 标签，并记录在[更新日志](CHANGELOG.md)中。知识库格式与文章修订号独立于应用版本。应用内更新仅安装已配置 Git 上游分支中的稳定发布标签。

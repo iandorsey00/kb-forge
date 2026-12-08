@@ -12,11 +12,13 @@ import shutil
 import subprocess
 import time
 import unittest
+from unittest.mock import patch
 
 from kbforge.app import Handler
 from kbforge.network import AddressHTTPServer
 from kbforge.publishing import export_html
 from kbforge.repository import INITIAL_BODY, Repository, load_article, write_json
+from kbforge.update import StableUpdate
 from test_diagrams import DIAGRAMS_AVAILABLE, FIXTURES
 
 try:
@@ -49,6 +51,7 @@ class BrowserTest(unittest.TestCase):
             lambda *args: QuietHandler(self.repo, "browser-fixture", *args),
         ))
         server.write_lock = Lock()
+        server.update_lock = Lock()
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.shutdown)
@@ -61,10 +64,19 @@ class BrowserTest(unittest.TestCase):
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(self.stop, chrome)
         port_file = profile / "DevToolsActivePort"
-        self.wait(port_file.exists, "Chrome to start")
-        port = port_file.read_text().splitlines()[0]
-        with urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as response:
-            page = next(tab for tab in json.load(response) if tab["type"] == "page")
+
+        def devtools_page():
+            try:
+                lines = port_file.read_text().splitlines()
+                if not lines or not lines[0].isdigit():
+                    return None
+                with urlopen(f"http://127.0.0.1:{lines[0]}/json/list", timeout=1) as response:
+                    return next((tab for tab in json.load(response)
+                                 if tab.get("type") == "page" and tab.get("webSocketDebuggerUrl")), None)
+            except (OSError, ValueError):
+                return None
+
+        page = self.wait(devtools_page, "Chrome to expose a DevTools page")
         self.socket = create_connection(page["webSocketDebuggerUrl"], timeout=10, suppress_origin=True)
         self.addCleanup(self.socket.close)
         self.message_id = 0
@@ -81,8 +93,8 @@ class BrowserTest(unittest.TestCase):
     def wait(self, condition, description):
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
-            if condition():
-                return
+            if result := condition():
+                return result
             time.sleep(0.05)
         self.fail(f"Timed out waiting for {description}")
 
@@ -250,6 +262,106 @@ class BrowserTest(unittest.TestCase):
         self.save()
         self.assertEqual(self.js("""document.querySelectorAll('article.publication img[src^="data:image/svg+xml"]').length"""), 2)
         self.assertIn("flowchart TD", load_article(article)[1])
+
+
+    def test_import_preview_confirmation_and_trash_recovery(self):
+        from test_import_lifecycle import markdown
+
+        source = self.root / "optical-counter.md"
+        source.write_bytes(markdown())
+        reservations = self.repo.reservations()
+        self.workspace("/import", "!!document.querySelector('#import-file')")
+        self.cdp("DOM.enable")
+        document = self.cdp("DOM.getDocument")["root"]["nodeId"]
+        node = self.cdp("DOM.querySelector", nodeId=document, selector="#import-file")["nodeId"]
+        self.cdp("DOM.setFileInputFiles", files=[str(source)], nodeId=node)
+        self.click("form[data-import-upload] button")
+        self.wait(lambda: self.js("document.title.startsWith('Preview import') && !!document.querySelector('.publication')"),
+                  "the rendered import preview")
+        self.assertEqual(self.repo.reservations(), reservations)
+        self.assertIn("fictional optical counter", self.js("document.querySelector('.publication').textContent"))
+        self.input("[name=title_0]", "Verify the sample counter")
+        self.click("form.create-card button[type=submit]")
+        self.wait(lambda: self.js("document.querySelector('.publication')?.textContent.includes('Verify the sample counter')"),
+                  "the corrected import preview")
+        self.assertEqual(self.repo.reservations(), reservations)
+        self.click("input[name=confirm]")
+        self.click("input[name=confirm] + button, form:has(input[name=confirm]) button")
+        self.wait(lambda: self.js("location.pathname === '/article' && location.search.includes('FIELD-000005')"),
+                  "the confirmed new article")
+        path = self.repo.article_path("FIELD-000005", "en-US")
+        original = path.read_bytes()
+        self.workspace("/manage?id=FIELD-000005&action=trash", "!!document.querySelector('[name=confirm]')")
+        self.click("[name=confirm]")
+        self.click("form[action='/manage'] button")
+        self.wait(lambda: self.js("location.pathname === '/trash' && document.body.textContent.includes('FIELD-000005')"),
+                  "the trash entry")
+        self.assertFalse(path.exists())
+        self.click("a[href*='action=restore']")
+        self.wait(lambda: self.js("location.search.includes('action=restore') && !!document.querySelector('[name=confirm]')"),
+                  "the restore confirmation")
+        self.click("[name=confirm]")
+        self.click("form[action='/manage'] button")
+        self.wait(lambda: self.js("location.pathname === '/article'"), "the restored article")
+        self.assertEqual(path.read_bytes(), original)
+        self.assertIn("FIELD-000005", self.repo.reservations())
+
+    def test_import_workspace_refuses_an_intervening_edit(self):
+        article_id = "FIELD-000001"
+        article = self.repo.article_path(article_id, "en-US")
+        original = article.read_bytes()
+        package = self.root / "en-US.md"
+        package.write_bytes(original + b"\nUpdate from imported Markdown.\n")
+        self.workspace("/import", "!!document.querySelector('#import-file')")
+        self.cdp("DOM.enable")
+        document = self.cdp("DOM.getDocument")["root"]["nodeId"]
+        node = self.cdp("DOM.querySelector", nodeId=document, selector="#import-file")["nodeId"]
+        self.cdp("DOM.setFileInputFiles", files=[str(package)], nodeId=node)
+        self.click("form[data-import-upload] button")
+        self.wait(lambda: self.js("document.title.startsWith('Preview import')"), "the selected package")
+        self.input("select[name=mode]", "update")
+        self.input("select[name=update_target]", article_id)
+        self.click("form.create-card button[type=submit]")
+        self.wait(lambda: self.js("document.querySelector('input[name=confirm]') !== null"), "the update confirmation")
+        intervening = original + b"\nEdit made after the preview.\n"
+        article.write_bytes(intervening)
+        self.click("input[name=confirm]")
+        self.click("form:has(input[name=confirm]) button")
+        self.wait(lambda: self.js("document.querySelector('[role=alert]')?.textContent.includes('changed')"),
+                  "the stale confirmation warning")
+        self.assertEqual(article.read_bytes(), intervening)
+        self.assertFalse(self.repo.path("history", "imports", article_id).exists())
+        self.click("form.create-card button[type=submit]")
+        self.wait(lambda: self.js("document.querySelector('input[name=confirm]') !== null"), "a refreshed confirmation")
+        self.click("input[name=confirm]")
+        self.click("form:has(input[name=confirm]) button")
+        self.wait(lambda: self.js("location.pathname === '/article'"), "the reviewed update")
+        snapshot = self.repo.path("history", "imports", article_id)
+        self.assertEqual([path.read_bytes() for path in snapshot.glob("*/en-US.md")], [intervening])
+        self.assertIn(b"Update from imported Markdown.", article.read_bytes())
+
+    def test_update_preflight_warns_and_requires_confirmation(self):
+        proposal = StableUpdate("a" * 40, "b" * 40, "v1.2.0", ("requirements-import.txt",), True)
+        self.workspace("/catalog", "!!document.querySelector('#updates-link')")
+        self.js("localStorage.setItem('kbforge:draft:v1:fixture', '{}')")
+        self.click("#updates-link")
+        self.wait(lambda: self.js("location.pathname === '/updates' && !document.querySelector('[data-update-drafts]').hidden"),
+                  "the browser recovery warning")
+        with patch("kbforge.app.stable_update", return_value=proposal), patch(
+            "kbforge.app.update_checkout", return_value=("a" * 12, "b" * 12)
+        ) as install:
+            self.click("button[value=check]")
+            self.wait(lambda: self.js("!!document.querySelector('input[name=confirm]')"), "the update preflight")
+            self.assertIn("requirements-import.txt", self.js("document.querySelector('main').textContent"))
+            self.assertIn("standards", self.js("document.querySelector('main').textContent"))
+            self.click("button[value=install]")
+            install.assert_not_called()
+            self.click("input[name=confirm]")
+            self.click("button[value=install]")
+            self.wait(lambda: self.js("document.querySelector('main h1')?.textContent === 'Update installed'"),
+                      "the manual restart guidance")
+            install.assert_called_once_with(expected=proposal.target)
+        self.assertTrue(self.js("!!document.querySelector('main a[href=\"/catalog\"]')"))
 
     def test_preview_and_split_use_article_heading_styles(self):
         query = "?id=FIELD-000001&language=en-US"

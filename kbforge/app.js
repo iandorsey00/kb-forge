@@ -19,6 +19,24 @@ if (updatesLink) {
     document.addEventListener("visibilitychange", refreshUpdateLabel);
 }
 
+const updateDrafts = document.querySelector("[data-update-drafts]");
+if (updateDrafts) {
+    function checkRecoveryCopies() {
+        try {
+            const hasCopies = Object.keys(localStorage).some(key => key.startsWith("kbforge:draft:v1:"));
+            updateDrafts.hidden = !hasCopies;
+            updateDrafts.textContent = hasCopies
+                ? "This browser has article recovery copies. Return to the editor and review saved or unsaved work before installing."
+                : "";
+        } catch {
+            updateDrafts.hidden = false;
+            updateDrafts.textContent = "Browser storage is unavailable. Check your open editors manually.";
+        }
+    }
+    window.addEventListener("storage", checkRecoveryCopies);
+    checkRecoveryCopies();
+}
+
 const catalogFilters = document.querySelector("#catalog-filters");
 if (catalogFilters) {
     const grouping = catalogFilters.elements.group;
@@ -683,5 +701,35 @@ if (upload) {
             button.disabled = input.disabled = save.disabled = false;
             for (const control of queue.querySelectorAll("input,button")) control.disabled = false;
         }
+    });
+}
+
+const importUpload = document.querySelector("[data-import-upload]");
+if (importUpload) {
+    importUpload.addEventListener("submit", event => {
+        if (importUpload.elements.file_data.value) return;
+        event.preventDefault();
+        const input = importUpload.querySelector("input[type=file]");
+        const message = importUpload.querySelector("[data-import-status]");
+        const button = importUpload.querySelector("button");
+        const file = input.files[0];
+        if (!file || file.size > 16 * 1024 * 1024) {
+            message.textContent = "Choose a source file up to 16 MiB.";
+            return;
+        }
+        button.disabled = true;
+        message.textContent = "Inspecting source…";
+        const reader = new FileReader();
+        reader.onerror = () => {
+            message.textContent = "Could not read the selected file.";
+            button.disabled = false;
+        };
+        reader.onload = () => {
+            importUpload.elements.filename.value = file.name;
+            importUpload.elements.file_data.value = String(reader.result).split(",")[1]
+                .replaceAll("+", "-").replaceAll("/", "_");
+            importUpload.submit();
+        };
+        reader.readAsDataURL(file);
     });
 }

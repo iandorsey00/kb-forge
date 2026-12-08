@@ -268,6 +268,8 @@ python3 -m kbforge work-collection --validate
 
 ## 文章包
 
+工作区的 **Import article**（导入文章）可预览 Markdown 文件、文章 ZIP 或 KB Forge 导出包。命令行还支持直接导入文章目录。标准 YAML 导入需要可选解析器。确认后，新文章使用下一个永久编号，从草稿修订版 1 开始。占位符 `$next_number` 表示下一个完整编号。有关校验、重复检测、编号更正、回收站与备份，请参阅[维护指南](maintenance.zh-CN.md)。
+
 **文章包**是一个目录，包含同一篇文章的各语言版本和共享图片。其内容结构与 `articles/<id>/` 目录一致：
 
 ```text

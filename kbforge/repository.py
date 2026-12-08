@@ -314,50 +314,47 @@ class Repository:
             except (OSError, ValueError) as error:
                 yield path, {}, "", str(error)
 
-    def reserve_id(self):
-        """Reserve a permanent ID before creating any article files."""
+    def reservations(self):
+        manifest = self.path("registry", "ids.yaml")
+        return read_mapping(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
+
+    def occupied_ids(self, entries):
+        used = {item.casefold() for item in entries}
+        used.update(path.name.casefold() for path in self.path("articles").glob("*"))
+        used.update(metadata["id"].casefold() for _, metadata, _, _ in self.scan()
+                    if isinstance(metadata.get("id"), str))
+        return used
+
+    def next_id(self, entries=None):
+        """Propose an ID without reserving it. Writers must hold the ID lock."""
         config = self.config["identifiers"]
-        registry = self.path("registry")
-        registry.mkdir(exist_ok=True)
-        lock = self.path("registry", "allocate.lock")
-        try:
-            descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError as error:
-            raise ValueError(
-                "ID allocation is locked. Retry after the other operation finishes."
-            ) from error
-        try:
-            os.close(descriptor)
-            manifest = self.path("registry", "ids.yaml")
-            entries = (
-                read_mapping(manifest.read_text(encoding="utf-8"))
-                if manifest.exists()
-                else {}
-            )
-            used = set(entries)
-            # Keep retired IDs reserved and avoid collisions with unregistered articles.
-            for path, metadata, _, _ in self.scan():
-                used.add(path.parent.name)
-                if isinstance(metadata.get("id"), str):
-                    used.add(metadata["id"])
-            number = config["start"]
-            head = config["prefix"] + config["separator"]
-            digits = config["digits"]
-            while number < 10 ** digits:
-                article_id = f"{head}{number:0{digits}d}"
-                if (
-                    article_id not in used
-                    and not self.path("articles", article_id).exists()
-                ):
-                    entries[article_id] = date.today().isoformat()
-                    write_json(manifest, entries)
-                    return article_id
-                number += 1
-            raise ValueError("The configured ID range is exhausted.")
-        finally:
-            lock.unlink()
+        used = self.occupied_ids(self.reservations() if entries is None else entries)
+        head = config["prefix"] + config["separator"]
+        digits = config["digits"]
+        for number in range(config["start"], 10 ** digits):
+            article_id = f"{head}{number:0{digits}d}"
+            if article_id.casefold() not in used:
+                return article_id
+        raise ValueError("The configured ID range is exhausted.")
+
+    def reserve_id(self):
+        from .renumber import id_operation
+        with id_operation(self):
+            return self._reserve_id()
+
+    def _reserve_id(self):
+        entries = self.reservations()
+        article_id = self.next_id(entries)
+        entries[article_id] = date.today().isoformat()
+        write_json(self.path("registry", "ids.yaml"), entries)
+        return article_id
 
     def create(self, metadata, translation_of=""):
+        from .renumber import id_operation
+        with id_operation(self):
+            return self._create(metadata, translation_of)
+
+    def _create(self, metadata, translation_of=""):
         if metadata.get("language") not in self.config["languages"]:
             raise ValueError("Select a configured language.")
         if metadata.get("type") not in self.templates:
@@ -399,7 +396,7 @@ class Repository:
             metadata["source_revision"] = source["revision"]
             article_id = source_id
         else:
-            article_id = self.reserve_id()
+            article_id = self._reserve_id()
         metadata["id"] = article_id
         path = self.article_path(article_id, metadata["language"])
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -444,11 +441,17 @@ class Repository:
                 continue
         raise ValueError("Too many images with that name.")
 
-    def validate(self, *, only_id=None, reservations_override=None):
+    def validate(self, *, only_id=None, reservations_override=None, staged=None):
         from collections import Counter
         from urllib.parse import unquote, urlsplit
 
         articles = list(self.scan())
+        if staged is not None:
+            article_folder = self.path("articles", only_id)
+            articles = [entry for entry in articles if entry[0].parent != article_folder]
+            for edition in sorted(staged.glob("*.md")):
+                metadata, body = load_article(edition)
+                articles.append((article_folder / edition.name, metadata, body, ""))
         editions = Counter()
         by_location = {}
         sources = Counter()
@@ -681,9 +684,18 @@ class Repository:
                     if not target and kind == "Link":
                         continue
                     candidate = (path.parent / target).resolve()
+                    physical = candidate
+                    if staged is not None and candidate.is_relative_to(article_folder):
+                        physical = staged / candidate.relative_to(article_folder)
                     if (
                         not candidate.is_relative_to(self.root)
-                        or not candidate.is_file()
+                        or not physical.is_file()
+                        or (staged is not None and (
+                            parts.netloc or Path(target).is_absolute()
+                            or candidate.parent.parent != self.path("articles")
+                                and candidate.parent != article_folder / "assets"
+                            or kind == "Link" and candidate.suffix != ".md"
+                        ))
                     ):
                         report(
                             "Error",
@@ -702,7 +714,7 @@ class Repository:
                                 f"Move or rename image to match the asset convention: {url}",
                             )
                         elif candidate.suffix == ".svg":
-                            sanitize_svg(read_svg(candidate))
+                            sanitize_svg(read_svg(physical))
                         if not content[1]:
                             report("Warning", path, f"Add alternative text for {url}.")
                     elif (
@@ -715,8 +727,10 @@ class Repository:
                 except (ValueError, OSError) as failure:
                     report("Error", path, f"Invalid reference {url}: {failure}")
 
-        for asset in self.path("articles").glob("*/assets/*"):
-            if asset.is_file() and asset.resolve() not in used_images:
+        assets = (self.path("articles").glob("*/assets/*") if staged is None
+                  else (article_folder / "assets" / path.name for path in staged.glob("assets/*")))
+        for asset in assets:
+            if (staged is not None or asset.is_file()) and asset.resolve() not in used_images:
                 report("Info", asset, "Asset is not referenced by a scanned article.")
         return findings
 

@@ -37,6 +37,8 @@ For Mermaid fences and SVGs in branded PDFs, install the optional [offline diagr
 
 To read published articles from another computer, see [network access and shared deployments](docs/network.md).
 
+To import a draft, open **Import article**, choose a Markdown file or ZIP, and review the proposal before confirming. Download the collection-specific **authoring specification** from the home page. See [collection maintenance](docs/maintenance.md) for imports, trash, and recovery.
+
 ### Try the demo
 
 1. Open **New article**. Choose **Procedure**, keep **New article** as the source, enter a title and owner. Open **Additional details**, set a future review date, and enter a distinctive tag such as `demo-cable`. Select **Create draft**. On a fresh copy, the new ID is `FIELD-000005`.
@@ -103,17 +105,13 @@ To restore, extract your ZIP into a new folder. Open the extracted collection by
 
 ### Update the app
 
-For a Git clone, use **Updates → Check and install update** or run the following from the app directory after stopping the server.
+Use **Updates → Check for stable updates** to review an available stable release, changes to dependency files or collection standards, and any local draft recovery warning. Save work on every connected device and finish active imports or backups. Select the confirmation checkbox, then **Install stable update**. The check runs in the background every 15 minutes and at startup.
 
-```sh
-python3 -m kbforge --update
-```
+The updater only installs a stable `vX.Y.Z` tag on the checkout’s configured upstream branch, using a Git fast-forward. Unreleased commits and release candidates require a separate checkout. If local files or commits block the update, inspect `git status --short` and keep your edits before retrying.
 
-The app checks your configured upstream at startup and every 15 minutes. That check refreshes Git tracking information. When a fast-forward update is available, the navbar's **Updates** link changes to **Update app…** and opens the same confirmation page. Installing still requires selecting **Check and install update**.
+After installation, stop and relaunch KB Forge using the same collection path, port, bind options, and environment. Check `/health` from the original address before reloading the article. Automatic restart is deferred in the v0.16.0 release candidate. See the [candidate acceptance guide](docs/acceptance-v0.16.md).
 
-KB Forge fetches the current branch's configured upstream and applies fast-forward updates. Git blocks collisions with local files. Use `git status --short` to inspect tracked edits if they block the update, and use Git to reconcile any local-only commits. The updater follows the upstream branch independently of release tags. After an in-app update, stop the server with **Ctrl+C** and launch it again. If optional PDF dependencies changed, reinstall them with the command above.
-
-For a ZIP installation, extract the [new release](https://github.com/iandorsey00/kb-forge/releases) alongside the old app folder, then launch the new copy with the path to your existing collection. Keep your collection outside the application folder so you can replace the software independently. Back up and open the collection successfully before removing the old installation.
+If the app is stopped, run `python -m kbforge --update` from the Git checkout to apply a stable update. For an archive installation, extract the [new release](https://github.com/iandorsey00/kb-forge/releases) beside the old app folder and launch it against a verified collection backup or test copy before switching production.
 
 ### Create a blank collection
 
@@ -167,7 +165,7 @@ python3 -m kbforge work-collection --export-package FIELD-000001 --output articl
 python3 -m kbforge work-collection --export-packages --with-pdfs --output article-packages.zip
 ```
 
-The ZIP preserves the Markdown front matter and article images under `markdown/<id>/`. Combined exports add branded PDFs under `pdf/<id>/` and need the optional PDF dependencies. Extract `markdown/<id>/` and pass that folder to `--import-package` to move an article to a compatible collection. Copy any article-specific covers from the ZIP's `branding/` to the destination collection's branding directory. Use the bulk export to preserve links between article folders and a separate [theme export](#move-a-theme-to-another-collection) to transfer collection-wide branding. The bulk export includes drafts and retired editions. Share the ZIP with the same care you would use for a source collection. If any edition has a missing image or another PDF rendering error, the combined export stops and removes the incomplete ZIP. Fix the reported problem and rerun the command.
+The ZIP preserves the Markdown front matter and article images under `markdown/<id>/`. Combined exports add branded PDFs under `pdf/<id>/` and need the optional PDF dependencies. Use **Import article** to inspect the ZIP directly or extract `markdown/<id>/` and pass it to `--import-article`. Copy any article-specific covers from the ZIP's `branding/` to the destination collection's branding directory. Use the bulk export to preserve links between article folders and a separate [theme export](#move-a-theme-to-another-collection) to transfer collection-wide branding. The bulk export includes drafts and retired editions. Share the ZIP with the same care you would use for a source collection. If any edition has a missing image or another PDF rendering error, the combined export stops and removes the incomplete ZIP. Fix the reported problem and rerun the command.
 
 ### Export published PDFs to a folder
 
@@ -286,4 +284,4 @@ Use a [static or variable font family](docs/standard.md#publication-fonts) for c
 
 Keep existing IDs as ownership changes. Switch the prefix for new articles when an official numbering scheme is adopted. For existing articles, [preview a collection-wide prefix or digit-width change](docs/standard.md#deliberate-id-migration) with `--renumber-all PREFIX DIGITS`. Keep the old-to-new map with your backup. Update references and regenerate the affected exports.
 
-App releases use Git tags such as `v0.1.0` with a [changelog](CHANGELOG.md). Collection format and article revisions are independent of app releases. The in-app updater follows the configured Git upstream branch.
+App releases use Git tags such as `v0.1.0` with a [changelog](CHANGELOG.md). Collection format and article revisions are independent of app releases. The in-app updater installs stable tags reachable from the configured Git upstream branch.

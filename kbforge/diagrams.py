@@ -26,14 +26,44 @@ class DiagramUnavailable(ValueError):
     """The original article can still be transferred without a renderer."""
 
 
+def settings_path():
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "KBForge"
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support" / "KBForge"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "kbforge"
+    return Path(os.environ.get("KBFORGE_DIAGRAM_CONFIG", base / "diagrams.json")).expanduser()
+
+
+def setting(environment, key):
+    if environment in os.environ:
+        return os.environ[environment]
+    path = settings_path()
+    if not path.is_file():
+        return None
+    from .repository import read_mapping
+    try:
+        value = read_mapping(path.read_text(encoding="utf-8")).get(key)
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"Set {key} to a path string.")
+        return value
+    except (OSError, ValueError) as error:
+        raise DiagramUnavailable(f"Check diagram settings at {path}: {error}") from error
+
+
 def diagram_prefix():
-    return Path(os.environ.get("KBFORGE_DIAGRAM_DEPS") or ROOT.parent).expanduser().resolve()
+    return Path(setting("KBFORGE_DIAGRAM_DEPS", "dependencies") or ROOT.parent).expanduser().resolve()
+
+
+def node_path():
+    return shutil.which(str(Path(setting("KBFORGE_NODE", "node") or "node").expanduser()))
 
 
 def chrome_path():
-    executable = os.environ.get("KBFORGE_CHROME")
+    executable = setting("KBFORGE_CHROME", "chrome")
     if executable:
-        return shutil.which(executable)
+        return shutil.which(str(Path(executable).expanduser()))
     paths = []
     if sys.platform == "darwin":
         paths.append("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -87,7 +117,7 @@ def diagram_font(text):
 
 
 def browser_render(kind, **payload):
-    node, browser = shutil.which("node"), chrome_path()
+    node, browser = node_path(), chrome_path()
     if not node or not browser:
         raise DiagramUnavailable("Rendering diagrams requires Node.js and local Chrome or Chromium. Set KBFORGE_CHROME if needed.")
     modules = diagram_prefix() / "node_modules"
@@ -159,3 +189,48 @@ def diagram_png(vector):
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("The local diagram renderer returned an invalid PNG.")
     return data
+
+
+def diagram_status(*, smoke=False):
+    from .pdf import pdf_available
+
+    status = {"Local settings": str(settings_path())}
+    try:
+        prefix, node, browser = diagram_prefix(), node_path(), chrome_path()
+    except DiagramUnavailable as error:
+        return {**status, "Configuration": str(error)}
+    status["Dependency directory"] = str(prefix)
+    status["Node.js"] = "Install Node.js 22.12 or later."
+    if node:
+        try:
+            version = subprocess.run([node, "--version"], capture_output=True, text=True,
+                                     timeout=5, check=True).stdout.strip()
+            match = re.fullmatch(r"v(\d+)\.(\d+)\.\d+.*", version)
+            supported = match and tuple(map(int, match.groups())) >= (22, 12)
+            status["Node.js"] = f"{version} ({node})" if supported else f"{version}. Install Node.js 22.12 or later."
+        except (OSError, subprocess.SubprocessError):
+            status["Node.js"] = "Node.js was found but could not start."
+    status["Chrome / Chromium"] = browser or "Install Chrome or Chromium, or configure its executable path."
+    packages = []
+    for name in ("mermaid", "puppeteer-core", "@fontsource/noto-sans-sc"):
+        try:
+            manifest = json.loads((prefix / "node_modules" / name / "package.json").read_text(encoding="utf-8"))
+            packages.append(f"{name} {manifest['version']}")
+        except (OSError, ValueError, KeyError):
+            packages.append(f"{name} missing. Run npm ci in the dependency directory.")
+    status["Local diagram packages"] = "\n".join(packages)
+    status["PDF libraries"] = ("Available" if pdf_available()
+                               else "Install python -m pip install -r requirements-pdf.txt.")
+    status["SVG in HTML"] = "Ready with the built-in sanitizer."
+    if smoke:
+        for label, render in (
+            ("Mermaid rendering", lambda: render_mermaid("flowchart TD\n Check --> Record")),
+            ("SVG rasterization for PDF", lambda: diagram_png(sanitize_svg(
+                b'<svg viewBox="0 0 40 20"><rect width="40" height="20" fill="green"/></svg>'))),
+        ):
+            try:
+                render()
+                status[label] = "Passed"
+            except (OSError, ValueError) as error:
+                status[label] = str(error)
+    return status

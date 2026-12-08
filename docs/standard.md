@@ -268,6 +268,8 @@ A destination must be unique and unused, including among IDs reserved for delete
 
 ## Article packages
 
+The workspace **Import article** action previews a Markdown file, an article ZIP, or a KB Forge export. The CLI also accepts article directories. Standard YAML import requires the optional parser. Confirmed new imports use the next permanent ID and start at Draft, Revision 1. The portable `$next_number` placeholder represents the complete new ID. See the [maintenance guide](maintenance.md) for validation, duplicate handling, ID correction, trash, and backups.
+
 An **article package** is a directory containing one article, including all its language editions and shared images. Its contents use the same layout as a directory under `articles/<id>/`:
 
 ```text

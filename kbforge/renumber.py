@@ -102,6 +102,7 @@ def plan_renumber(repo, old, new, *, remember_previous=True):
 
 @contextmanager
 def id_operation(repo):
+    repo.path("registry").mkdir(exist_ok=True)
     lock = repo.path("registry", "allocate.lock")
     try:
         descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)

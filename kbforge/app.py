@@ -4,6 +4,7 @@ import argparse
 import base64
 import hashlib
 import json
+from contextlib import suppress
 from datetime import date
 from functools import partial
 from http.server import BaseHTTPRequestHandler
@@ -13,7 +14,7 @@ import re
 import secrets
 import shutil
 import sys
-from tempfile import TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
 from urllib.parse import parse_qs, quote, urlsplit
 
 from .backup import backup_collections, backup_schedule, run_scheduled_backup
@@ -58,9 +59,13 @@ from .repository import (
     save_article,
 )
 
-from .update import RELEASES_URL, update_available, update_checkout
-from .renumber import renumber, renumber_all
+from .update import RELEASES_URL, stable_update, update_available, update_checkout
+from .renumber import id_operation, renumber, renumber_all
 from .migrate import MIGRATIONS, migrate_articles
+from .management import Management
+from .authoring_spec import authoring_spec
+from .diagrams import diagram_status
+from .importing import inspect_import, install_import, load_sources
 
 STYLE = Path(__file__).with_name("style.css")
 PLAIN_TEXT = "text/plain; charset=utf-8"
@@ -115,7 +120,7 @@ def catalog_rows(repo):
     return [(path, meta) for path, meta, _, error in repo.scan() if not error]
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(Management, BaseHTTPRequestHandler):
     def __init__(self, repo, token, *args):
         self.repo = repo
         self.token = token
@@ -123,8 +128,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_content(self, body, status=200, content_type="text/html; charset=utf-8", *, disposition=None):
         data = body.encode("utf-8") if isinstance(body, str) else body
-        self.content_headers(status, content_type, len(data), disposition)
-        self.wfile.write(data)
+        # Browser previews can be cancelled when the author navigates or types again.
+        with suppress(ConnectionError):
+            self.content_headers(status, content_type, len(data), disposition)
+            self.wfile.write(data)
 
     def content_headers(self, status, content_type, size, disposition):
         self.send_response(status)
@@ -164,7 +171,7 @@ class Handler(BaseHTTPRequestHandler):
 <title>{esc(title)} | {name}</title><link rel="stylesheet" href="/style.css">{fonts}
 <body style="{esc(css)}">
 <nav class="site" aria-label="Workspace"><strong><a href="/">{logo}{name}</a></strong>
-<a href="/catalog">Catalog</a><a href="/create">New article</a><a href="/validate">Validation</a>
+<a href="/catalog">Catalog</a><a href="/create">New article</a><a href="/import">Import article</a><a href="/validate">Validation</a>
 <a href="/updates" id="updates-link" aria-live="polite"{available}>{update_label}</a>
 <form class="workspace-search" action="/catalog" role="search">
 <input type="search" name="q" aria-label="Search articles" placeholder="Search articles">
@@ -207,7 +214,8 @@ class Handler(BaseHTTPRequestHandler):
             if method == "POST":
                 # Keep form mutations tied to this server process and bound upload size.
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 12 * 1024 * 1024:
+                limit = 24 * 1024 * 1024 if target.path == "/import" else 12 * 1024 * 1024
+                if not 0 < size <= limit:
                     raise ValueError("The form is empty or exceeds the upload limit.")
                 if (
                     self.headers.get_content_type()
@@ -217,7 +225,7 @@ class Handler(BaseHTTPRequestHandler):
                 form = parse_qs(
                     self.rfile.read(size).decode("utf-8"),
                     keep_blank_values=True,
-                    max_num_fields=60 + (
+                    max_num_fields=(6 * 24 if target.path == "/import" else 0) + 60 + (
                         len(self.repo.custom_fields)
                         if target.path in ("/create", "/edit")
                         else 0
@@ -254,6 +262,14 @@ class Handler(BaseHTTPRequestHandler):
                 ("GET", "/catalog"): self.catalog,
                 ("GET", "/create"): self.create_form,
                 ("POST", "/create"): self.create,
+                ("GET", "/import"): self.import_start,
+                ("POST", "/import"): self.import_progress,
+                ("GET", "/authoring-spec"): self.download_authoring_spec,
+                ("GET", "/trash"): self.trash_index,
+                ("GET", "/manage"): self.manage_article,
+                ("POST", "/manage"): self.manage_confirm,
+                ("GET", "/diagnostics"): self.diagnostics,
+                ("POST", "/diagnostics"): self.diagnostics,
                 ("GET", "/validate"): self.validation,
                 ("GET", "/updates"): self.updates,
                 ("GET", "/update-status"): lambda _: self.send_content(
@@ -321,28 +337,62 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    @staticmethod
+    def update_return(value):
+        if any(ord(char) < 32 or char == chr(92) for char in value):
+            return "/"
+        try:
+            parts = urlsplit(value)
+        except ValueError:
+            return "/"
+        allowed = ("/", "/catalog", "/article", "/edit", "/create", "/publish", "/validate", "/trash", "/diagnostics")
+        if parts.path not in allowed:
+            return "/"
+        return parts.path + ("?" + parts.query if parts.query else "")
+
     def updates(self, _):
+        return_to = self.update_return(self.headers.get("Referer", ""))
+        self.update_page(return_to=return_to)
+
+    def update_page(self, *, return_to="/", release=None, error=""):
+        back = f'<p><a href="{esc(return_to)}">Return to the workspace page</a></p>'
         if getattr(self.server, "restart_required", False):
-            self.page(
-                "Restart required",
-                "<h1>Restart required</h1><p>Stop KB Forge with Ctrl+C and run your launch command again.</p>",
-            )
+            self.page("Restart required", "<h1>Update installed</h1>"
+                      "<p>Restart KB Forge using the same launch command or scheduled task. "
+                      "Keep its collection path, port, network address and environment settings.</p>"
+                      "<p>Check /health at the existing workspace address before reopening any editor tabs. "
+                      "Reload the page after the health check succeeds.</p>"
+                      f'<p><a href="{RELEASES_URL}">Release notes and previous versions</a></p>{back}')
             return
-        notice = (
-            "<p>An update is available.</p>"
-            if self.update_label() == "Update app…"
-            else ""
+        detail = "<p>Check for a stable release on this checkout’s configured upstream branch.</p>"
+        if release is not None:
+            detail = f"<p>Stable release <strong>{esc(release.tag)}</strong> is ready to install.</p>"
+            if release.dependencies:
+                detail += ("<p>Dependency files changed. Review the release notes and prepare the "
+                           f"applicable packages before restart. {esc(', '.join(release.dependencies))}.</p>")
+            if release.standards_changed:
+                detail += ("<p>Collection standards or validation changed. Back up your collection "
+                           "and check the release notes for any required migration.</p>")
+        staged = getattr(self.server, "import_sessions", {})
+        if any(session.sources for session in staged.values()):
+            detail += "<p>An article import is staged. Confirm it or save its source before restarting.</p>"
+        action = "install" if release else "check"
+        target = release.target if release else ""
+        confirm = (
+            '<p><label><input type="checkbox" name="confirm" value="yes" required> '
+            'I saved my work and am ready to restart the workspace after installation.</label></p>'
+            if release else ""
         )
-        self.page(
-            "Updates",
-            f"<h1>Update KB Forge</h1>{notice}"
-            "<p>Fetch and install the latest commit from this checkout’s configured upstream branch. "
-            "Save any open article edits before updating.</p>"
-            f'<p>Using a ZIP download? Get the <a href="{RELEASES_URL}">new release</a> '
-            "in a separate folder and open your existing collection by path.</p>"
-            f'<form method="post" action="/updates">{self.form_token()}'
-            '<button type="submit">Check and install update</button></form>',
-        )
+        button = "Install stable update" if release else "Check for stable updates"
+        notice = f'<p role="alert">{esc(error)}</p>' if error else ""
+        self.page("Updates", f"""<h1>Update KB Forge</h1>{notice}{detail}
+<p>Save open edits on connected devices and let imports and backups finish. This browser can check only its local recovery copies.</p>
+<p data-update-drafts hidden role="status"></p>
+<p>Release candidates are installed separately from stable updates. See the <a href="{RELEASES_URL}">release notes</a>.</p>
+<form method="post" action="/updates">{self.form_token()}
+<input type="hidden" name="return_to" value="{esc(return_to)}">
+<input type="hidden" name="target" value="{esc(target)}">{confirm}
+<button name="action" value="{action}" type="submit">{button}</button></form>{back}""")
 
     def update_label(self):
         if getattr(self.server, "restart_required", False):
@@ -351,30 +401,33 @@ class Handler(BaseHTTPRequestHandler):
             return "Update app…"
         return "Updates"
 
-    def apply_update(self, _):
-        with self.server.update_lock, self.server.write_lock:
-            if getattr(self.server, "restart_required", False):
-                self.page(
-                    "Restart required",
-                    "<h1>Restart required</h1><p>Restart KB Forge to load the installed update.</p>",
-                )
-                return
-            result = update_checkout()
-            self.server.update_available = False
-            if result:
-                self.server.restart_required = True
-        if result:
-            before, after = result
-            self.page(
-                "Update installed",
-                f"<h1>Update installed</h1><p>Updated from {esc(before)} to {esc(after)}.</p>"
-                "<p>Stop KB Forge with Ctrl+C and run your launch command again to load the update.</p>",
-            )
-        else:
-            self.page(
-                "Up to date",
-                "<h1>Up to date</h1><p>This checkout matches its upstream branch.</p>",
-            )
+    def apply_update(self, values):
+        return_to = self.update_return(values.get("return_to", ""))
+        action = values.get("action", "")
+        if action == "install" and (values.get("confirm") != "yes"
+                                     or not re.fullmatch(r"[a-f0-9]{40,64}", values.get("target", ""))):
+            self.update_page(return_to=return_to, error="Check for updates and explicitly confirm installation.")
+            return
+        release = None
+        error = ""
+        with self.server.update_lock:
+            if not getattr(self.server, "restart_required", False):
+                try:
+                    if action == "check":
+                        release = stable_update()
+                        self.server.update_available = release is not None
+                        if release is None:
+                            error = "No newer stable release is available on this upstream."
+                    elif action == "install":
+                        with self.server.write_lock:
+                            result = update_checkout(expected=values["target"])
+                            self.server.update_available = False
+                            self.server.restart_required = bool(result)
+                    else:
+                        error = "Choose Check for stable updates to review the next release."
+                except ValueError as failure:
+                    error = f"{failure} Check git status --short and retry. To recover, launch a separate checkout of the previous stable tag with the existing collection."
+        self.update_page(return_to=return_to, release=release, error=error)
 
     def dashboard(self, _):
         rows = catalog_rows(self.repo)
@@ -402,7 +455,11 @@ class Handler(BaseHTTPRequestHandler):
 <p class="muted">{esc(self.repo.config["branding"]["name"])} · {esc(self.repo.root)}</p>
 <div class="grid">{cards}</div><p>Language coverage · {esc(coverage)}</p>
 <div class="actions"><a class="button" href="/create">New article</a>
-<a class="button secondary" href="/catalog">Browse articles</a></div>""",
+<a class="button secondary" href="/catalog">Browse articles</a>
+<a class="button secondary" href="/authoring-spec">Download authoring specification</a>
+<a href="/authoring-spec?language=zh-CN" lang="zh-CN">下载中文编写规范</a>
+<a class="button secondary" href="/trash">Trash</a>
+<a class="button secondary" href="/diagnostics">Diagram diagnostics</a></div>""",
         )
 
     def catalog(self, values):
@@ -767,6 +824,10 @@ class Handler(BaseHTTPRequestHandler):
             f'''<div class="actions">
 <a class="button secondary" href="{esc(article_url(path, "edit"))}">Edit</a>
 <a class="button" href="{esc(article_url(path, "publish"))}">Publish</a>{"".join(editions)}</div>
+<details><summary>Manage article</summary>
+<a href="/manage?id={esc(path.parent.name)}&amp;action=retire">Retire</a> ·
+<a href="/manage?id={esc(path.parent.name)}&amp;action=reassign">Assign next article ID</a> ·
+<a href="/manage?id={esc(path.parent.name)}&amp;action=trash">Move to trash</a></details>
 {branded_article(self.repo, path)}''',
             publication=True,
         )
@@ -945,7 +1006,7 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
     def edit(self, values):
         """Reject stale editor tabs so a save cannot silently overwrite a newer edit."""
         path = self.path_from(values)
-        with self.server.write_lock:
+        with self.server.write_lock, id_operation(self.repo):
             data = path.read_bytes()
             if hashlib.sha256(data).hexdigest() != values.get(
                 "fingerprint"
@@ -1016,7 +1077,7 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
             if re.fullmatch(r"[0-9]+", width):
                 width += "%"
             attributes = f'{{width={image_width(["", [], [["width", width]]])}}}'
-        with self.server.write_lock:
+        with self.server.write_lock, id_operation(self.repo):
             metadata, body = load_article(path)
             encoded = values.get("image", "")
             padding = "=" * (-len(encoded) % 4)
@@ -1254,6 +1315,17 @@ def main(argv=None):
         metavar="DIRECTORY",
         help="Import an article package",
     )
+    actions.add_argument("--import-article", type=Path, metavar="SOURCE",
+                         help="Preview importing Markdown, a ZIP, or an article directory")
+    actions.add_argument("--authoring-spec", action="store_true",
+                         help="Print the collection authoring specification in Markdown")
+    parser.add_argument("--spec-language", choices=("en-US", "zh-CN"), default="en-US")
+    actions.add_argument("--diagram-status", action="store_true",
+                         help="Check optional local diagram rendering and PDF dependencies")
+    parser.add_argument("--import-source", metavar="ID", help="Select one source article in an exported ZIP")
+    parser.add_argument("--preserve-import-id", action="store_true", help="Preserve the imported article ID")
+    parser.add_argument("--update-import-id", metavar="ID", help="Update this existing ID")
+    parser.add_argument("--import-separately", action="store_true", help="Confirm a separate import despite duplicate findings")
     actions.add_argument(
         "--migrate",
         metavar="NAME",
@@ -1287,10 +1359,16 @@ def main(argv=None):
         parser.error(
             "--html-only requires --export-site, --publish-site, or --push-site."
         )
-    if args.apply and not (args.publish_site or args.rollback_site or args.push_site):
+    if args.apply and not (args.publish_site or args.rollback_site or args.push_site or args.import_article):
         parser.error(
-            "--apply requires --publish-site, --rollback-site, or --push-site."
+            "--apply requires --publish-site, --rollback-site, --push-site, or --import-article."
         )
+    if (args.import_source or args.preserve_import_id or args.update_import_id) and not args.import_article:
+        parser.error("Import options require --import-article.")
+    if args.import_separately and not (args.import_article or args.import_package):
+        parser.error("--import-separately requires an import command.")
+    if args.preserve_import_id and args.update_import_id:
+        parser.error("Choose either --preserve-import-id or --update-import-id.")
     if args.release and not args.rollback_site:
         parser.error("--release requires --rollback-site.")
     if args.force and not (args.renumber or args.renumber_all or args.migrate):
@@ -1312,15 +1390,17 @@ def main(argv=None):
         parser.error(
             "--output is required for export, site cloning, and manual backups."
         )
-    if args.update or args.clone_site:
+    if args.update or args.clone_site or args.diagram_status:
         if args.collection is not None:
-            parser.error("--update and --clone-site take no collection path.")
+            parser.error("--update, --clone-site, and --diagram-status take no collection path.")
     elif args.collection is None:
         parser.error(
             "Provide a collection directory (or a parent for --backup-all-collections)."
         )
     if not (
         args.update
+        or args.authoring_spec
+        or args.diagram_status
         or backup
         or args.init
         or args.export_theme
@@ -1338,6 +1418,10 @@ def main(argv=None):
     ) and not shutil.which("pandoc"):
         parser.error("Pandoc is required and must be on PATH.")
     try:
+        if args.diagram_status:
+            for label, value in diagram_status(smoke=True).items():
+                print(f"{label}: {value}")
+            return 0
         if args.clone_site:
             release = clone_site(args.clone_site, args.output)
             print(f"Cloned editable source at {release}. Open collection {args.output}")
@@ -1350,7 +1434,7 @@ def main(argv=None):
                     f"Updated KB Forge from {before} to {after}. Restart any running instance."
                 )
             else:
-                print("This checkout matches its configured upstream branch.")
+                print("No newer stable release is available on this upstream.")
             return 0
         if backup:
             count = backup_collections(
@@ -1372,6 +1456,28 @@ def main(argv=None):
             print(f"Created {args.collection}")
             return 0
         repo = Repository(args.collection)
+        if args.authoring_spec:
+            print(authoring_spec(repo, args.spec_language), end="")
+            return 0
+        if args.import_article:
+            sources = load_sources(args.import_article)
+            key = args.import_source or (next(iter(sources)) if len(sources) == 1 else "")
+            if key not in sources:
+                raise ValueError("Select a source with --import-source from: " + ", ".join(sources))
+            mode = "update" if args.update_import_id else "preserve" if args.preserve_import_id else "new"
+            options = {"mode": mode, "target": args.update_import_id or ""}
+            with TemporaryDirectory(prefix="kbforge-import-preview-") as staging:
+                plan = inspect_import(repo, sources[key], Path(staging), **options)
+            for severity, path, message in plan.findings:
+                print(f"{severity}\\t{path}\\t{message}")
+            for article_id, reasons in plan.duplicates:
+                print(f"Possible duplicate {article_id}: {', '.join(reasons)}")
+            print(f"Proposed ID: {plan.article_id}")
+            if not args.apply:
+                return 0 if plan.permitted(args.import_separately) else 1
+            plan = install_import(repo, sources[key], expected=plan.signature, separate=args.import_separately, **options)
+            print(f"{'Unchanged' if plan.unchanged else 'Imported'} {plan.article_id}")
+            return 0
         if args.push_site:
             target, release, changes, renumbered, refresh = push_site(
                 repo, args.push_site, include_pdfs=not args.html_only,
@@ -1444,7 +1550,7 @@ def main(argv=None):
                 )
             return 0
         if args.import_package:
-            article_id, findings = import_package(repo, args.import_package)
+            article_id, findings = import_package(repo, args.import_package, separate=args.import_separately)
             for severity, path, message in findings:
                 print(f"{severity}\t{path}\t{message}")
             print(f"Imported {article_id}")

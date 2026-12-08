@@ -83,7 +83,7 @@ def svg_url(data):
     return "data:image/svg+xml;base64," + base64.b64encode(data).decode("ascii")
 
 
-def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False):
+def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False, staged=None):
     """Rewrite local links and images at the AST level before generating HTML."""
     ast = json.loads(pandoc(body, "json"))
 
@@ -154,7 +154,8 @@ def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False
                         or not ASSET.fullmatch(candidate.name)
                     ):
                         raise ValueError
-                    content[-1][0] = image_data(candidate)
+                    asset = staged / "assets" / candidate.name if staged is not None else candidate
+                    content[-1][0] = image_data(asset)
                 elif parts.scheme in ("http", "https", "mailto"):
                     pass
                 elif parts.scheme or parts.netloc:
@@ -165,7 +166,8 @@ def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False
                         not candidate.is_relative_to(repo.path("articles").resolve())
                         or candidate.parent.parent != repo.path("articles").resolve()
                         or candidate.suffix != ".md"
-                        or not candidate.is_file()
+                        or not (staged / candidate.name if staged is not None
+                                and candidate.parent == path.parent else candidate).is_file()
                     ):
                         raise ValueError
                     fragment = (

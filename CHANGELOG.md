@@ -2,6 +2,18 @@
 
 ## Unreleased · 尚未发布
 
+## v0.16.0-rc.1
+
+- Preview Markdown and ZIP imports in the workspace and CLI. Allocate IDs on confirmation, flag duplicates, and keep a portable snapshot before updating an article.
+- Retire articles, recover them from Trash, or preview assigning the next ID. Download a collection-specific authoring specification and diagnose local diagram readiness.
+
+### 简体中文
+
+- 在工作区和命令行中预览 Markdown 与 ZIP 导入。确认时分配编号，提示可能的重复项，并在更新文章前保留可迁移的快照。
+- 停用文章、从回收站恢复，或预览分配下一个编号。支持下载知识库专用的编写规范，以及检查本机图示渲染环境。
+- 若版本或资源在导入预览后发生变化，拒绝过期确认。替换前核对恢复快照。
+- 更新器仅提供 Git 稳定标签，确认前提示依赖或标准变化。本候选版仍需手动重启。
+
 ## v0.15.0
 
 - Render Mermaid diagrams and sanitized SVG illustrations in Split, Preview, saved articles, static sites, and branded PDFs. HTML keeps vector quality and PDFs use high-resolution images.

@@ -185,7 +185,7 @@ class WorkflowTest(unittest.TestCase):
         updates = get("/updates")
         self.assertEqual(updates.count('href="/updates"'), 1)
         self.assertIn('class="update-available">Update app…</a>', updates)
-        self.assertIn("Check and install update", updates)
+        self.assertIn("Check for stable updates", updates)
         server.update_available = False
         editor = post(
             "/create",
@@ -355,7 +355,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertRegex(chinese, re.compile(r'lang="zh-CN".*?修订版', re.S))
         server.restart_required = True
         self.assertEqual(get("/update-status"), "Restart app")
-        self.assertIn("Restart required", get("/updates"))
+        self.assertIn("Update installed", get("/updates"))
+        self.assertIn("/health", get("/updates"))
 
     def test_validation_points_to_retired_editions_and_articles(self):
         source = self.repo.article_path("FIELD-000001", "en-US")
@@ -529,7 +530,9 @@ class WorkflowTest(unittest.TestCase):
         for edition in source.glob("*.md"):
             metadata, body = load_article(edition)
             save_article(edition, {**metadata, "id": "IMPORT-00001"}, body)
-        imported, findings = import_package(self.repo, source)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            import_package(self.repo, source)
+        imported, findings = import_package(self.repo, source, separate=True)
         self.assertEqual(imported, "IMPORT-00001")
         self.assertFalse(any(item[0] == "Error" for item in findings))
         edition = self.repo.article_path(imported, "zh-CN")
