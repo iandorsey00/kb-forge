@@ -91,7 +91,7 @@
 
 ## 图片、链接和品牌样式
 
-将图片保存在文章的 `assets/` 目录下。名称可使用 ASCII 小写字母、数字和连字符，扩展名为 `.png`、`.jpg`、`.gif` 或 `.webp`。使用相对引用，例如 `![已选中 HDMI 1](assets/input-selector.png)`。用对应版本的语言填写替代文字，说明图片展示的内容。上传时保留图片的原始字节，文件名冲突时会加上数字后缀。简短的文件名便于阅读和迁移。
+将图片保存在文章的 `assets/` 目录下。名称可使用 ASCII 小写字母、数字和连字符，扩展名为 `.png`、`.jpg`、`.gif`、`.webp` 或 `.svg`。使用相对引用，例如 `![已选中 HDMI 1](assets/input-selector.png)`。用对应版本的语言填写替代文字，说明图片展示的内容。上传时保留图片的原始字节，文件名冲突时会加上数字后缀。简短的文件名便于阅读和迁移。
 
 可以在图片引用后紧接 Pandoc 图片宽度提示。可使用 `1%` 至 `100%` 的整数百分比，以可用正文宽度为基准，也可使用 `1px` 至 `10000px` 的像素宽度。`{width=200px}` 和 `{width=200}` 均表示 200 像素。HTML 和 PDF 均保留宽高比，且图片宽度不超过可用空间。PDF 中 96 像素等于 72 磅，较高的图片还可进一步缩小以适应页面。普通 GFM 查看器可能会将宽度提示作为图片旁的文字显示。
 
@@ -104,6 +104,55 @@
 在图片前留一个空行，并将图片缩进至列表项的正文位置，使其仍属于同一个列表项。
 
 使用相对路径链接其他文章版本，例如 `../FIELD-000002/en-US.md`。外部文本链接可使用 HTTP、HTTPS 或 mailto。在 `kbforge.yaml` 中配置 `branding.name`、可选的六位十六进制颜色 `color` 和可选的品牌图片文件名 `logo`。品牌样式应独立于文章正文。
+
+## 技术图示
+
+**Mermaid** 适合逻辑关系、系统架构、工作流程和决策树。**SVG** 适合机柜、布线、空间布局等需要精确定位的插图。照片和屏幕截图请使用 **PNG、JPEG、GIF 或 WebP**。
+
+在编辑器工具栏选择 **Mermaid**，或编写标记为 `mermaid` 的围栏代码块。流程图、时序图、状态图和实体关系图在分屏、预览、已保存文章和导出中使用相同的本地渲染器。可使用 `accTitle:` 提供替代文字。预览和校验会显示源代码错误。长标签应留出空间，密集的图可拆成数张。
+
+```mermaid
+flowchart TD
+    A[Check the indicator · 检查指示灯] --> B{Is it lit? · 是否亮起？}
+    B -->|Yes| C[Record the result]
+    B -->|No| D[Check the cable]
+```
+
+在 **Images**（图片）中附加 SVG，或将文件拖入编辑器。源文件保存在 `assets/` 下。使用相对链接、替代文字和可选的宽度提示。
+
+```markdown
+![虚构机柜和布线路径](assets/cabinet.svg){width=70%}
+```
+
+使用普通 UTF-8 SVG，并设置 `viewBox` 或明确的宽高。Inkscape 中可保存为 Plain SVG，并嵌入链接的位图。draw.io 中使用 SVG 文本标签。如需精确保留文字位置或自定义字体，可将文字转为路径。`foreignObject` 中的 HTML 标签会被省略。渲染副本移除脚本、事件处理器、链接、动画、外部资源及不支持的 CSS，保留内部箭头、渐变和元素引用。Mermaid 使用严格模式和 SVG 文本标签，不接受图内配置指令。原始 Markdown 和 SVG 会随文章包和备份一同保留。
+
+HTML 以自包含图片保留 SVG 和 Mermaid 的矢量效果。品牌 PDF 按比例使用最长边不超过 2,880 像素的 PNG，并将图缩放到页面内。SVG 源文件最大 8 MiB。Mermaid 最多 32,000 个字符和 250 条边。安装本地图示依赖后，KB Forge 可为中文字符嵌入相应的 Noto Sans SC 字体子集。SVG 中明确指定的字体仍可能取决于查看设备。如需在不同设备上保持完全相同的外观，请将文字转为路径。
+
+### 安装离线渲染依赖
+
+在编写或构建文章的电脑上安装 Node.js 22.12 或更新版本，以及本地 Chrome 或 Chromium。将项目中的软件包清单和锁文件复制到代码仓库之外的工具目录，一次性安装锁定的依赖。使用启用了沙箱的受支持浏览器。
+
+**macOS 和 Linux**
+
+```sh
+mkdir -p "$HOME/.local/share/kbforge-diagrams"
+cp package.json package-lock.json "$HOME/.local/share/kbforge-diagrams/"
+(cd "$HOME/.local/share/kbforge-diagrams" && npm ci --ignore-scripts)
+export KBFORGE_DIAGRAM_DEPS="$HOME/.local/share/kbforge-diagrams"
+```
+
+**Windows PowerShell**
+
+```powershell
+$env:KBFORGE_DIAGRAM_DEPS = Join-Path $env:LOCALAPPDATA 'KBForge\diagrams'
+New-Item -ItemType Directory -Force -Path $env:KBFORGE_DIAGRAM_DEPS | Out-Null
+Copy-Item package.json, package-lock.json -Destination $env:KBFORGE_DIAGRAM_DEPS
+Push-Location $env:KBFORGE_DIAGRAM_DEPS
+npm.cmd ci --ignore-scripts
+Pop-Location
+```
+
+在同一终端中启动 KB Forge。如果浏览器安装在非标准位置，请将 `KBFORGE_CHROME` 设为浏览器可执行文件的路径。作为服务运行时，请在服务账户的启动配置中设置这两个环境变量。首次安装需要访问 npm 注册表或使用已填充的缓存。此后的渲染使用本地依赖，隔离浏览器会拦截网络请求。阅读静态导出或 PDF 无需安装图示软件。HTML 中的普通 SVG 和仅传输 Markdown 文章包可在未安装渲染器时使用。校验器会在缺少渲染器、无法检查 Mermaid 语法时发出警告。
 
 ## 文章生命周期与迁移
 
@@ -230,7 +279,7 @@ my-article/
 ```
 
 - 至少包含一个 `<language>.md` 文件。每个版本都须遵循上述元数据规则，并使用目标知识库已配置的语言和文档类型。各版本须使用同一有效 `id`。文章包目录名可以与编号不同。包含译文时，也须包含源语言版本。
-- `assets/` 为可选目录，可包含符合命名规则的 PNG、JPG、GIF 或 WebP 图片，每张最多 8 MiB。请使用 `assets/input-selector.png` 等相对路径引用图片。包内只应包含文章版本和资源文件，且不支持符号链接。知识库级别的品牌资源须已安装在目标知识库中。
+- `assets/` 为可选目录，可包含符合命名规则的 PNG、JPG、GIF、WebP 或 SVG 图片，每张最多 8 MiB。请使用 `assets/input-selector.png` 等相对路径引用图片。包内只应包含文章版本和资源文件，且不支持符号链接。知识库级别的品牌资源须已安装在目标知识库中。
 - 目标知识库及其编号登记表中均不得已有该编号。如需为已有文章添加语言版本，请在该文章的目录中管理。
 
 请在导入前停止 KB Forge，并在项目目录中运行：

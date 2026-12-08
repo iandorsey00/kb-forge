@@ -53,6 +53,7 @@ pre { padding:.8rem; white-space:pre-wrap; }
 .publication header { border-top:5px solid var(--brand); padding:1rem 0; border-bottom:1px solid var(--line); }
 .publication header h1 { margin:.8rem 0 .4rem; color:var(--brand); }
 .publication img { max-width:100%; height:auto; }
+.publication .diagram-error { display:block; padding:.45rem .65rem; border-inline-start:3px solid #9b3734; background:#fff2ef; overflow-wrap:anywhere; }
 .publication :is(pre,code) { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; }
 .publication pre code { background:transparent; }
 .publication li:has(> input[type="checkbox"], > label > input[type="checkbox"], > p > input[type="checkbox"], > p > label > input[type="checkbox"]) {

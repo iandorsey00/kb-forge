@@ -91,7 +91,7 @@ Express applicability through `regions` and `countries`. A global article can us
 
 ## Images, links, and branding
 
-Store images under the article's `assets/` directory. Use lowercase ASCII letters and digits with optional hyphens, and a `.png`, `.jpg`, `.gif`, or `.webp` suffix. Write relative references such as `![HDMI 1 selected](assets/input-selector.png)`. Use alternative text to convey what the image shows in the language of the edition. The uploader keeps the image bytes and adds a numeric suffix if the filename is taken. Short names make paths easier to read and move.
+Store images under the article's `assets/` directory. Use lowercase ASCII letters and digits with optional hyphens, and a `.png`, `.jpg`, `.gif`, `.webp`, or `.svg` suffix. Write relative references such as `![HDMI 1 selected](assets/input-selector.png)`. Use alternative text to convey what the image shows in the language of the edition. The uploader keeps the image bytes and adds a numeric suffix if the filename is taken. Short names make paths easier to read and move.
 
 You can add a Pandoc image width hint immediately after the image reference. Use a whole percentage of the available width from `1%` to `100%`, or a pixel width from `1px` to `10000px`. Both `{width=200px}` and `{width=200}` mean 200 pixels. HTML and PDF preserve proportions and cap the width at the available space. In PDF, 96 pixels equal 72 points, and tall images can be scaled down further to fit the page. Plain GFM viewers may show the width hint as text beside the image.
 
@@ -104,6 +104,55 @@ You can add a Pandoc image width hint immediately after the image reference. Use
 Indent the image to the list item's text column and leave a blank line before it. This keeps the image within the same list item.
 
 Link to another edition with a relative path such as `../FIELD-000002/en-US.md`. External text links can use HTTP, HTTPS or mailto. Configure `branding.name`, an optional six-digit hex `color`, and an optional image filename `logo` in `kbforge.yaml`. Keep branding separate from article prose.
+
+## Technical diagrams
+
+Use **Mermaid** for logical relationships, architecture, workflows and decision trees. Use **SVG** for spatial layouts, cabinets, wiring and other precise illustrations. Use **PNG, JPEG, GIF or WebP** for photographs and screenshots.
+
+Select **Mermaid** in the editor toolbar or write a fenced `mermaid` block. Flowcharts, sequences, states and entity-relationship diagrams use the same local renderer in Split, Preview, the saved article and exports. An optional `accTitle:` supplies alternative text. Preview and Validation show source errors. Give long labels room or split a dense diagram into smaller ones.
+
+```mermaid
+flowchart TD
+    A[Check the indicator · 检查指示灯] --> B{Is it lit? · 是否亮起？}
+    B -->|Yes| C[Record the result]
+    B -->|No| D[Check the cable]
+```
+
+Attach an SVG through **Images** or drag it into the editor. Keep its source under `assets/` and use a relative link with alternative text and an optional width.
+
+```markdown
+![Fictional cabinet and cable route](assets/cabinet.svg){width=70%}
+```
+
+Use plain UTF-8 SVG with a `viewBox` or explicit dimensions. In Inkscape, save as Plain SVG and embed linked raster images. In draw.io, use SVG text labels or convert text to paths when exact placement or a custom font matters. HTML labels inside `foreignObject` are omitted. The rendered copy strips scripts, event handlers, links, animation, external resources and unsupported CSS. Internal markers, gradients and references to local SVG elements are supported. Mermaid uses strict mode with SVG text labels and rejects per-diagram configuration directives. The source Markdown and SVG files remain unchanged and travel with Markdown packages and backups.
+
+SVGs and Mermaid stay vector in HTML and are embedded as self-contained images. Branded PDFs use proportional PNGs up to 2,880 pixels on the longest side and fit diagrams within a page. Original diagrams are limited to 8 MiB for SVG and 32,000 characters and 250 edges for Mermaid. With the local diagram packages installed, KB Forge can embed matching Noto Sans SC font subsets for Chinese characters. An authored SVG's explicit fonts can still depend on the viewing system. Use paths when an illustration must preserve exact appearance across machines.
+
+### Install offline rendering support
+
+Install Node.js 22.12 or later and a local Chrome or Chromium on the authoring or build machine. From the checkout, copy the checked-in package manifest and lockfile to a tool directory outside the repository and install the pinned packages once. Use a supported Chrome or Chromium with its sandbox enabled.
+
+**macOS and Linux**
+
+```sh
+mkdir -p "$HOME/.local/share/kbforge-diagrams"
+cp package.json package-lock.json "$HOME/.local/share/kbforge-diagrams/"
+(cd "$HOME/.local/share/kbforge-diagrams" && npm ci --ignore-scripts)
+export KBFORGE_DIAGRAM_DEPS="$HOME/.local/share/kbforge-diagrams"
+```
+
+**Windows PowerShell**
+
+```powershell
+$env:KBFORGE_DIAGRAM_DEPS = Join-Path $env:LOCALAPPDATA 'KBForge\diagrams'
+New-Item -ItemType Directory -Force -Path $env:KBFORGE_DIAGRAM_DEPS | Out-Null
+Copy-Item package.json, package-lock.json -Destination $env:KBFORGE_DIAGRAM_DEPS
+Push-Location $env:KBFORGE_DIAGRAM_DEPS
+npm.cmd ci --ignore-scripts
+Pop-Location
+```
+
+Start KB Forge from the same shell. If the browser is outside its standard location, set `KBFORGE_CHROME` to the browser executable. For a service, set both environment variables in the service account's launch configuration. The initial install needs the npm registry or a populated npm cache. Later rendering uses local packages, and the isolated rendering browser blocks network requests. Static exports and PDFs need no diagram software on the reader's machine. Plain SVG in HTML and Markdown-only transfers can work without the renderer. Validation warns when it cannot check Mermaid syntax because the renderer is missing.
 
 ## Lifecycle and portability
 
@@ -230,7 +279,7 @@ my-article/
 ```
 
 - Include at least one `<language>.md` file. Each edition must follow the article metadata rules above, name a language and document type configured in the destination collection, and carry the same valid `id`. The package directory name can differ from the ID. Include the source edition when supplying translations.
-- `assets/` is optional. It can contain PNG, JPG, GIF, or WebP files up to 8 MiB each, following the collection's image naming rules. Use relative image references such as `assets/input-selector.png`. Keep only article editions and assets in the package. Symbolic links are unsupported. Any collection-wide branding must already be installed in the destination.
+- `assets/` is optional. It can contain PNG, JPG, GIF, WebP, or SVG files up to 8 MiB each, following the collection's image naming rules. Use relative image references such as `assets/input-selector.png`. Keep only article editions and assets in the package. Symbolic links are unsupported. Any collection-wide branding must already be installed in the destination.
 - The ID must be unused in the destination, including its reservation registry. To add another language edition to an existing article, manage it in that article's directory.
 
 Stop KB Forge before importing. From the checkout, run:

@@ -324,9 +324,8 @@ def make_story(doc, blocks, depth):
                 if marker in TASK_MARKERS else body_style.fontName,
             )
             if width is None:
-                scale = min(
-                    available / image.imageWidth, 150 * doc.unit / image.imageHeight
-                )
+                height = doc.pagesize[1] * 0.6 if block.get("diagram") else 150 * doc.unit
+                scale = min(available / image.imageWidth, height / image.imageHeight)
             else:
                 requested = (
                     available * int(width[:-1]) / 100

@@ -4,7 +4,9 @@ import json
 import re
 from pathlib import Path
 from importlib.util import find_spec
+from io import BytesIO
 
+from .diagrams import diagram_png, is_mermaid, render_mermaid, render_svg
 from .repository import image_width, load_article, pandoc
 from .fonts import code_font, publication_fonts
 from urllib.parse import unquote, urlsplit
@@ -19,7 +21,7 @@ def theme_asset(repo, name, suffixes):
     return path
 
 
-IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
 TASK_MARKERS = {"☐", "☑", "☒"}
 
 
@@ -203,11 +205,17 @@ def pdf_blocks(repo, path, blocks):
                     width = image_width(item["c"][0])
                 except ValueError as error:
                     raise ValueError(f"{path.name}, image {reference}: {error}") from error
+                vector = image.suffix.lower() == ".svg"
+                try:
+                    source = BytesIO(diagram_png(render_svg(image))) if vector else str(image)
+                except (OSError, ValueError) as error:
+                    raise ValueError(f"{path.name}, SVG {reference}: {error}") from error
                 yield {
                     "kind": "image",
                     "text": inline(item["c"][1]),
-                    "image": str(image),
+                    "image": source,
                     "width": width,
+                    "diagram": vector,
                 }
             if inline(pending).strip():
                 yield {
@@ -252,6 +260,13 @@ def pdf_blocks(repo, path, blocks):
                 if quoted:
                     entry["quoted"] = True
                 yield entry
+        elif is_mermaid(node):
+            try:
+                diagram = render_mermaid(value[1])
+                raster = diagram_png(diagram)
+            except ValueError as error:
+                raise ValueError(f"{path.name}, Mermaid diagram: {error}") from error
+            yield {"kind": "image", "text": diagram.description, "image": BytesIO(raster), "diagram": True}
         elif kind == "CodeBlock":
             yield {"kind": "code", "text": value[1]}
         elif kind == "Table":
@@ -273,6 +288,7 @@ def export_pdf(repo, path, *, article=None):
             "Install PDF support with python -m pip install -r requirements-pdf.txt."
         )
     from reportlab.platypus.doctemplate import LayoutError
+    from reportlab.lib.utils import ImageReader
 
     from .pdf_renderer import render_pdf
 
@@ -282,6 +298,13 @@ def export_pdf(repo, path, *, article=None):
         theme["logo"] = str(
             theme_asset(repo, repo.config["branding"]["logo"], IMAGE_SUFFIXES)
         )
+    for role in COVER_IMAGES & theme.keys():
+        asset = Path(theme[role])
+        if asset.suffix.lower() == ".svg":
+            try:
+                theme[role] = ImageReader(BytesIO(diagram_png(render_svg(asset))))
+            except (OSError, ValueError) as error:
+                raise ValueError(f"SVG branding asset {asset.name}: {error}") from error
     settings = repo.config.get("publishing", {})
     if "body_font_size" in settings:
         size = settings["body_font_size"]

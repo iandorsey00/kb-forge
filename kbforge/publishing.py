@@ -17,6 +17,8 @@ from unicodedata import normalize
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from .catalog import DEFAULT_GROUP, PUBLIC_GROUPS, WORKSPACE_GROUPS, category_search_text, public_groups
+from .diagrams import is_mermaid, render_mermaid, render_svg
+from .svg import MAX_IMAGE_BYTES
 from .pdf import IMAGE_SUFFIXES, export_pdf, pdf_available, pdf_filename, pdf_theme, theme_asset
 from .fonts import font_notices, web_fonts
 from .site_api import API_VERSION, CATALOG_PATH, write_catalog, write_document
@@ -65,19 +67,32 @@ def article_url(path, page="article"):
 
 def image_data(path):
     """Embed a supported local image so the browser needs no separate asset request."""
+    if path.suffix.lower() == ".svg":
+        return svg_url(render_svg(path).data)
     mime = mimetypes.guess_type(path.name)[0]
     if mime not in ("image/png", "image/jpeg", "image/gif", "image/webp"):
         raise ValueError("Unsupported image format.")
     with path.open("rb") as stream:
-        data = stream.read(8 * 1024 * 1024 + 1)
-    if len(data) > 8 * 1024 * 1024:
+        data = stream.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
         raise ValueError("Image exceeds 8 MiB.")
     return f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
 
 
-def render_body(repo, path, body, link_for=article_url):
+def svg_url(data):
+    return "data:image/svg+xml;base64," + base64.b64encode(data).decode("ascii")
+
+
+def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False):
     """Rewrite local links and images at the AST level before generating HTML."""
     ast = json.loads(pandoc(body, "json"))
+
+    def diagram_error(label, error):
+        message = f"{label}: {error}"
+        if strict_diagrams:
+            raise ValueError(f"{path.name}: {message}") from error
+        text = {"t": "Str", "c": message}
+        return {"t": "Span", "c": [["", ["diagram-error"], []], [text]]}
 
     def rewrite(value):
         if isinstance(value, list):
@@ -95,6 +110,18 @@ def render_body(repo, path, body, link_for=article_url):
         if not isinstance(value, dict):
             return value
         kind = value.get("t")
+        if is_mermaid(value):
+            try:
+                diagram = render_mermaid(value["c"][1])
+            except ValueError as error:
+                message = diagram_error("Mermaid diagram", error)
+                source = {"t": "CodeBlock", "c": [["", ["mermaid"], []], value["c"][1]]}
+                return {"t": "Div", "c": [["", [], []], [{"t": "Para", "c": [message]}, source]]}
+            image = {"t": "Image", "c": [
+                ["", ["technical-diagram"], []], [{"t": "Str", "c": diagram.description}],
+                [svg_url(diagram.data), ""],
+            ]}
+            return {"t": "Para", "c": [image]}
         if kind in ("RawBlock", "RawInline"):
             return (
                 {"t": "Null"}
@@ -148,7 +175,10 @@ def render_body(repo, path, body, link_for=article_url):
                     if url is None:
                         raise ValueError
                     content[-1][0] = url + fragment
-            except (OSError, ValueError):
+            except (OSError, ValueError) as error:
+                if kind == "Image" and re.search(r"\.svg(?:[?#]|$)", unquote(content[-1][0]), re.I):
+                    problem = error if str(error) else "Use an SVG in this article's assets directory."
+                    return diagram_error(f"SVG {content[-1][0]}", problem)
                 return {"t": "Span", "c": [["", [], []], rewrite(content[1])]}
             rendered = rewrite(content)
             if width is not None:
@@ -476,7 +506,7 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
             def article_link(other):
                 return link_for(other, article_folder)
 
-            body_html = render_body(repo, path, body, article_link)
+            body_html = render_body(repo, path, body, article_link, strict_diagrams=True)
             article_html = branded_article(
                 repo, path, article_link, article=article, rendered=body_html
             )

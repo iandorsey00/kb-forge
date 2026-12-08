@@ -33,15 +33,17 @@ python3 -m kbforge demo-work
 
 在 Windows PowerShell 中，使用 `Copy-Item -Recurse example demo-work` 和 `py -m kbforge demo-work`。打开 [http://127.0.0.1:8765](http://127.0.0.1:8765)。按 Ctrl+C 退出。如果默认端口被占用，可加上 `--port 8766`。
 
+如需渲染 Mermaid 或将 SVG 导出到品牌 PDF，请安装可选的[离线图示渲染器](docs/standard.zh-CN.md#安装离线渲染依赖)。在编辑器中使用 **Mermaid** 绘制工作流程，使用 **Images**（图片）添加 SVG 布局或位图截图。
+
 如需在另一台电脑上阅读已发布文章，请参阅[网络访问与共享部署](docs/network.zh-CN.md)。
 
 ### 体验演示流程
 
 1. 打开 **New article**（新建文章）。选择 **Procedure**（操作规程），将来源保持为 **New article**，填写标题和负责人。展开 **Additional details**（其他详细信息），设置未来的复审日期，再添加一个便于搜索的标签，例如 `demo-cable`。点击 **Create draft**（创建草稿）。在刚复制的演示资料中，新文章编号为 `FIELD-000005`。
-2. 在 **Purpose**（目的）和 **Steps**（操作步骤）下填写正文。使用 **Split**（分屏）可边写边查看 Markdown 的渲染效果。将光标移到需要插入图片的上一行，在 **Images**（图片）中选择 PNG 或 JPEG 图片并填写描述，再点击 **Insert images**（插入图片）。最后点击 **Save changes**（保存更改），一并保存正文和图片引用。
+2. 在 **Purpose**（目的）和 **Steps**（操作步骤）下填写正文。使用 **Split**（分屏）可边写边查看 Markdown 的渲染效果。将光标移到需要插入图片的上一行，在 **Images**（图片）中选择 PNG、JPEG 或 SVG 图片并填写描述，再点击 **Insert images**（插入图片）。最后点击 **Save changes**（保存更改），一并保存正文和图片引用。
 3. 在 **Catalog**（目录）中搜索 `demo-cable`。打开文章，检查品牌样式和图片。通过 **Validation**（校验）查找问题。演示资料中的练习草稿故意缺少负责人、必要章节和图片，且已超过复审日期。
 4. 点击 **Publish**（发布），然后选择 **Open branded PDF**（打开品牌 PDF）在新标签页中预览，或选择 **Download PDF**（下载 PDF）保存为 `<编号> <标题>.pdf`。如未显示按钮，请按下文安装 PDF 支持。可打开 `FIELD-000001` 的中文版，检查汉字和截图是否清晰。
-5. 用文本编辑器打开 `demo-work/articles/FIELD-000005/en-US.md`，查看文件开头的元数据和图片相对链接。直接打开该文章 `assets` 目录中的 PNG 或 JPEG 图片。
+5. 用文本编辑器打开 `demo-work/articles/FIELD-000005/en-US.md`，查看文件开头的元数据和图片相对链接。直接打开该文章 `assets` 目录中的图片。
 
 可通过 `python3 -m kbforge demo-work --validate` 在终端中校验知识库。退出状态码 1 表示存在错误。运行 `python3 -m unittest discover -s tests` 可执行自动化测试。浏览器回归测试还需安装 `websocket-client`，并将 `KBFORGE_CHROME` 设为 Chrome 或 Chromium 可执行文件的路径，再运行同一命令。
 
@@ -149,7 +151,7 @@ python3 -m kbforge "/path/to/support-kb-prerelease"
 
 先从演示文稿导出所需图片，或将截图复制到剪贴板。在文章编辑页，可以一次选择多个文件，将其拖入编辑器或 **Images**（图片）面板，也可将剪贴板中的图片粘贴到编辑器。检查每张图片的替代文字，在 **Images**（图片）中按需设置宽度，例如 `200px` 或 `60%`，然后点击 **Insert images**（插入图片）。在 **Attached files**（已附加文件）中，选择 **Insert**（插入）可在光标所在行下方复用已有图片，或选择 **Copy Markdown**（复制 Markdown）手动放置。Markdown 引用会按队列顺序插在光标所在行下方。图片文件会立即写入资源目录。请保存草稿以保留引用。
 
-使用 **Write**（编写）查看完整的 Markdown 编辑区，使用 **Split**（分屏）同时查看源码和渲染效果，或使用 **Preview**（预览），按品牌文章版式渲染尚未保存的 Markdown，并使用已保存的文章详情。切换视图时会保留正在编辑的内容。展开编辑器中的 **Markdown guide**（Markdown 指南），可查看标题、列表、链接、图片和表格示例。新草稿第一次保存实际改动时记为修订版 1。此后保存改动才会递增修订号。预览和无改动的保存都不会更新修订号。文章详情、分类和已配置的自定义元数据分列于可折叠的面板。Windows 或 Linux 上按 **Ctrl+S** 保存，macOS 上按 **⌘S** 保存。**View article**（查看文章）会在新标签页打开已保存的版本。保存失败时，错误会显示在编辑器里，草稿仍可继续修改。可在 **Catalog**（目录）中按标题、文章编号、最近更新或下次复审日期排序。
+使用 **Write**（编写）查看完整的 Markdown 编辑区，使用 **Split**（分屏）同时查看源码和渲染效果，或使用 **Preview**（预览），按品牌文章版式渲染尚未保存的 Markdown，并使用已保存的文章详情。切换视图时会保留正在编辑的内容。展开编辑器中的 **Markdown guide**（Markdown 指南），可查看标题、列表、链接、图片、表格和 Mermaid 示例。新草稿第一次保存实际改动时记为修订版 1。此后保存改动才会递增修订号。预览和无改动的保存都不会更新修订号。文章详情、分类和已配置的自定义元数据分列于可折叠的面板。Windows 或 Linux 上按 **Ctrl+S** 保存，macOS 上按 **⌘S** 保存。**View article**（查看文章）会在新标签页打开已保存的版本。保存失败时，错误会显示在编辑器里，草稿仍可继续修改。可在 **Catalog**（目录）中按标题、文章编号、最近更新或下次复审日期排序。
 
 如果图片属于列表项，请将光标放在包含列表标记的那一行，KB Forge 会自动设置缩进。如需手动调整，请按列表项正文前的字符数设置 **Indentation for list images**（列表图片缩进），将列表标记计入。比如，`1. 步骤` 缩进 3 个空格，`- 步骤` 缩进 2 个空格。复用已有附件时，填写 **Alternative text for reused image**（复用图片的替代文字）及 **Image width**（图片宽度），再点击 **Insert**（插入）。也可在 Markdown 中通过 `{width=60%}` 调整宽度。参阅 [Markdown 示例](docs/standard.zh-CN.md#图片链接和品牌样式)。如果放弃草稿，可通过校验查找未引用的资源。
 

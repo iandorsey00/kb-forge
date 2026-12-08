@@ -1,5 +1,19 @@
 # Changelog · 更新日志
 
+## Unreleased · 尚未发布
+
+## v0.15.0
+
+- Render Mermaid diagrams and sanitized SVG illustrations in Split, Preview, saved articles, static sites, and branded PDFs. HTML keeps vector quality and PDFs use high-resolution images.
+- Add a Mermaid insertion button, SVG uploads and drag-and-drop, and diagram examples in the Markdown guide. Portable packages and backups preserve the original Mermaid and SVG sources.
+- Install the pinned [offline diagram renderer](docs/standard.md#install-offline-rendering-support) to render Mermaid and include SVGs in branded PDFs.
+
+### 简体中文
+
+- 分屏、预览、已保存文章、静态站点和品牌 PDF 支持渲染 Mermaid 图和经过安全处理的 SVG 插图。HTML 保留矢量质量，PDF 使用高分辨率图像。
+- 新增 Mermaid 插入按钮、SVG 上传和拖放功能，以及 Markdown 指南中的绘图示例。文章包和备份保留 Mermaid 和 SVG 的原始内容。
+- 安装固定版本的[离线渲染依赖](docs/standard.zh-CN.md#安装离线渲染依赖)，即可渲染 Mermaid 并在品牌 PDF 中使用 SVG。
+
 ## v0.14.2
 
 - Match article title and section heading sizes and spacing in Preview, Split, and the saved article view.

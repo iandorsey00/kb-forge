@@ -9,6 +9,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from .pdf import export_pdf, pdf_available, theme_asset
 from .repository import ASSET, IMAGE_TYPES, TOKEN, load_article, read_mapping, write_json
+from .svg import MAX_IMAGE_BYTES
 
 
 def import_package(repo, source):
@@ -116,9 +117,12 @@ def copy_package(repo, source, staged):
 
 def package_image(asset):
     with asset.open("rb") as stream:
-        data = stream.read(8 * 1024 * 1024 + 1)
-    if len(data) > 8 * 1024 * 1024 or not IMAGE_TYPES[asset.suffix[1:]](data):
-        raise ValueError(f"Invalid image or exceeds 8 MiB: {asset.name}")
+        data = stream.read(MAX_IMAGE_BYTES + 1)
+    try:
+        if len(data) > MAX_IMAGE_BYTES or not IMAGE_TYPES[asset.suffix[1:]](data):
+            raise ValueError("Invalid image or exceeds 8 MiB.")
+    except ValueError as error:
+        raise ValueError(f"{asset.name}: {error}") from error
     return data
 
 

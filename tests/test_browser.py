@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock, Thread
 from urllib.request import urlopen
+import base64
 import json
 import os
 import shutil
@@ -16,6 +17,7 @@ from kbforge.app import Handler
 from kbforge.network import AddressHTTPServer
 from kbforge.publishing import export_html
 from kbforge.repository import INITIAL_BODY, Repository, load_article, write_json
+from test_diagrams import DIAGRAMS_AVAILABLE, FIXTURES
 
 try:
     from websocket import create_connection
@@ -208,6 +210,46 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(load_article(translation)[0]["source_revision"], 1)
         self.assertTrue(any("Translation is outdated" in message
                             for _, _, message in self.repo.validate(only_id="FIELD-000005")))
+
+    @unittest.skipUnless(DIAGRAMS_AVAILABLE, "Install the pinned local diagram dependencies and Chrome.")
+    def test_insert_preview_and_save_mermaid_and_uploaded_svg(self):
+        query = "?id=FIELD-000001&language=en-US"
+        article = self.repo.article_path("FIELD-000001", "en-US")
+        original = article.read_bytes()
+        self.workspace("/edit" + query, "!!document.querySelector('#editor-modes:not([hidden])')")
+        self.input("#article-markdown", "## Symptoms")
+        self.js("const field = document.querySelector('#article-markdown'); field.selectionStart = field.selectionEnd = field.value.length;")
+        self.click('[data-format="mermaid"]')
+        self.assertIn("flowchart TD", self.js("document.querySelector('#article-markdown').value"))
+        self.js("field.selectionStart = field.selectionEnd = field.value.length;")
+        source = (FIXTURES / "cabinet.svg").read_bytes()
+        encoded = base64.b64encode(source).decode("ascii")
+        self.js(f"""(() => {{
+            const bytes = Uint8Array.from(atob({json.dumps(encoded)}), char => char.charCodeAt(0));
+            const data = new DataTransfer();
+            data.items.add(new File([bytes], 'Cabinet.svg', {{type:'image/svg+xml'}}));
+            field.dispatchEvent(new DragEvent('drop', {{dataTransfer:data, bubbles:true, cancelable:true}}));
+        }})()""")
+        self.input("#image-queue input", "Fictional cabinet routes")
+        self.input('#image-upload input[name="width"]', "70%")
+        self.click('#image-upload button[type="submit"]')
+        self.wait(lambda: self.js("field.value.includes('assets/cabinet.svg')"), "the uploaded SVG reference")
+        self.assertEqual((article.parent / "assets/cabinet.svg").read_bytes(), source)
+        self.assertEqual(article.read_bytes(), original)
+        for mode in ("split", "preview"):
+            self.click(f'[data-mode="{mode}"]')
+            self.wait(lambda: self.js("""(() => {
+                const images = [...document.querySelectorAll('#editor-preview-content img[src^="data:image/svg+xml"]')];
+                return images.length === 2 && images.every(image => image.complete && image.naturalWidth > 0);
+            })()"""), f"two rendered diagrams in {mode}")
+        self.assertTrue(self.js("""(() => {
+            const svg = document.querySelector('#editor-preview-content img[alt="Fictional cabinet routes"]');
+            const {width,height} = svg.getBoundingClientRect();
+            return Math.abs(width / height - 2) < 0.02 && parseFloat(svg.style.width) === 70;
+        })()"""))
+        self.save()
+        self.assertEqual(self.js("""document.querySelectorAll('article.publication img[src^="data:image/svg+xml"]').length"""), 2)
+        self.assertIn("flowchart TD", load_article(article)[1])
 
     def test_preview_and_split_use_article_heading_styles(self):
         query = "?id=FIELD-000001&language=en-US"

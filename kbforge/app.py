@@ -79,6 +79,7 @@ FIELDS = {
 
 
 CLASSIFICATION_FIELDS = (*LIST_FIELDS, "related")
+MERMAID_EXAMPLE = "```mermaid\nflowchart TD\n    A[Check status] --> B[Record result]\n```"
 
 
 def select(name, label, values, selected="", empty="", *, form_id=""):
@@ -872,6 +873,7 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
 <button type="button" data-format="italic"><em>Italic</em></button>
 <button type="button" data-format="list">List</button>
 <button type="button" data-format="link">Link</button>
+<button type="button" data-format="mermaid">Mermaid</button>
 </div>
 <a href="#image-drawer" id="open-image-drawer">Images</a>
 </div>
@@ -883,7 +885,9 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
 <dt>Bold and italics</dt><dd><code>**Important**</code> and <code>*optional*</code></dd>
 <dt>List items</dt><dd><code>- An item</code> or <code>1. A numbered step</code></dd>
 <dt>Link</dt><dd><code>[Link text](https://example.com)</code></dd>
-<dt>Image</dt><dd>Use Images to attach a file, describe it, and set its width.</dd>
+<dt>Image and SVG</dt><dd>Use Images to attach a file and set its width.<br>
+<code>![Cabinet](assets/cabinet.svg){{width=70%}}</code></dd>
+<dt>Mermaid workflow</dt><dd><pre><code>{MERMAID_EXAMPLE}</code></pre></dd>
 <dt>Table</dt><dd><pre><code>| Check | Result |
 | --- | --- |
 | Power | On |</code></pre></dd>
@@ -912,7 +916,7 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
 <form class="editor-images" id="image-upload" method="post" action="{esc(article_url(path, "image"))}">
 {self.form_token()}
 <label class="editor-image-picker">Choose images
-<input id="image-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple></label>
+<input id="image-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml,.svg" multiple></label>
 <p class="editor-help">You can also drop files here or paste an image into the Markdown editor.</p>
 <div id="image-queue"></div>
 <div class="grid">

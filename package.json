@@ -1,0 +1,12 @@
+{
+  "name": "kbforge-diagrams",
+  "private": true,
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "@fontsource/noto-sans-sc": "5.3.2",
+    "mermaid": "12.4.1",
+    "puppeteer-core": "26.0.0"
+  }
+}

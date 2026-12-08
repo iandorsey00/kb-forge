@@ -10,16 +10,13 @@ from hashlib import sha256
 from pathlib import Path
 
 from .catalog import catalog_settings
+from .diagrams import DiagramUnavailable, is_mermaid, render_mermaid
+from .svg import MAX_IMAGE_BYTES, RASTER_TYPES, read_svg, sanitize_svg
 
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 LANGUAGE = re.compile(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*")
-ASSET = re.compile(r"[a-z0-9][a-z0-9-]*\.(?:png|jpg|gif|webp)")
-IMAGE_TYPES = {
-    "png": lambda data: data.startswith(b"\x89PNG\r\n\x1a\n"),
-    "jpg": lambda data: data.startswith(b"\xff\xd8\xff"),
-    "gif": lambda data: data.startswith((b"GIF87a", b"GIF89a")),
-    "webp": lambda data: data[:4] == b"RIFF" and data[8:12] == b"WEBP",
-}
+ASSET = re.compile(r"[a-z0-9][a-z0-9-]*\.(?:png|jpg|gif|webp|svg)")
+IMAGE_TYPES = {**RASTER_TYPES, "svg": sanitize_svg}
 STATUSES = ("draft", "published", "retired")
 LIST_FIELDS = ("products", "categories", "regions", "countries", "tags")
 INITIAL_BODY = "_kbforge_initial_body_sha256"
@@ -420,11 +417,11 @@ class Repository:
         extension = extension.lower().lstrip(".")
         extension = "jpg" if extension == "jpeg" else extension
         if (
-            not 0 < len(data) <= 8 * 1024 * 1024
+            not 0 < len(data) <= MAX_IMAGE_BYTES
             or extension not in IMAGE_TYPES
             or not IMAGE_TYPES[extension](data)
         ):
-            raise ValueError("Use a PNG, JPEG, GIF, or WebP image up to 8 MiB.")
+            raise ValueError("Use a PNG, JPEG, GIF, WebP, or SVG image up to 8 MiB.")
         stem = (
             re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")[:64].rstrip("-")
             or "image"
@@ -653,6 +650,14 @@ class Repository:
                         report("Error", path, f"Add the required section: {heading}")
             for node in markdown_nodes(ast):
                 kind, content = node["t"], node["c"]
+                if is_mermaid(node):
+                    try:
+                        render_mermaid(content[1])
+                    except DiagramUnavailable as failure:
+                        report("Warning", path, f"Mermaid diagram: {failure}")
+                    except ValueError as failure:
+                        report("Error", path, f"Mermaid diagram: {failure}")
+                    continue
                 url = content[-1][0]
                 try:
                     if kind == "Image":
@@ -696,6 +701,8 @@ class Repository:
                                 path,
                                 f"Move or rename image to match the asset convention: {url}",
                             )
+                        elif candidate.suffix == ".svg":
+                            sanitize_svg(read_svg(candidate))
                         if not content[1]:
                             report("Warning", path, f"Add alternative text for {url}.")
                     elif (
@@ -716,7 +723,7 @@ class Repository:
 
 def markdown_nodes(value):
     if isinstance(value, dict):
-        if value.get("t") in ("Link", "Image"):
+        if value.get("t") in ("Link", "Image") or is_mermaid(value):
             yield value
         for child in value.values():
             yield from markdown_nodes(child)

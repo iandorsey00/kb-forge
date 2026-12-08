@@ -380,6 +380,17 @@ if (editor) {
             end = lineEnd < 0 ? body.value.length : lineEnd;
         }
         const selected = body.value.slice(start, end);
+        if (format === "mermaid") {
+            const diagram = selected.trim() || "flowchart TD\n    A[Check status] --> B[Record result]";
+            const before = start === 0 || body.value.slice(0, start).endsWith("\n\n") ? "" : "\n\n";
+            const after = end === body.value.length ? "\n" : "\n\n";
+            const fence = "```mermaid\n";
+            body.focus();
+            body.setRangeText(before + fence + diagram + "\n```" + after, start, end, "end");
+            body.setSelectionRange(start + before.length + fence.length, start + before.length + fence.length + diagram.length);
+            body.dispatchEvent(new Event("input", {bubbles: true}));
+            return;
+        }
         const replacement = {
             heading: () => "## " + (selected || "Heading"),
             list: () => (selected || "List item").split("\n").map(line => "- " + line).join("\n"),
@@ -549,7 +560,7 @@ if (upload) {
         drawer.open = true;
         const rejected = [];
         for (const file of files) {
-            if (!/\.(png|jpe?g|gif|webp)$/i.test(file.name) || file.size > 8 * 1024 * 1024 || !file.size) {
+            if (!/\.(png|jpe?g|gif|webp|svg)$/i.test(file.name) || file.size > 8 * 1024 * 1024 || !file.size) {
                 rejected.push(file.name);
                 continue;
             }
@@ -575,7 +586,7 @@ if (upload) {
             entries.set(row, {file, alt});
         }
         status.textContent = rejected.length
-            ? "Use PNG, JPEG, GIF, or WebP up to 8 MiB. Skipped " + rejected.join(", ") + "."
+            ? "Use PNG, JPEG, GIF, WebP, or SVG up to 8 MiB. Skipped " + rejected.join(", ") + "."
             : entries.size + " image(s) ready. Review the alternative text, then attach.";
     }
 
