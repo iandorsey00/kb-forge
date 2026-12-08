@@ -24,14 +24,9 @@ from reportlab.platypus import (
 from reportlab.platypus.tableofcontents import TableOfContents
 
 from .pdf import TASK_MARKERS
+from .palette import paper_palette
 from .pdf_fonts import DocumentFonts
 from .repository import article_author
-
-INK = HexColor("#202020")
-MUTED = HexColor("#555555")
-QUOTE = HexColor("#edf1f5")
-CODE_BACKGROUND = HexColor("#edf2ef")
-
 
 class Publication(BaseDocTemplate):
     def __init__(self, stream, size, metadata, theme, fonts, chinese):
@@ -40,6 +35,7 @@ class Publication(BaseDocTemplate):
         )
         self.metadata = metadata
         self.theme = theme
+        self.colors = {key: HexColor(value) for key, value in (theme.get("palette") or paper_palette({})).items() if value.startswith("#")}
         self.chinese = chinese
         width, height = size
         self.margin = width * 0.1
@@ -75,7 +71,7 @@ class Publication(BaseDocTemplate):
                 leading=leading * self.unit,
                 spaceBefore=before * self.unit,
                 spaceAfter=after * self.unit,
-                textColor=MUTED if key == "caption" else INK,
+                textColor=self.colors["muted" if key == "caption" else "brand" if key in ("title", "section", "step") else "ink"],
                 wordWrap="CJK" if chinese else None,
                 keepWithNext=key in ("section", "step"),
             )
@@ -140,7 +136,7 @@ class Publication(BaseDocTemplate):
                 parent=parent,
                 fontSize=size,
                 leading=size * 1.2,
-                textColor=HexColor(box.get("color", "#202020")),
+                textColor=HexColor(box["color"]) if "color" in box else self.colors["ink"],
                 alignment={"left": TA_LEFT, "center": TA_CENTER, "right": TA_RIGHT}[
                     align
                 ],
@@ -175,7 +171,7 @@ class Publication(BaseDocTemplate):
             )
         self.artwork(canvas, "logo", margin, height * 0.947, 64 * unit, 14 * unit)
         detail = f"{self.metadata.get('revision', '')}  |  {self.metadata.get('updated_on', '')}"
-        canvas.setFillColor(MUTED)
+        canvas.setFillColor(self.colors["muted"])
         canvas.setFont(self.font, 8 * unit)
         article_id = str(self.metadata["id"])
         if doc.page == 1:
@@ -199,7 +195,7 @@ class Publication(BaseDocTemplate):
             )
             return
         canvas.drawRightString(width - margin, height * 0.933, article_id)
-        canvas.setStrokeColor(HexColor("#b7b7b7"))
+        canvas.setStrokeColor(self.colors["line"])
         canvas.setLineWidth(0.45)
         for position in (height * 0.914, height * 0.084):
             canvas.line(margin, position, width - margin, position)
@@ -255,7 +251,7 @@ class ArticleImage(Image):
     def draw(self):
         if self.marker:
             text, gutter = self.marker
-            self.canv.setFillColor(INK)
+            self.canv.setFillColor(self.style.textColor)
             self.canv.setFont(self.bullet_font, self.style.fontSize)
             self.canv.drawString(
                 self.inset - gutter, self.drawHeight - self.style.fontSize, text
@@ -292,8 +288,8 @@ def article_table(doc, block, width):
         spaceAfter=doc.styles["body"].spaceAfter,
         style=[
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("BACKGROUND", (0, 0), (-1, headers - 1), QUOTE),
-            ("LINEBELOW", (0, 0), (-1, -1), 0.4, HexColor("#c7d1d8")),
+            ("BACKGROUND", (0, 0), (-1, headers - 1), doc.colors["table-fill"]),
+            ("LINEBELOW", (0, 0), (-1, -1), 0.4, doc.colors["line"]),
         ],
     )
 
@@ -369,7 +365,7 @@ def make_story(doc, blocks, depth):
                 leftIndent=inset,
             )
             if quoted and kind != "code":
-                style.backColor = QUOTE
+                style.backColor = doc.colors["quote"]
                 style.rightIndent = padding
                 style.borderPadding = (padding / 2, padding, padding / 2, padding)
                 style.spaceBefore = max(style.spaceBefore, padding)
@@ -382,8 +378,8 @@ def make_story(doc, blocks, depth):
                 fontName=doc.fonts.code_face(),
                 leftIndent=style.leftIndent + inset,
                 rightIndent=inset,
-                backColor=CODE_BACKGROUND,
-                borderColor=HexColor("#cbd5df"),
+                backColor=doc.colors["code-fill"],
+                borderColor=doc.colors["line"],
                 borderWidth=0.5,
                 borderPadding=(3, inset, 3, inset),
                 spaceBefore=6 * doc.unit,

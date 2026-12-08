@@ -239,6 +239,25 @@ tags: [counter, sample]
         self.assertIn(new, self.repo.reservations())
         self.assertEqual(self.repo.next_id(), "FIELD-000006")
 
+    def test_restored_collection_contains_update_snapshot_and_trash(self):
+        original = self.repo.article_path("FIELD-000001", "en-US").read_bytes()
+        source = self.load(original + b"\nRevised synthetic instructions.\n", "en-US.md")
+        plan = self.preview(source, mode="update", target="FIELD-000001")
+        install_import(self.repo, source, expected=plan.signature, mode="update", target="FIELD-000001")
+        preview = lifecycle_preview(self.repo, "FIELD-000003", "trash")
+        apply_lifecycle(self.repo, "FIELD-000003", "trash", preview["signature"])
+        archive = self.root / "recovery.zip"
+        backup_collections(self.repo.root, archive)
+        with ZipFile(archive) as saved:
+            saved.extractall(self.root / "restored")
+        restored = Repository(self.root / "restored" / self.repo.root.name)
+        snapshots = restored.path("history", "imports", "FIELD-000001")
+        self.assertEqual([file.read_bytes() for file in snapshots.glob("*/en-US.md")], [original])
+        preview = lifecycle_preview(restored, "FIELD-000003", "restore")
+        apply_lifecycle(restored, "FIELD-000003", "restore", preview["signature"])
+        self.assertTrue(restored.article_path("FIELD-000003", "zh-CN").exists())
+        self.assertIn("FIELD-000003", restored.reservations())
+
     def test_authoring_spec_example_and_scope(self):
         self.repo.config["unrelated_private_setting"] = "not in the specification"
         text = authoring_spec(self.repo)

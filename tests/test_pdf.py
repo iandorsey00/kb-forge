@@ -107,8 +107,13 @@ class PublishingTest(unittest.TestCase):
                 for operands, operator in operations
                 if operator == b"rg"
             }
-            self.assertIn((237, 241, 245), rgb_fills)
-            self.assertIn((237, 242, 239), rgb_fills)
+            from kbforge.palette import paper_palette, rgb
+
+            palette = paper_palette(repo.config["branding"])
+            self.assertNotEqual(palette["quote"], palette["code-fill"])
+            self.assertIn(rgb(palette["quote"]), rgb_fills)
+            self.assertIn(rgb(palette["code-fill"]), rgb_fills)
+            self.assertIn(rgb(palette["brand"]), rgb_fills)
 
             html = render_body(repo, article, body)
             self.assertIn('style="width:40.0%"', html)

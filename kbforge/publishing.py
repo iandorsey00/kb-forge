@@ -21,6 +21,7 @@ from .diagrams import is_mermaid, render_mermaid, render_svg
 from .svg import MAX_IMAGE_BYTES
 from .pdf import IMAGE_SUFFIXES, export_pdf, pdf_available, pdf_filename, pdf_theme, theme_asset
 from .fonts import font_notices, web_fonts
+from .palette import css, paper_palette, workspace_palette
 from .site_api import API_VERSION, CATALOG_PATH, write_catalog, write_document
 from .repository import (
     ASSET,
@@ -34,16 +35,6 @@ from .repository import (
 
 def esc(value):
     return html.escape(str(value), quote=True)
-
-
-def workspace_palette(workspace):
-    """Use the same validated workspace colors in the app and reader site."""
-    return ";".join(
-        f"--workspace-{key}:{value}"
-        for key in ("accent", "navigation", "background")
-        if isinstance(value := workspace.get(key), str)
-        and re.fullmatch(r"#[0-9a-fA-F]{6}", value)
-    )
 
 
 class SearchText(HTMLParser):
@@ -213,9 +204,7 @@ def branded_article(repo, path, link_for=article_url, *, article=None, rendered=
     if rendered is None:
         rendered = render_body(repo, path, body, link_for)
     brand = repo.config["branding"]
-    color = brand.get("color", "")
-    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
-        color = "#245450"
+    article_style = css(paper_palette(brand))
     logo = ""
     if brand.get("logo"):
         logo_path = repo.path("branding", Path(brand["logo"]).name)
@@ -278,7 +267,7 @@ def branded_article(repo, path, link_for=article_url, *, article=None, rendered=
             if key in theme
             else ""
         )
-    return f'''<article class="publication" style="--brand:{color}" lang="{esc(metadata.get("language", ""))}">
+    return f'''<article class="publication" style="{esc(article_style)}" lang="{esc(metadata.get("language", ""))}">
 {pictures["header_image"]}<header>{logo}<div>{esc(brand["name"])}</div>
 <h1>{esc(metadata.get("title", path.parent.name))}</h1>
 <p>{esc(metadata.get("description", ""))}</p>
@@ -408,14 +397,11 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
     brand = repo.config["branding"]
     workspace = repo.config.get("workspace", {})
     name = workspace.get("name") or brand["name"]
-    accent = brand.get("color", "")
-    if not isinstance(accent, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", accent):
-        accent = "#245450"
     logo = ""
     if logo_name := workspace.get("logo") or brand.get("logo"):
         asset = theme_asset(repo, logo_name, IMAGE_SUFFIXES)
         logo = f'<img src="{esc(image_data(asset))}" alt="">'
-    site_style = f"--site-brand:{accent};{workspace_palette(workspace)}"
+    site_style = workspace_palette(workspace, brand)
     home_language = repo.config["languages"][0]
     chinese = home_language.lower().startswith("zh")
     search_script = (

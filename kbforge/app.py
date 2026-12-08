@@ -15,7 +15,7 @@ import secrets
 import shutil
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from .backup import backup_collections, backup_schedule, run_scheduled_backup
 from .catalog import PUBLIC_GROUPS, WORKSPACE_GROUPS, category_search_text, clean_category, group_values
@@ -63,6 +63,7 @@ from .update import RELEASES_URL, stable_update, update_available, update_checko
 from .renumber import id_operation, renumber, renumber_all
 from .migrate import MIGRATIONS, migrate_articles
 from .management import Management
+from .workspace_ui import action_menu, checkbox
 from .authoring_spec import authoring_spec
 from .diagrams import diagram_status
 from .importing import inspect_import, install_import, load_sources
@@ -151,8 +152,10 @@ class Handler(Management, BaseHTTPRequestHandler):
 
     def page(self, title, body, status=200, *, publication=False, editor=False):
         brand = self.repo.config.get("workspace", {})
+        publishing_brand = self.repo.config["branding"]
         name = esc(brand.get("name", "KB Forge"))
-        css = workspace_palette(brand)
+        css = workspace_palette(brand, publishing_brand)
+        collection_key = hashlib.sha256(str(self.repo.root).encode("utf-8")).hexdigest()
         logo = ""
         if brand.get("logo"):
             try:
@@ -169,7 +172,7 @@ class Handler(Management, BaseHTTPRequestHandler):
             f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(title)} | {name}</title><link rel="stylesheet" href="/style.css">{fonts}
-<body style="{esc(css)}">
+<body data-collection="{collection_key}" style="{esc(css)}">
 <nav class="site" aria-label="Workspace"><strong><a href="/">{logo}{name}</a></strong>
 <a href="/catalog">Catalog</a><a href="/create">New article</a><a href="/import">Import article</a><a href="/validate">Validation</a>
 <a href="/updates" id="updates-link" aria-live="polite"{available}>{update_label}</a>
@@ -378,11 +381,8 @@ class Handler(Management, BaseHTTPRequestHandler):
             detail += "<p>An article import is staged. Confirm it or save its source before restarting.</p>"
         action = "install" if release else "check"
         target = release.target if release else ""
-        confirm = (
-            '<p><label><input type="checkbox" name="confirm" value="yes" required> '
-            'I saved my work and am ready to restart the workspace after installation.</label></p>'
-            if release else ""
-        )
+        confirm = (checkbox("confirm", "I saved my work and am ready to restart after installation.",
+                            control_id="update-confirm") if release else "")
         button = "Install stable update" if release else "Check for stable updates"
         notice = f'<p role="alert">{esc(error)}</p>' if error else ""
         self.page("Updates", f"""<h1>Update KB Forge</h1>{notice}{detail}
@@ -463,6 +463,8 @@ class Handler(Management, BaseHTTPRequestHandler):
         )
 
     def catalog(self, values):
+        if values.get('reset') == '1':
+            values = {}
         rows = []
         group_fields = {field: labels[0] for field, labels in PUBLIC_GROUPS.items()}
         group_fields.update(WORKSPACE_GROUPS)
@@ -502,10 +504,13 @@ class Handler(Management, BaseHTTPRequestHandler):
             rows.append((path, meta))
         sort_options = {
             "title": "Title (A–Z)",
+            "title-desc": "Title (Z–A)",
             "number": "Article number (ascending)",
             "number-desc": "Article number (descending)",
             "updated": "Recently updated",
+            "updated-oldest": "Least recently updated",
             "review": "Next review date",
+            "review-desc": "Latest review date",
         }
         sort = values.get("sort", "title")
         if sort not in sort_options:
@@ -516,14 +521,15 @@ class Handler(Management, BaseHTTPRequestHandler):
             if sort.startswith("number"):
                 parts = re.split(r"([0-9]+)", path.parent.name.casefold())
                 return tuple(int(part) if index % 2 else part for index, part in enumerate(parts))
-            if sort == "review":
-                return str(meta.get("review_on") or "9999-12-31")
-            if sort == "updated":
+            if sort.startswith("review"):
+                fallback = "9999-12-31" if sort == "review" else ""
+                return str(meta.get("review_on") or fallback)
+            if sort.startswith("updated"):
                 return str(meta.get("updated_on") or "")
             return str(meta.get("title", "")).casefold()
 
         rows.sort(key=lambda row: row[0])
-        rows.sort(key=sort_key, reverse=sort in ("number-desc", "updated"))
+        rows.sort(key=sort_key, reverse=sort in ("title-desc", "number-desc", "updated", "review-desc"))
         headers = ["Article", "Language", "Type", "Owner", "Status", "Review date", "Updated"]
         rendered_rows = [
             [
@@ -536,22 +542,37 @@ class Handler(Management, BaseHTTPRequestHandler):
             ]
             for path, meta in rows
         ]
-        if group in group_fields and rows:
+        view = values.get("view")
+        if view != "compact":
+            view = "table"
+
+        def render_results(items, label):
+            if view == "table":
+                return table(headers, [row for row, _, _ in items], scroll_label=label)
+            cards = "".join(
+                f'<li class="card"><strong><a href="{esc(article_url(path))}">{esc(meta.get("title", path.stem))}</a></strong>'
+                f'<p class="muted">{esc(path.parent.name)} · {esc(path.stem)} · {esc(meta.get("status", ""))}</p>'
+                '</li>' for _, path, meta in items
+            )
+            return f'<ul class="catalog-list" aria-label="{esc(label)}">{cards}</ul>'
+
+        items = [(row, path, meta) for row, (path, meta) in zip(rendered_rows, rows)]
+        if not items:
+            results = '<p class="empty-state">No articles match these filters.</p>'
+        elif group in group_fields:
             groups = {}
-            for row, (_, meta) in zip(rendered_rows, rows):
-                for label in group_values(meta, group, self.repo.category_aliases) or ("",):
-                    groups.setdefault(label.casefold(), (label, []))[1].append(row)
+            for item in items:
+                for label in group_values(item[2], group, self.repo.category_aliases) or ("",):
+                    groups.setdefault(label.casefold(), (label, []))[1].append(item)
             sections = []
             for key in sorted(groups, key=lambda key: (not key, key)):
                 label, members = groups[key]
                 heading = label or "Unspecified"
-                sections.append(
-                    f'<section class="catalog-group"><h2>{esc(heading)}</h2>'
-                    f'{table(headers, members, scroll_label=heading)}</section>'
-                )
+                sections.append(f'<section class="catalog-group"><h2>{esc(heading)}</h2>'
+                                f'{render_results(members, heading)}</section>')
             results = "".join(sections)
         else:
-            results = table(headers, rendered_rows, scroll_label="Catalog results")
+            results = render_results(items, "Catalog results")
         filters = (
             field(
                 "q", "Search articles and metadata", values.get("q", ""), kind="search"
@@ -572,11 +593,12 @@ class Handler(Management, BaseHTTPRequestHandler):
             )
             + select("group", "Group by", [("none", "None"), *group_fields.items()], group)
             + select("sort", "Sort by", sort_options.items(), sort)
+            + select("view", "View", [("table", "Table"), ("compact", "Compact")], view)
         )
         self.page(
             "Article catalog",
-            f"""<h1>Article catalog</h1><form id="catalog-filters" data-collection="{collection_key}"><div class="grid">{filters}</div>
-<button>Search</button></form>
+            f"""<h1>Article catalog</h1><form id="catalog-filters" class="panel catalog-controls" data-collection="{collection_key}"><div class="grid">{filters}</div>
+<div class="actions"><button>Search</button><a class="button secondary" href="/catalog?reset=1" data-reset-catalog>Reset filters and view</a></div></form>
 <div class="catalog-results">{results}</div>""",
         )
 
@@ -819,16 +841,20 @@ class Handler(Management, BaseHTTPRequestHandler):
             for other in sorted(path.parent.glob("*.md"))
             if other != path
         ]
+        target = f'/manage?{urlencode({"id": path.parent.name})}&action='
+        menu = action_menu(
+            "Manage article",
+            (("Retire article", target + "retire"), ("Assign next article ID", target + "reassign")),
+            (("Move to trash", target + "trash"),),
+        )
+        alternates = f'<div class="actions article-editions">{"".join(editions)}</div>' if editions else ""
         self.page(
             "Article",
-            f'''<div class="actions">
-<a class="button secondary" href="{esc(article_url(path, "edit"))}">Edit</a>
-<a class="button" href="{esc(article_url(path, "publish"))}">Publish</a>{"".join(editions)}</div>
-<details><summary>Manage article</summary>
-<a href="/manage?id={esc(path.parent.name)}&amp;action=retire">Retire</a> ·
-<a href="/manage?id={esc(path.parent.name)}&amp;action=reassign">Assign next article ID</a> ·
-<a href="/manage?id={esc(path.parent.name)}&amp;action=trash">Move to trash</a></details>
-{branded_article(self.repo, path)}''',
+            f"""<div class="toolbar no-print" aria-label="Article actions">
+<a class="button secondary" href="{esc(article_url(path, 'edit'))}">Edit</a>
+<a class="button" href="{esc(article_url(path, 'publish'))}">Publish</a>
+{menu}{alternates}</div>
+{branded_article(self.repo, path)}""",
             publication=True,
         )
 

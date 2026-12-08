@@ -2,6 +2,8 @@
 
 import base64
 from dataclasses import dataclass, field
+from difflib import unified_diff
+from itertools import islice
 import json
 from pathlib import Path
 from secrets import token_urlsafe
@@ -16,7 +18,8 @@ from .importing import (
 )
 from .lifecycle import apply_lifecycle, lifecycle_preview, list_trash
 from .publishing import article_url, branded_article, esc, render_body
-from .repository import read_mapping
+from .repository import TOKEN, load_article, read_mapping
+from .workspace_ui import action_menu, alert, checkbox
 
 
 @dataclass
@@ -43,20 +46,78 @@ def table(headers, entries):
     head = "".join(f"<th scope=\"col\">{esc(label)}</th>" for label in headers)
     rows = "".join("<tr>" + "".join(f"<td>{esc(item)}</td>" for item in row) + "</tr>"
                    for row in entries)
-    return f"<table><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table>"
+    return (f'<div class="table-wrap" tabindex="0" aria-label="{esc(headers[0])} table">'
+            f"<table><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>")
+
+
+def section(title, body, *, expanded=False):
+    return (f'<details class="review-section"{" open" if expanded else ""}><summary>{esc(title)}</summary>'
+            f'<div class="review-body">{body}</div></details>')
+
+
+def brief_value(value):
+    if value is None:
+        return "—"
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= 180 else text[:179] + "…"
+
+
+def proposal_details(repo, plan, source):
+    states, changes = [], []
+    for language, (metadata, body) in plan.editions.items():
+        path = repo.article_path(plan.article_id, language) if TOKEN.fullmatch(plan.article_id) else None
+        revision = metadata.get("revision", "—")
+        progress = f"Revision {revision}"
+        if plan.mode == "update" and path and path.is_file():
+            old, old_body = load_article(path)
+            if old.get("revision") != revision:
+                progress = f"Revision {old.get('revision', '—')} → {revision}"
+            pairs = [(key, brief_value(old.get(key)), brief_value(metadata.get(key)))
+                     for key in sorted(old.keys() | metadata.keys())
+                     if old.get(key) != metadata.get(key) and key != "updated_on"]
+            fields = table(("Field", "Saved", "Proposed"), pairs) if pairs else ""
+            markdown = ""
+            if old_body != body:
+                comparison = unified_diff(old_body.splitlines()[:250], body.splitlines()[:250],
+                                          fromfile="Saved Markdown", tofile="Incoming Markdown", lineterm="")
+                lines = list(islice(comparison, 111))
+                note = ("<p>Showing up to 250 lines from each edition and 110 diff lines.</p>"
+                        if max(old_body.count("\n"), body.count("\n")) >= 250 or len(lines) > 110 else "")
+                diff = esc("\n".join(lines[:110])) if lines else "Changes occur after the displayed lines."
+                markdown = f'<details><summary>Markdown changes</summary>{note}<pre>{diff}</pre></details>'
+            changes.append(f'<h3>{esc(language)}</h3>{fields}{markdown}'
+                           + ("<p>Edition metadata and Markdown are unchanged.</p>" if not (fields or markdown) else ""))
+        elif plan.mode == "update":
+            changes.append(f'<h3>{esc(language)}</h3><p>Add a new language edition.</p>')
+        states.append(f'<li><strong>{esc(language)}</strong> {esc(progress)} '
+                      f'<span class="badge">{esc(str(metadata.get("status", "—")).title())}</span></li>')
+    if plan.mode == "update" and TOKEN.fullmatch(plan.article_id):
+        folder = repo.path("articles", plan.article_id)
+        assets = []
+        for name, data in source.assets.items():
+            path = folder / "assets" / name
+            if not path.is_file():
+                assets.append((name, "Add"))
+            elif path.stat().st_size != len(data) or path.read_bytes() != data:
+                assets.append((name, "Replace"))
+        if assets:
+            changes.append(table(("Asset", "Proposed action"), assets))
+        changes.append("<p>Other editions and assets stay in the article. A material update saves a recovery snapshot.</p>")
+    return (f'<ul class="edition-states">{"".join(states)}</ul>' if states else "", "".join(changes))
+
 
 
 class Management:
     def import_start(self, _):
-        self.page("Import article", f"""<h1>Import article</h1>
+        self.page("Import article", f"""<div class="create-page"><h1>Import article</h1>
 <p>Select a Markdown file or ZIP up to 16 MiB. To import an article directory, ZIP it or use the command line.</p>
-<form class="create-card" data-import-upload action="/import" method="post">
+<form class="panel" data-import-upload action="/import" method="post">
 {self.form_token()}{hidden("file_data", "")}{hidden("filename", "")}
 <label for="import-file">Source file</label>
 <input id="import-file" type="file" accept=".md,.zip" required>
 <p role="status" data-import-status></p>
 <button type="submit">Inspect source</button><a class="button secondary" href="/catalog">Cancel</a>
-<noscript><p>Enable JavaScript to upload here or use the command line.</p></noscript></form>""")
+<noscript><p>Enable JavaScript to upload here or use the command line.</p></noscript></form></div>""")
 
     def import_sessions(self):
         stages = self.server.__dict__.setdefault("import_sessions", {})
@@ -90,8 +151,11 @@ class Management:
                 self.redirect(session.redirect)
                 return
             if values.get("action") == "confirm":
-                if values.get("confirm") != "yes" or not session.signature:
+                if values.get("confirm") != "yes":
                     raise ValueError("Review the import and select the confirmation checkbox.")
+                if not session.signature or values.get("plan_signature") != session.signature:
+                    self.render_import(token, session, {}, notice="The preview changed. Review and refresh it before confirming.")
+                    return
                 try:
                     plan = install_import(self.repo, session.sources[session.key], expected=session.signature,
                                           separate=values.get("separate") == "yes", **session.options)
@@ -130,6 +194,10 @@ class Management:
         mode = values.get("mode", session.options.get("mode", "new"))
         target = values.get("update_target" if mode == "update" else "preserve_target",
                             session.options.get("target", "")).strip()
+        if recommended := values.get("choose_update"):
+            mode, target = "update", recommended
+        elif values.get("previous_source", source_key) != source_key:
+            mode, target = "new", ""
         request = {"mode": mode, "target": target, "corrections": corrections}
         with TemporaryDirectory(prefix="kbforge-import-preview-") as staging:
             staged = Path(staging)
@@ -142,7 +210,7 @@ class Management:
                     previews.append(branded_article(self.repo, path, article=(metadata, body), rendered=rendered))
         session.key = source_key
         session.options = request
-        session.signature = "" if form_errors else plan.signature
+        session.signature = "" if form_errors or notice else plan.signature
 
         editors = []
         type_options = [("", "Select a type")] + [(kind, obj.get("label", kind))
@@ -160,55 +228,97 @@ class Management:
                 metadata_text = values[f"metadata_{index}"]
                 basic = {key: values.get(f"{key}_{index}", "") for key in basic}
                 body = values[f"body_{index}"]
-            editors.append(f"""<details class="create-section"><summary>{esc(name)}</summary>
+            editors.append(f"""<details class="create-section" open><summary>{esc(name)}</summary>
 <div class="create-fields">
-<label>Title <input name="title_{index}" value="{esc(basic['title'])}"></label>
-<label>Owner <input name="owner_{index}" value="{esc(basic['owner'])}"></label>
-<label>Language <select name="language_{index}">{options(languages, basic['language'])}</select></label>
-<label>Document type <select name="type_{index}">{options(type_options, basic['type'])}</select></label></div>
+<label>Title <input form="import-settings" name="title_{index}" value="{esc(basic['title'])}"></label>
+<label>Owner <input form="import-settings" name="owner_{index}" value="{esc(basic['owner'])}"></label>
+<label>Language <select form="import-settings" name="language_{index}">{options(languages, basic['language'])}</select></label>
+<label>Document type <select form="import-settings" name="type_{index}">{options(type_options, basic['type'])}</select></label></div>
 <label for="import-metadata-{index}">Additional and custom metadata (JSON)</label>
-<textarea id="import-metadata-{index}" name="metadata_{index}" rows="10" spellcheck="false">
+<textarea id="import-metadata-{index}" form="import-settings" name="metadata_{index}" rows="10" spellcheck="false">
 {esc(metadata_text)}</textarea>
 <label for="import-body-{index}">Markdown</label>
-<textarea id="import-body-{index}" name="body_{index}" rows="10">
+<textarea id="import-body-{index}" form="import-settings" name="body_{index}" rows="10">
 {esc(body)}</textarea></details>""")
         candidates = {}
         for path, metadata, _, error in self.repo.scan():
             if not error:
                 candidates.setdefault(path.parent.name, f"{path.parent.name} · {metadata.get('title', '')}")
         candidate_options = options([("", "Select an article"), *candidates.items()], target if mode == "update" else "")
-        modes = [("new", "Import as new"), ("preserve", "Preserve existing ID"), ("update", "Update an existing article")]
+        modes = [("new", "Import as new"), ("update", "Update existing"), ("preserve", "Preserve ID for migration")]
         findings = [*plan.findings, *(("Error", file, error) for file, error in form_errors)]
-        findings_html = table(("Level", "Edition", "Finding"), findings) if findings else "<p>Validation passed.</p>"
+        errors = sum(level == "Error" for level, _, _ in findings)
+        warnings = sum(level == "Warning" for level, _, _ in findings)
+        summary = f"{errors} {'error' if errors == 1 else 'errors'}, {warnings} {'warning' if warnings == 1 else 'warnings'}"
+        findings_html = table(("Level", "Edition", "Finding"), findings) if findings else alert("Validation passed.", "success")
         duplicates = ""
         if plan.duplicates:
-            duplicates = "<h2>Possible duplicates</h2>" + table(
+            duplicates = section(f"Duplicate findings ({len(plan.duplicates)})", table(
                 ("Article", "Reason"), [(key, "; ".join(reasons)) for key, reasons in plan.duplicates]
-            )
+            ), expanded=mode != "update")
+        recommendation = ""
+        strong_match = next((key for key, reasons in plan.duplicates
+                             if key in candidates and "Same article ID" in reasons), "")
+        if strong_match and mode != "update":
+            recommendation = (alert(f"The source ID matches {strong_match}. Updating that article is recommended.", "warning")
+                              + f'<button class="secondary" type="submit" name="choose_update" value="{esc(strong_match)}">Review update to {esc(strong_match)}</button>')
+        states, changes = proposal_details(self.repo, plan, source)
+        changes_html = section("Before and after", changes, expanded=True) if changes else ""
+        source_select = (
+            f'<label>Source article <select name="source">{options([(item, item) for item in session.sources], source_key)}</select></label>'
+            if len(session.sources) > 1 else hidden("source", source_key)
+        )
         confirm = ""
-        if not form_errors and plan.permitted(separate=True) and not notice:
-            separate = (
-                '<label><input type="checkbox" name="separate" value="yes" required> Import separately despite the duplicate findings</label>'
-                if mode != "update" and plan.duplicates else ""
-            )
-            confirm = f"""<form method="post" action="/import">
-{self.form_token()}{hidden("stage", token)}{hidden("action", "confirm")}
-{separate}<label><input type="checkbox" name="confirm" value="yes" required> Confirm this import</label>
-<button type="submit">{"Confirm update" if mode == "update" else "Confirm import"}</button></form>"""
-        self.page("Preview import", f"""<h1>Preview import</h1>
-<p>Proposed ID <strong>{esc(plan.article_id or 'Choose an ID')}</strong>. This preview does not reserve an ID.</p>
-{f'<p role="alert">{esc(notice)}</p>' if notice else ''}
-<form class="create-card" method="post" action="/import">{self.form_token()}
-{hidden("stage", token)}{hidden("previous_source", source_key)}
-<div class="create-fields"><label>Source article <select name="source">{options([(item, item) for item in session.sources], source_key)}</select></label>
+        if session.signature and plan.permitted(separate=True):
+            override = mode != "update" and bool(plan.duplicates)
+            separate = checkbox("separate", "Authorize a separate copy despite the duplicate findings",
+                                control_id="import-separate", risk="override") if override else ""
+            labels = {"new": ("Create new article", "Confirm the proposed new article"),
+                      "update": ("Apply article update", "Confirm this update to the saved article"),
+                      "preserve": ("Import with preserved ID", "Confirm this migration and ID")}
+            button, label = labels[mode]
+            confirm = f"""<form method="post" action="/import" id="import-confirm">
+{self.form_token()}{hidden("stage", token)}{hidden("action", "confirm")}{hidden("plan_signature", session.signature)}
+{checkbox("confirm", label, control_id="import-confirm-check")}{separate}
+<button type="submit">{button}</button></form>"""
+        mode_help = {
+            "new": "Create a draft at revision 1 using the next available ID.",
+            "update": "Retain the existing ID. Material changes advance its revision.",
+            "preserve": "Retain the source ID and revision for a migration or restoration.",
+        }
+        self.page("Preview import", f"""<nav class="editor-breadcrumb" aria-label="Breadcrumb"><a href="/import">Import article</a><span aria-hidden="true">/</span> Review</nav>
+<h1>Review import</h1>
+{alert(notice, "error", role="alert") if notice else ''}
+<div class="review-layout">
+<section class="panel"><h2>Import setup</h2>
+<form method="post" action="/import" id="import-settings">
+{self.form_token()}{hidden("stage", token)}{hidden("previous_source", source_key)}
+{source_select}
 <label>Import mode <select name="mode">{options(modes, mode)}</select></label>
-<label>ID to preserve <input name="preserve_target" value="{esc(target if mode == 'preserve' else '')}" placeholder="Use the source ID"></label>
-<label>Article to update <select name="update_target">{candidate_options}</select></label></div>
-<p>Review the editions, fix validation findings, then select Refresh preview. An update keeps other editions and takes a snapshot.</p>
-{''.join(editors)}
-<button type="submit">Refresh preview</button><button type="submit" class="secondary" name="action" value="cancel">Cancel import</button></form>
-<h2>Validation</h2>{findings_html}{duplicates}
-{confirm}<h2>Rendered editions</h2>{''.join(previews)}""", publication=True)
+<p class="muted" data-import-mode-help>{esc(mode_help[mode])}</p>
+<fieldset class="mode-fields" data-mode-fields="update"{'' if mode == 'update' else ' disabled'}>
+<label>Article to update <select name="update_target">{candidate_options}</select></label></fieldset>
+<fieldset class="mode-fields" data-mode-fields="preserve"{'' if mode == 'preserve' else ' disabled'}>
+<label>ID to preserve <input name="preserve_target" value="{esc(target if mode == 'preserve' else '')}" placeholder="Use the source ID"></label></fieldset>
+{recommendation}</form></section>
+<section class="panel"><h2>Proposed result</h2>
+<strong class="review-id">{esc(plan.article_id or 'Choose an ID')}</strong>{states}
+<p class="muted">Preview leaves the ID registry untouched.</p>
+{alert("No material changes. The revision will stay the same.", "success") if plan.unchanged else ''}
+</section></div>
+<div class="review-actions">
+<div class="actions">
+<button type="submit" class="secondary" form="import-settings">Refresh preview</button>
+<button type="submit" class="secondary" form="import-settings" name="action" value="cancel" formnovalidate>Cancel import</button>
+{confirm}
+</div><p data-import-stale role="status" hidden>Settings changed. Refresh the preview to confirm these changes.</p>
+</div>
+{section(f"Validation · {summary}", findings_html, expanded=bool(errors))}
+{duplicates}
+{section('Metadata and Markdown', ''.join(editors), expanded=bool(errors))}
+{changes_html}
+{section('Rendered article', ''.join(previews), expanded=True) if previews else ''}
+""", publication=True)
 
     def download_authoring_spec(self, values):
         locale = "zh-CN" if values.get("language") == "zh-CN" else "en-US"
@@ -218,12 +328,14 @@ class Management:
     def trash_index(self, _):
         rows = []
         for article_id, title, count in list_trash(self.repo):
-            query = urlencode({"id": article_id})
-            rows.append(f"<li><strong>{esc(title)}</strong> · {esc(article_id)} · {count} editions "
-                        f'<a href="/manage?{esc(query)}&amp;action=restore">Restore</a> · '
-                        f'<a href="/manage?{esc(query)}&amp;action=delete">Permanently delete</a></li>')
-        self.page("Trash", f"<h1>Trash</h1><p>Trashed articles remain in collection backups.</p>"
-                  f"{'<ul>' + ''.join(rows) + '</ul>' if rows else '<p>Trash is empty.</p>'}")
+            target = f'/manage?{urlencode({"id": article_id})}&action='
+            menu = action_menu("Manage trash", (), (("Permanently delete", target + "delete"),))
+            rows.append(f'<li class="trash-item panel"><div><strong>{esc(title)}</strong>'
+                        f'<p class="muted">{esc(article_id)} · {count} editions</p></div>'
+                        f'<a class="button secondary" href="{esc(target + "restore")}">Restore</a>{menu}</li>')
+        items = ('<ul class="trash-items">' + ''.join(rows) + '</ul>' if rows
+                 else '<p class="empty-state">Trash is empty.</p>')
+        self.page("Trash", f"<h1>Trash</h1><p>Trashed articles remain in collection backups.</p>{items}")
 
     def manage_article(self, values):
         article_id = values.get("id", "")
@@ -240,20 +352,34 @@ class Management:
         changes = (f'<p>Proposed new ID <strong>{esc(plan["new_id"])}</strong>. Files to update:</p><ul>'
                    + "".join(f"<li>{esc(file)}</li>" for file in plan["changes"]) + "</ul>"
                    if plan["new_id"] else "")
-        self.page(labels[action], f"""<h1>{labels[action]}</h1>
+        risk = "danger" if action in ("trash", "delete") else ""
+        checkbox_text = {
+            "trash": "Move all editions and assets to Trash",
+            "delete": "Permanently delete this article from Trash",
+            "restore": "Restore this article to the catalog",
+            "retire": "Retire all language editions",
+            "reassign": "Replace the article ID and update applicable references",
+        }
+        edition_table = table(("Language", "Title", "Status"), plan["editions"])
+        incoming_count = len(plan["incoming"])
+        if not incoming_count:
+            references = "<p>No incoming references detected.</p>"
+        reference_details = section(f"Incoming references ({incoming_count})", references + incomplete, expanded=action == "reassign")
+        assets_details = section(f"Assets ({len(plan['assets'])})", f"<p>{esc(assets)}</p>")
+        publishing = section("Published copies", f"<p>Active managed publications · {esc(published)}</p>"
+                             "<p>Republish managed sites or replace distributed exports to remove or apply source changes.</p>")
+        effect = ("Applicable internal references will be updated. The original ID stays reserved."
+                  if action == "reassign" else "Incoming references and published copies stay in place. The ID remains reserved.")
+        self.page(labels[action], f"""<div class="confirmation panel"><h1>{labels[action]}</h1>
 <p>Article ID <strong>{esc(article_id)}</strong></p>
-{table(("Language", "Title", "Status"), plan["editions"])}
-<p>Assets · {esc(assets)}</p><h2>Incoming references</h2>
-{references if plan["incoming"] else '<p>None detected.</p>'}{incomplete}{changes}
-<p>Active managed publications · {esc(published)}</p>
-<p>Existing published copies retain their content. Republish managed destinations or replace distributed static exports as needed.</p>
-<p>{"References will be updated where supported." if action == "reassign" else "Incoming references remain unchanged."}
-The old ID stays reserved.</p>
+{alert(effect, 'warning' if risk else 'info')}
+{edition_table}{changes}
 <form method="post" action="/manage">{self.form_token()}{hidden("id", article_id)}{hidden("action", action)}
 {hidden("signature", plan["signature"])}
-<label><input type="checkbox" name="confirm" value="yes" required> I confirm this collection change</label>
-<button type="submit">{labels[action]}</button>
-<a class="button secondary" href="{'/trash' if action in ('restore', 'delete') else '/catalog'}">Cancel</a></form>""")
+{checkbox("confirm", checkbox_text[action], control_id="manage-confirm", risk=risk)}
+<div class="actions"><button class="{risk}" type="submit">{labels[action]}</button>
+<a class="button secondary" href="{'/trash' if action in ('restore', 'delete') else '/catalog'}">Cancel</a></div></form>
+{reference_details}{assets_details}{publishing}</div>""")
 
     def manage_confirm(self, values):
         if values.get("confirm") != "yes":

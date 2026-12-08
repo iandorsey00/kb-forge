@@ -281,7 +281,7 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(self.repo.reservations(), reservations)
         self.assertIn("fictional optical counter", self.js("document.querySelector('.publication').textContent"))
         self.input("[name=title_0]", "Verify the sample counter")
-        self.click("form.create-card button[type=submit]")
+        self.click("button[form=import-settings]:not([name])")
         self.wait(lambda: self.js("document.querySelector('.publication')?.textContent.includes('Verify the sample counter')"),
                   "the corrected import preview")
         self.assertEqual(self.repo.reservations(), reservations)
@@ -321,8 +321,8 @@ class BrowserTest(unittest.TestCase):
         self.wait(lambda: self.js("document.title.startsWith('Preview import')"), "the selected package")
         self.input("select[name=mode]", "update")
         self.input("select[name=update_target]", article_id)
-        self.click("form.create-card button[type=submit]")
-        self.wait(lambda: self.js("document.querySelector('input[name=confirm]') !== null"), "the update confirmation")
+        self.click("button[form=import-settings]:not([name])")
+        self.wait(lambda: self.js("!!document.querySelector('input[name=confirm]:enabled')"), "the update confirmation")
         intervening = original + b"\nEdit made after the preview.\n"
         article.write_bytes(intervening)
         self.click("input[name=confirm]")
@@ -331,8 +331,8 @@ class BrowserTest(unittest.TestCase):
                   "the stale confirmation warning")
         self.assertEqual(article.read_bytes(), intervening)
         self.assertFalse(self.repo.path("history", "imports", article_id).exists())
-        self.click("form.create-card button[type=submit]")
-        self.wait(lambda: self.js("document.querySelector('input[name=confirm]') !== null"), "a refreshed confirmation")
+        self.click("button[form=import-settings]:not([name])")
+        self.wait(lambda: self.js("!!document.querySelector('input[name=confirm]:enabled')"), "a refreshed confirmation")
         self.click("input[name=confirm]")
         self.click("form:has(input[name=confirm]) button")
         self.wait(lambda: self.js("location.pathname === '/article'"), "the reviewed update")
@@ -362,6 +362,111 @@ class BrowserTest(unittest.TestCase):
                       "the manual restart guidance")
             install.assert_called_once_with(expected=proposal.target)
         self.assertTrue(self.js("!!document.querySelector('main a[href=\"/catalog\"]')"))
+
+
+    def test_destructive_actions_and_checkboxes_keep_their_labels(self):
+        self.cdp("Emulation.setDeviceMetricsOverride", width=390, height=850, deviceScaleFactor=1, mobile=False)
+        self.workspace("/article?id=FIELD-000001&language=en-US", "!!document.querySelector('.toolbar .action-menu')")
+        self.assertTrue(self.js("document.documentElement.scrollWidth === innerWidth"))
+        self.js("document.querySelector('.toolbar summary').focus()")
+        for kind in ("keyDown", "keyUp"):
+            self.cdp("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter",
+                     windowsVirtualKeyCode=13, nativeVirtualKeyCode=13,
+                     text="\r" if kind == "keyDown" else "")
+        self.wait(lambda: self.js("document.querySelector('.toolbar details').open"), "the keyboard action menu")
+        self.assertTrue(self.js("!!document.querySelector('.action-danger a[href$=trash]')"))
+        self.assertTrue(self.js("document.documentElement.scrollWidth === innerWidth"))
+        self.assertEqual(self.js("getComputedStyle(document.activeElement).outlineWidth"), "2px")
+        self.cdp("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape",
+                 windowsVirtualKeyCode=27, nativeVirtualKeyCode=27)
+        self.assertFalse(self.js("document.querySelector('.toolbar details').open"))
+        self.click(".toolbar summary")
+        self.click(".action-danger a[href$=trash]")
+        self.wait(lambda: self.js("!!document.querySelector('label[for=manage-confirm]')"), "the trash confirmation")
+        self.assertTrue(self.js("""(() => {
+            const checkbox = document.querySelector('#manage-confirm').getBoundingClientRect();
+            const label = document.querySelector('label[for=manage-confirm]').getBoundingClientRect();
+            return label.left - checkbox.right >= 4 && label.left - checkbox.right < 18
+                && label.top <= checkbox.top && checkbox.width < 22;
+        })()"""))
+        self.click("label[for=manage-confirm]")
+        self.assertTrue(self.js("document.querySelector('#manage-confirm').checked"))
+        self.js("document.querySelector('#manage-confirm').focus()")
+        for kind in ("keyDown", "keyUp"):
+            self.cdp("Input.dispatchKeyEvent", type=kind, key=" ", code="Space",
+                     windowsVirtualKeyCode=32, nativeVirtualKeyCode=32,
+                     text=" " if kind == "keyDown" else "")
+        self.assertFalse(self.js("document.querySelector('#manage-confirm').checked"))
+        self.assertTrue(self.js("document.documentElement.scrollWidth === innerWidth"))
+
+    def test_import_mode_recommendation_override_and_stale_browser_plan(self):
+        path = self.repo.article_path("FIELD-000002", "en-US")
+        self.workspace("/import", "!!document.querySelector('#import-file')")
+        self.cdp("DOM.enable")
+        root = self.cdp("DOM.getDocument")["root"]["nodeId"]
+        upload = self.cdp("DOM.querySelector", nodeId=root, selector="#import-file")["nodeId"]
+        self.cdp("DOM.setFileInputFiles", files=[str(path)], nodeId=upload)
+        self.click("[data-import-upload] button")
+        self.wait(lambda: self.js("!!document.querySelector('button[name=choose_update]')"), "a strong ID match")
+        self.assertTrue(self.js("document.querySelector('[data-mode-fields=update]').disabled"))
+        self.assertTrue(self.js("!!document.querySelector('.check-override #import-separate')"))
+        self.click("label[for=import-confirm-check]")
+        self.assertFalse(self.js("document.querySelector('#import-separate').checked"))
+        old_payload = self.js("new URLSearchParams(new FormData(document.querySelector('#import-confirm'))).toString()")
+        self.input("select[name=mode]", "preserve")
+        self.assertEqual(self.js("document.querySelector('[data-mode-fields=preserve]').disabled"), False)
+        self.assertTrue(self.js("document.querySelector('#import-confirm button').disabled"))
+        self.click("button[name=choose_update]")
+        self.wait(lambda: self.js("document.querySelector('select[name=mode]')?.value === 'update' && !!document.querySelector('#import-confirm button')"),
+                  "the suggested update comparison")
+        self.assertTrue(self.js("document.body.textContent.includes('Before and after')"))
+        self.assertFalse(self.js("!!document.querySelector('#import-separate')"))
+        response = self.cdp("Runtime.evaluate", expression=f"""(async() => {{
+            const r = await fetch('/import', {{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},
+                body:{json.dumps(old_payload)}}});
+            return (await r.text()).includes('The preview changed.');
+        }})()""", awaitPromise=True, returnByValue=True)
+        self.assertTrue(response["result"]["value"])
+        self.assertEqual(self.repo.reservations().get("FIELD-000005"), None)
+
+    def test_catalog_persists_filters_sort_view_and_resets(self):
+        self.workspace("/catalog", "!!document.querySelector('#catalog-filters')")
+        for name, value in (("q", "display"), ("language", "en-US"), ("status", "published"),
+                            ("sort", "number-desc"), ("group", "none"), ("view", "compact")):
+            self.input(f"#catalog-filters [name={name}]", value)
+        self.click("#catalog-filters button")
+        self.wait(lambda: self.js("location.search.includes('view=compact') && !!document.querySelector('.catalog-list')"),
+                  "the saved compact view")
+        self.visit(self.base + "/catalog?group=language&q=", """location.search.includes('sort=number-desc')
+            && document.querySelector('#catalog-filters [name=group]').value === 'language'
+            && document.querySelector('#catalog-filters [name=q]').value === ''""")
+        self.visit(self.base + "/catalog", """location.search.includes('status=published')
+            && document.querySelector('#catalog-filters [name=q]').value === 'display'
+            && document.querySelector('#catalog-filters [name=view]').value === 'compact'""")
+        self.click("[data-reset-catalog]")
+        self.wait(lambda: self.js("""location.search === '' && document.querySelector('#catalog-filters [name=q]').value === ''
+            && document.querySelector('#catalog-filters [name=view]').value === 'table'"""), "reset to collection defaults")
+        self.workspace("/catalog", "document.querySelector('#catalog-filters [name=group]')?.value === 'categories'")
+
+    def test_theme_applies_to_workspace_catalog_and_publication(self):
+        from kbforge.palette import contrast
+        self.repo.config["workspace"] = {"accent": "#9fc0df", "navigation": "#e9f0f7", "background": "#171d25"}
+        self.repo.config["branding"]["color"] = "#3b4853"
+        self.workspace("/catalog", "!!document.querySelector('.catalog-results th')")
+        tokens = self.js("""Object.fromEntries(['--surface','--ink','--muted','--accent-action','--accent-on',
+            '--table-fill','--nav-ink','--workspace-navigation'].map(name => [name, getComputedStyle(document.body).getPropertyValue(name)]))""")
+        for fg, bg in (("--ink", "--surface"), ("--muted", "--surface"), ("--accent-on", "--accent-action"),
+                       ("--nav-ink", "--workspace-navigation")):
+            self.assertGreaterEqual(contrast(tokens[fg], tokens[bg]), 4.5)
+        self.assertEqual(self.js("getComputedStyle(document.body).backgroundColor"), "rgb(23, 29, 37)")
+        self.assertEqual(self.js("getComputedStyle(document.querySelector('.catalog-results th')).backgroundColor"),
+                         "rgb(" + ", ".join(str(int(tokens["--table-fill"][i:i+2], 16)) for i in (1, 3, 5)) + ")")
+        self.workspace("/article?id=FIELD-000001&language=en-US",
+                       "getComputedStyle(document.querySelector('.publication h1')).color === 'rgb(59, 72, 83)'")
+        site = self.root / "themed-site"
+        export_html(self.repo, site, include_pdfs=False)
+        self.visit((site / "articles/FIELD-000001/en-US.html").as_uri(),
+                   "getComputedStyle(document.querySelector('.publication h1')).color === 'rgb(59, 72, 83)'")
 
     def test_preview_and_split_use_article_heading_styles(self):
         query = "?id=FIELD-000001&language=en-US"
@@ -446,7 +551,7 @@ class BrowserTest(unittest.TestCase):
         self.wait(lambda: self.js("location.search.includes('group=none') && !document.querySelector('.catalog-group')"),
                   "immediate regrouping")
         self.assertEqual(self.js("new URLSearchParams(location.search).get('q')"), "field support")
-        self.workspace("/catalog?group=language", f"{group}?.value === 'language'")
+        self.visit(self.base + "/catalog?group=language", f"{group}?.value === 'language' && location.search.includes('q=')")
         self.click('nav.site a[href="/create"]')
         self.wait(lambda: self.js("location.pathname === '/create'"), "navigation to create")
         self.click('nav.site a[href="/catalog"]')

@@ -38,37 +38,106 @@ if (updateDrafts) {
 }
 
 const catalogFilters = document.querySelector("#catalog-filters");
-if (catalogFilters) {
-    const grouping = catalogFilters.elements.group;
-    const key = "kbforge:catalog-group:" + catalogFilters.dataset.collection;
+const preferenceKey = "kbforge:catalog-view:v2:" + document.body.dataset.collection;
+const legacyGroupKey = "kbforge:catalog-group:" + document.body.dataset.collection;
 
-    function restoreGrouping() {
-        const url = new URL(location.href);
-        if (url.searchParams.has("group")) return;
-        let remembered;
-        try {
-            remembered = localStorage.getItem(key);
-        } catch {
-            return;
-        }
-        if (remembered !== grouping.value && [...grouping.options].some(option => option.value === remembered)) {
-            url.searchParams.set("group", remembered);
-            location.replace(url);
-        }
+function catalogPreferences() {
+    try {
+        const stored = JSON.parse(localStorage.getItem(preferenceKey) || "{}");
+        const prefs = stored && typeof stored === "object" ? stored : {};
+        if (typeof prefs.group !== "string") prefs.group = localStorage.getItem(legacyGroupKey);
+        return prefs;
+    } catch {
+        return {};
     }
+}
 
-    grouping.addEventListener("change", () => {
+function rememberCatalog(preferences) {
+    try { localStorage.setItem(preferenceKey, JSON.stringify(preferences)); } catch {
+        // Catalog controls remain functional with storage disabled.
+    }
+}
+
+const workspaceSearch = document.querySelector(".workspace-search");
+if (workspaceSearch && document.body.dataset.collection) {
+    const currentSearch = new URL(location.href).searchParams.get("q") ?? catalogPreferences().q;
+    if (typeof currentSearch === "string") workspaceSearch.elements.q.value = currentSearch;
+    workspaceSearch.addEventListener("submit", () => {
+        rememberCatalog({...catalogPreferences(), q: workspaceSearch.elements.q.value});
+    });
+}
+
+if (catalogFilters) {
+    const fields = ["q", "language", "status", "group", "sort", "view"];
+    const navigation = new URL(location.href);
+    if (navigation.searchParams.get("reset") === "1") {
         try {
-            localStorage.setItem(key, grouping.value);
-        } catch {
-            // Group changes still work when browser storage is unavailable.
+            localStorage.removeItem(preferenceKey);
+            localStorage.removeItem(legacyGroupKey);
+        } catch { /* The server already rendered the default view. */ }
+        if (workspaceSearch) workspaceSearch.elements.q.value = "";
+        history.replaceState(null, "", navigation.pathname);
+    } else {
+        const prefs = catalogPreferences();
+        let restore = false;
+        for (const name of fields) {
+            const field = catalogFilters.elements[name];
+            const value = prefs[name];
+            if (navigation.searchParams.has(name) || typeof value !== "string" || value === field.value) continue;
+            if (field.options && ![...field.options].some(option => option.value === value)) continue;
+            navigation.searchParams.set(name, value);
+            restore = true;
         }
-        catalogFilters.requestSubmit();
+        if (restore) location.replace(navigation);
+    }
+    catalogFilters.addEventListener("submit", () => {
+        rememberCatalog(Object.fromEntries(new FormData(catalogFilters)));
     });
-    window.addEventListener("pageshow", event => {
-        if (event.persisted) restoreGrouping();
+    for (const name of fields.slice(1)) {
+        catalogFilters.elements[name].addEventListener("change", () => catalogFilters.requestSubmit());
+    }
+}
+
+const importSettings = document.querySelector("#import-settings");
+if (importSettings) {
+    const confirmImport = document.querySelector("#import-confirm");
+    const staleMessage = document.querySelector("[data-import-stale]");
+    const mode = importSettings.elements.mode;
+    const hints = {
+        new: "Create a draft at revision 1 using the next available ID.",
+        update: "Retain the existing ID. Material changes advance its revision.",
+        preserve: "Retain the source ID and revision for a migration or restoration.",
+    };
+    function changeImport(event) {
+        if (event.target.form !== importSettings) return;
+        if (event.target === mode) {
+            document.querySelector("[data-import-mode-help]").textContent = hints[mode.value];
+            for (const fields of importSettings.querySelectorAll("[data-mode-fields]")) {
+                fields.disabled = fields.dataset.modeFields !== mode.value;
+            }
+        }
+        if (confirmImport) {
+            for (const control of confirmImport.querySelectorAll("input[type=checkbox],button")) {
+                control.disabled = true;
+            }
+        }
+        staleMessage.hidden = false;
+    }
+    document.addEventListener("input", changeImport);
+    document.addEventListener("change", changeImport);
+}
+
+for (const menu of document.querySelectorAll(".action-menu")) {
+    menu.addEventListener("keydown", event => {
+        if (event.key === "Escape" && menu.open) {
+            menu.open = false;
+            menu.querySelector("summary").focus();
+            event.preventDefault();
+        }
     });
-    restoreGrouping();
+    document.addEventListener("click", event => {
+        if (menu.open && !menu.contains(event.target)) menu.open = false;
+    });
 }
 
 const classificationFields = document.querySelectorAll(".classification-field");

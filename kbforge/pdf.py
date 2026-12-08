@@ -9,6 +9,7 @@ from io import BytesIO
 from .diagrams import diagram_png, is_mermaid, render_mermaid, render_svg
 from .repository import image_width, load_article, pandoc
 from .fonts import code_font, publication_fonts
+from .palette import paper_palette
 from urllib.parse import unquote, urlsplit
 
 
@@ -294,6 +295,7 @@ def export_pdf(repo, path, *, article=None):
 
     metadata, body = article if article is not None else load_article(path)
     theme = pdf_theme(repo, metadata)
+    theme['palette'] = paper_palette(repo.config['branding'])
     if repo.config["branding"].get("logo"):
         theme["logo"] = str(
             theme_asset(repo, repo.config["branding"]["logo"], IMAGE_SUFFIXES)

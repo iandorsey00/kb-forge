@@ -1,4 +1,4 @@
-# KB Forge v0.16.0-rc.1 验收
+# KB Forge v0.16.0-rc.2 验收
 
 请分别在 Windows 和 Linux 上测试。使用独立的程序目录、虚构知识库和 8776 端口，生产实例继续单独运行。若要用私有资料测试，请先备份，并使用单独的知识库副本。
 
@@ -11,8 +11,8 @@
 ```powershell
 git clone https://github.com/iandorsey00/kb-forge.git kb-forge-rc
 Set-Location kb-forge-rc
-git fetch origin tag v0.16.0-rc.1
-git switch --detach v0.16.0-rc.1
+git fetch origin tag v0.16.0-rc.2
+git switch --detach v0.16.0-rc.2
 Copy-Item -Recurse .\example ..\kbforge-rc-collection
 py -3.13 -m pip install -r requirements-import.txt -r requirements-pdf.txt
 py -3.13 -m kbforge ..\kbforge-rc-collection --port 8776
@@ -23,8 +23,8 @@ py -3.13 -m kbforge ..\kbforge-rc-collection --port 8776
 ```sh
 git clone https://github.com/iandorsey00/kb-forge.git kb-forge-rc
 cd kb-forge-rc
-git fetch origin tag v0.16.0-rc.1
-git switch --detach v0.16.0-rc.1
+git fetch origin tag v0.16.0-rc.2
+git switch --detach v0.16.0-rc.2
 cp -R example ../kbforge-rc-collection
 python3 -m venv ../kbforge-rc-venv
 ../kbforge-rc-venv/bin/python -m pip install -r requirements-import.txt -r requirements-pdf.txt
@@ -41,6 +41,13 @@ python3 -m venv ../kbforge-rc-venv
 4. 更改文件中的一行正文并上传。选择更新现有文章、目标编号并刷新预览。在另一个标签页打开已保存的文章，先保存另一处修改。确认原导入时应提示存在新的修改，同时保留刚保存的内容。
 5. 刷新导入预览，核对后确认。检查编号保持不变、修订号递增，并在 `history/imports/<ID>/` 找到更新前的版本。如果再次导入相同内容，修订号和快照数量应保持不变。
 6. 将一份副本的 `type` 改为未配置的值。预览后选择有效模板，确认缺少的必填章节会提示错误，补齐后再确认。
+
+### RC2 工作区检查
+
+1. 在预览中切换新导入、更新现有文章与保留迁移编号，核对界面只显示当前方式的字段。更改设置后，确认操作应停用，直到刷新预览。
+2. 重新上传编号相同的文章包，使用建议的更新操作，检查修订号变化与 Markdown 对比。只有在检测到重复项且选择独立导入时，才应显示额外的授权选项。
+3. 用 Tab 和空格键操作确认复选框。点击标签应只切换相应选项。确认移至回收站和永久删除在视觉上与日常操作分开。
+4. 更改目录搜索、语言、状态、排序、分组及视图。打开文章、返回、重启程序后重新打开目录，确认偏好仍然有效。核对显式 URL 值优先，并验证重置恢复默认值。在同一端口换用另一个知识库，核对偏好相互隔离。
 
 ## 3. 恢复文章与验证图示
 

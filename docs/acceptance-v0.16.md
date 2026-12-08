@@ -1,4 +1,4 @@
-# KB Forge v0.16.0-rc.1 acceptance
+# KB Forge v0.16.0-rc.2 acceptance
 
 Run this procedure independently on Windows and Linux. It uses a separate checkout, a fictional collection, and port 8776. Keep the production instance running separately. Back up any private collection before trying the candidate on a private test copy.
 
@@ -11,8 +11,8 @@ Install Git, Python 3.11 or later, and Pandoc. Install optional PDF and diagram 
 ```powershell
 git clone https://github.com/iandorsey00/kb-forge.git kb-forge-rc
 Set-Location kb-forge-rc
-git fetch origin tag v0.16.0-rc.1
-git switch --detach v0.16.0-rc.1
+git fetch origin tag v0.16.0-rc.2
+git switch --detach v0.16.0-rc.2
 Copy-Item -Recurse .\example ..\kbforge-rc-collection
 py -3.13 -m pip install -r requirements-import.txt -r requirements-pdf.txt
 py -3.13 -m kbforge ..\kbforge-rc-collection --port 8776
@@ -23,8 +23,8 @@ py -3.13 -m kbforge ..\kbforge-rc-collection --port 8776
 ```sh
 git clone https://github.com/iandorsey00/kb-forge.git kb-forge-rc
 cd kb-forge-rc
-git fetch origin tag v0.16.0-rc.1
-git switch --detach v0.16.0-rc.1
+git fetch origin tag v0.16.0-rc.2
+git switch --detach v0.16.0-rc.2
 cp -R example ../kbforge-rc-collection
 python3 -m venv ../kbforge-rc-venv
 ../kbforge-rc-venv/bin/python -m pip install -r requirements-import.txt -r requirements-pdf.txt
@@ -62,6 +62,13 @@ Verify the state of a fictional test bench.
 
 Record the indicator state.
 ```
+
+### RC2 workspace checks
+
+1. In the preview, switch among **Import as new**, **Update existing**, and **Preserve ID for migration**. Verify that the relevant field is the only one shown. Changing a field should disable confirmation until **Refresh preview** is selected.
+2. Reopen a package with a matching article ID. Use the recommended update action. Review the original and proposed revisions and open **Markdown changes**. In new mode, verify that the separate-copy authorization appears only for duplicate findings.
+3. Use Tab and Space to select confirmation options. Clicking a checkbox label should toggle only that control. Verify that **Move to trash** and **Permanently delete** are visually separate from other actions.
+4. Change the catalog query, language, status, sorting, grouping and view. Open an article, return, restart KB Forge, and reopen the catalog. Verify that an explicit URL value takes precedence and **Reset filters and view** restores collection defaults. Try a second collection on the same port to confirm isolation.
 
 ## 3. Recover and render
 

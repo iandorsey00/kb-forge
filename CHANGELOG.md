@@ -2,6 +2,20 @@
 
 ## Unreleased · 尚未发布
 
+## v0.16.0-rc.2
+
+- Align confirmation controls with their labels and distinguish duplicate overrides and destructive actions. Use accessible action menus in articles and Trash.
+- Review a proposed ID, revision, status, and before-and-after changes near the import actions. Recommend updates when an article ID matches and require a fresh preview when settings or the saved article change.
+- Remember catalog search, filters, sort, grouping and view separately for each collection. Add a reset action.
+- Apply collection colors to workspace controls and publish coordinated HTML and paper palettes with contrasting text.
+
+### 简体中文
+
+- 对齐确认复选框与标签，区分重复导入和破坏性操作，并为文章及回收站添加可访问的操作菜单。
+- 在导入操作附近显示建议编号、修订号、状态和变更对比。源编号匹配时建议更新文章。设置或已保存文章变更时要求重新预览。
+- 按知识库记住目录的搜索、筛选、排序、分组和视图，并提供重置操作。
+- 在工作区控件中应用知识库颜色，使 HTML 和纸面版式协调，并保持文字对比度。
+
 ## v0.16.0-rc.1
 
 - Preview Markdown and ZIP imports in the workspace and CLI. Allocate IDs on confirmation, flag duplicates, and keep a portable snapshot before updating an article.

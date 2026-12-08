@@ -184,7 +184,7 @@ The HTML view displays the collection artwork and an HTML title block. To see an
 
 ### Workspace branding and fonts
 
-The optional `workspace` object controls the KB Forge interface and the exported site's outer layout. Set `name`, an optional `logo` filename under `branding/`, and `accent`, `navigation`, and `background` as six-digit hex colors. Exported homepages and article navigation use the workspace name and logo when set, with the collection name and logo as defaults. The colors carry through to site links, the homepage header, and the page background. Use dark accent and navigation colors for white labels and a light background for dark text. The `branding` and `publishing` settings control the article itself, including PDF artwork.
+The optional `workspace` object controls the KB Forge interface and the exported site's outer layout. Set `name`, an optional `logo` filename under `branding/`, and `accent`, `navigation`, and `background` as six-digit hex colors. Exported homepages and article navigation use the workspace name and logo when set, with the collection name and logo as defaults. The workspace derives text, focus, controls, surfaces, and table colors from the configured palette for light and dark backgrounds. The `branding` and `publishing` settings control the article itself. Previews, saved articles, published HTML, and branded PDFs derive their light-paper heading and table palette from the collection branding color. Explicit artwork remains as designed.
 
 ### Publication fonts
 
