@@ -209,6 +209,23 @@ class BrowserTest(unittest.TestCase):
         self.assertTrue(any("Translation is outdated" in message
                             for _, _, message in self.repo.validate(only_id="FIELD-000005")))
 
+    def test_preview_and_split_use_article_heading_styles(self):
+        query = "?id=FIELD-000001&language=en-US"
+        heading_styles = """Array.from(document.querySelectorAll('article.publication :is(h1,h2)'), heading => {
+            const {fontSize, fontWeight, lineHeight, marginBlockStart, marginBlockEnd} = getComputedStyle(heading);
+            return [heading.tagName, fontSize, fontWeight, lineHeight, marginBlockStart, marginBlockEnd];
+        })"""
+        self.workspace("/article" + query, "!!document.querySelector('article.publication h2')")
+        expected = self.js(heading_styles)
+        self.assertEqual([style[0] for style in expected], ["H1", "H2", "H2", "H2"])
+        self.workspace("/edit" + query, "!!document.querySelector('#editor-modes:not([hidden])')")
+        for mode in ("preview", "split"):
+            with self.subTest(mode=mode):
+                self.click(f'[data-mode="{mode}"]')
+                self.wait(lambda: self.js("!!document.querySelector('#editor-preview:not([hidden]) article h2')"),
+                          f"the {mode} article")
+                self.assertEqual(self.js(heading_styles), expected)
+
     def test_preview_and_recovery_when_random_uuid_is_unavailable(self):
         self.cdp("Page.enable")
         self.cdp("Page.addScriptToEvaluateOnNewDocument", source=(

@@ -1,5 +1,13 @@
 # Changelog · 更新日志
 
+## v0.14.2
+
+- Match article title and section heading sizes and spacing in Preview, Split, and the saved article view.
+
+### 简体中文
+
+- 统一预览、分屏和已保存文章视图中的文章标题和章节标题字号及间距。
+
 ## v0.14.1
 
 - Restore Write, Split, Preview, and formatting controls on LAN HTTP by fixing draft recovery initialization.
