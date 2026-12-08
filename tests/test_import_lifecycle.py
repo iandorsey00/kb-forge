@@ -178,8 +178,9 @@ tags: [counter, sample]
         original_registry = self.repo.reservations()
         changed_translation = translation.read_bytes() + b"\nIntervening translation edit.\n"
         translation.write_bytes(changed_translation)
-        with self.assertRaisesRegex(ValueError, "changed"):
-            install_import(self.repo, source, expected=initial.signature, **mode)
+        with self.assertRaisesRegex(ValueError, "after this preview was generated. No changes were applied"):
+            install_import(self.repo, source, expected=initial.signature,
+                           expected_destination=initial.destination_fingerprint, **mode)
         original_edition = selected.read_bytes()
         self.assertEqual(translation.read_bytes(), changed_translation)
         self.assertFalse(self.repo.path("history", "imports", article_id).exists())

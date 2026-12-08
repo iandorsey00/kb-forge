@@ -37,7 +37,7 @@ For Mermaid fences and SVGs in branded PDFs, install the optional [offline diagr
 
 To read published articles from another computer, see [network access and shared deployments](docs/network.md).
 
-To import a draft, open **Import article**, choose a Markdown file or ZIP, and review the proposal before confirming. Download the collection-specific **authoring specification** from the home page. See [collection maintenance](docs/maintenance.md) for imports, trash, and recovery.
+To import a draft, open **Import article**, choose a Markdown file or ZIP, and review the proposal before confirming. From **Tools** on the home page, select the language and download the collection’s **authoring specification**. See [collection maintenance](docs/maintenance.md) for imports, trash, and recovery.
 
 ### Try the demo
 
@@ -109,7 +109,7 @@ Use **Updates → Check for stable updates** to review an available stable relea
 
 The updater only installs a stable `vX.Y.Z` tag on the checkout’s configured upstream branch, using a Git fast-forward. Unreleased commits and release candidates require a separate checkout. If local files or commits block the update, inspect `git status --short` and keep your edits before retrying.
 
-After installation, stop and relaunch KB Forge using the same collection path, port, bind options, and environment. Check `/health` from the original address before reloading the article. Automatic restart is deferred in the v0.16.0 release candidate. See the [candidate acceptance guide](docs/acceptance-v0.16.md).
+After installation, stop and relaunch KB Forge using the same collection path, port, bind options, and environment. Check `/health` from the original address before reloading the article. v0.16.0 requires a manual restart. See the [acceptance guide](docs/acceptance-v0.16.md).
 
 If the app is stopped, run `python -m kbforge --update` from the Git checkout to apply a stable update. For an archive installation, extract the [new release](https://github.com/iandorsey00/kb-forge/releases) beside the old app folder and launch it against a verified collection backup or test copy before switching production.
 

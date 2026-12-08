@@ -2,6 +2,24 @@
 
 ## Unreleased · 尚未发布
 
+## v0.16.0
+
+- Preview and validate Markdown and ZIP imports before reserving an ID. Update existing articles with stale-preview protection and recoverable snapshots.
+- Retire, reassign, trash, restore, and permanently delete articles while retaining ID reservations. Use article action menus and explicit confirmations.
+- Keep catalog filters, sorting, grouping, and view preferences per collection. Apply coordinated workspace, HTML, and PDF theme colors.
+- Open Tools on the homepage for Trash, diagram diagnostics, and one authoring specification download with a choice of English or Simplified Chinese.
+- Explain when the saved article changed after preview and show that the stale import made no changes. The updater selects stable Git tags and requires a manual restart after installation.
+- Use the bundled Chinese font in the example collection for portable PDF export, including on Linux. HTML remains available without optional font tools.
+
+### 简体中文
+
+- 在保留编号前预览并校验 Markdown 和 ZIP 导入。更新已有文章时检查预览是否已过期，并保留可恢复快照。
+- 支持停用文章、重新分配编号、移至回收站、恢复及永久删除，并保留编号记录。文章管理提供操作菜单及明确的确认控件。
+- 按知识库保存目录的筛选、排序、分组和视图设置。工作区、HTML 和 PDF 使用协调的主题配色。
+- 在主页工具菜单中进入回收站、检查图示依赖，或选择英文、简体中文并下载编写规范。
+- 明确提示已保存的文章在预览后发生变化，并说明过期导入没有应用任何更改。更新器只选择 Git 稳定标签，安装后需要手动重启。
+- 示例知识库使用随附的中文字体，在包括 Linux 在内的系统上生成可移植 PDF。缺少可选字体工具时仍可使用 HTML。
+
 ## v0.16.0-rc.2
 
 - Align confirmation controls with their labels and distinguish duplicate overrides and destructive actions. Use accessible action menus in articles and Trash.

@@ -37,7 +37,7 @@ python3 -m kbforge demo-work
 
 如需在另一台电脑上阅读已发布文章，请参阅[网络访问与共享部署](docs/network.zh-CN.md)。
 
-导入草稿时，打开 **Import article**（导入文章），选择 Markdown 或 ZIP，检查预览后确认。从主页可下载知识库专用的编写规范。有关导入、回收站与恢复，请参阅[知识库维护](docs/maintenance.zh-CN.md)。
+导入草稿时，打开 **Import article**（导入文章），选择 Markdown 或 ZIP，检查预览后确认。从主页工具菜单中选择语言，即可下载知识库专用的编写规范。有关导入、回收站与恢复，请参阅[知识库维护](docs/maintenance.zh-CN.md)。
 
 ### 体验演示流程
 
@@ -109,7 +109,7 @@ python3 -m kbforge ../collections --backup-all-collections --output ../collectio
 
 更新器仅以 Git 快进方式安装当前上游分支中的稳定标签 `vX.Y.Z`。未发布提交和候选版本需要通过独立检出目录进行测试。若本地文件或提交阻止更新，可使用 `git status --short` 检查并妥善保留编辑后再试。
 
-安装后，用相同的知识库路径、端口、监听参数和环境停止并重新启动 KB Forge。先从原地址检查 `/health`，再重新加载文章。v0.16.0 候选版暂缓自动重启。参阅[候选版验收指南](docs/acceptance-v0.16.zh-CN.md)。
+安装后，用相同的知识库路径、端口、监听参数和环境停止并重新启动 KB Forge。先从原地址检查 `/health`，再重新加载文章。v0.16.0 需要手动重启。参阅[验收指南](docs/acceptance-v0.16.zh-CN.md)。
 
 服务停止后，也可以在 Git 检出目录执行 `python -m kbforge --update` 安装稳定版。使用压缩包安装时，将[新版程序](https://github.com/iandorsey00/kb-forge/releases)解压到与旧版并列的目录，并先在已验证的知识库备份或测试副本上启动，再切换生产环境。
 

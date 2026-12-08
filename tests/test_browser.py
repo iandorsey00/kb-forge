@@ -35,6 +35,10 @@ class QuietHandler(Handler):
         pass
 
 
+class BrowserNavigating(Exception):
+    pass
+
+
 @unittest.skipUnless(CHROME and create_connection and shutil.which("pandoc"),
                      "Set KBFORGE_CHROME and install Pandoc and websocket-client.")
 class BrowserTest(unittest.TestCase):
@@ -93,8 +97,12 @@ class BrowserTest(unittest.TestCase):
     def wait(self, condition, description):
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
-            if result := condition():
-                return result
+            try:
+                if result := condition():
+                    return result
+            except BrowserNavigating:
+                # A navigation can replace the execution context between polls.
+                pass
             time.sleep(0.05)
         self.fail(f"Timed out waiting for {description}")
 
@@ -104,6 +112,12 @@ class BrowserTest(unittest.TestCase):
         while True:
             reply = json.loads(self.socket.recv())
             if reply.get("id") == self.message_id:
+                if method == "Runtime.evaluate" and reply.get("error", {}).get("message") in (
+                    "Inspected target navigated or closed",
+                    "Cannot find default execution context",
+                    "Execution context was destroyed.",
+                ):
+                    raise BrowserNavigating
                 self.assertNotIn("error", reply)
                 return reply["result"]
 
@@ -276,7 +290,7 @@ class BrowserTest(unittest.TestCase):
         node = self.cdp("DOM.querySelector", nodeId=document, selector="#import-file")["nodeId"]
         self.cdp("DOM.setFileInputFiles", files=[str(source)], nodeId=node)
         self.click("form[data-import-upload] button")
-        self.wait(lambda: self.js("document.title.startsWith('Preview import') && !!document.querySelector('.publication')"),
+        self.wait(lambda: self.js("document.readyState === 'complete' && document.title.startsWith('Preview import') && !!document.querySelector('.publication')"),
                   "the rendered import preview")
         self.assertEqual(self.repo.reservations(), reservations)
         self.assertIn("fictional optical counter", self.js("document.querySelector('.publication').textContent"))
@@ -318,7 +332,7 @@ class BrowserTest(unittest.TestCase):
         node = self.cdp("DOM.querySelector", nodeId=document, selector="#import-file")["nodeId"]
         self.cdp("DOM.setFileInputFiles", files=[str(package)], nodeId=node)
         self.click("form[data-import-upload] button")
-        self.wait(lambda: self.js("document.title.startsWith('Preview import')"), "the selected package")
+        self.wait(lambda: self.js("document.readyState === 'complete' && document.title.startsWith('Preview import')"), "the selected package")
         self.input("select[name=mode]", "update")
         self.input("select[name=update_target]", article_id)
         self.click("button[form=import-settings]:not([name])")
@@ -327,7 +341,7 @@ class BrowserTest(unittest.TestCase):
         article.write_bytes(intervening)
         self.click("input[name=confirm]")
         self.click("form:has(input[name=confirm]) button")
-        self.wait(lambda: self.js("document.querySelector('[role=alert]')?.textContent.includes('changed')"),
+        self.wait(lambda: self.js("document.querySelector('[role=alert]')?.textContent.includes('The saved article or its assets changed after this preview was generated. No changes were applied.')"),
                   "the stale confirmation warning")
         self.assertEqual(article.read_bytes(), intervening)
         self.assertFalse(self.repo.path("history", "imports", article_id).exists())
@@ -367,7 +381,7 @@ class BrowserTest(unittest.TestCase):
     def test_destructive_actions_and_checkboxes_keep_their_labels(self):
         self.cdp("Emulation.setDeviceMetricsOverride", width=390, height=850, deviceScaleFactor=1, mobile=False)
         self.workspace("/article?id=FIELD-000001&language=en-US", "!!document.querySelector('.toolbar .action-menu')")
-        self.assertTrue(self.js("document.documentElement.scrollWidth === innerWidth"))
+        self.assertLessEqual(*self.js("[document.documentElement.scrollWidth, document.documentElement.clientWidth]"))
         self.js("document.querySelector('.toolbar summary').focus()")
         for kind in ("keyDown", "keyUp"):
             self.cdp("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter",
@@ -375,7 +389,7 @@ class BrowserTest(unittest.TestCase):
                      text="\r" if kind == "keyDown" else "")
         self.wait(lambda: self.js("document.querySelector('.toolbar details').open"), "the keyboard action menu")
         self.assertTrue(self.js("!!document.querySelector('.action-danger a[href$=trash]')"))
-        self.assertTrue(self.js("document.documentElement.scrollWidth === innerWidth"))
+        self.assertLessEqual(*self.js("[document.documentElement.scrollWidth, document.documentElement.clientWidth]"))
         self.assertEqual(self.js("getComputedStyle(document.activeElement).outlineWidth"), "2px")
         self.cdp("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape",
                  windowsVirtualKeyCode=27, nativeVirtualKeyCode=27)
@@ -397,7 +411,7 @@ class BrowserTest(unittest.TestCase):
                      windowsVirtualKeyCode=32, nativeVirtualKeyCode=32,
                      text=" " if kind == "keyDown" else "")
         self.assertFalse(self.js("document.querySelector('#manage-confirm').checked"))
-        self.assertTrue(self.js("document.documentElement.scrollWidth === innerWidth"))
+        self.assertLessEqual(*self.js("[document.documentElement.scrollWidth, document.documentElement.clientWidth]"))
 
     def test_import_mode_recommendation_override_and_stale_browser_plan(self):
         path = self.repo.article_path("FIELD-000002", "en-US")
@@ -407,7 +421,7 @@ class BrowserTest(unittest.TestCase):
         upload = self.cdp("DOM.querySelector", nodeId=root, selector="#import-file")["nodeId"]
         self.cdp("DOM.setFileInputFiles", files=[str(path)], nodeId=upload)
         self.click("[data-import-upload] button")
-        self.wait(lambda: self.js("!!document.querySelector('button[name=choose_update]')"), "a strong ID match")
+        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('button[name=choose_update]')"), "a strong ID match")
         self.assertTrue(self.js("document.querySelector('[data-mode-fields=update]').disabled"))
         self.assertTrue(self.js("!!document.querySelector('.check-override #import-separate')"))
         self.click("label[for=import-confirm-check]")
@@ -428,6 +442,23 @@ class BrowserTest(unittest.TestCase):
         }})()""", awaitPromise=True, returnByValue=True)
         self.assertTrue(response["result"]["value"])
         self.assertEqual(self.repo.reservations().get("FIELD-000005"), None)
+
+    def test_home_tools_offer_one_language_selector_for_both_specifications(self):
+        self.workspace("/", "!!document.querySelector('.toolbar .action-menu summary')")
+        self.click(".toolbar .action-menu summary")
+        self.assertTrue(self.js("document.querySelector('.toolbar .action-menu').open"))
+        self.assertTrue(self.js("""!!document.querySelector('.toolbar .action-menu a[href="/trash"]')"""))
+        self.assertTrue(self.js("""!!document.querySelector('.toolbar .action-menu a[href="/diagnostics"]')"""))
+        for language, expected in (("en-US", "authoring specification"), ("zh-CN", "编写规范")):
+            self.input("#spec-language", language)
+            expression = """(async () => {
+                const form = document.querySelector('form[action="/authoring-spec"]');
+                const response = await fetch(form.action + '?' + new URLSearchParams(new FormData(form)));
+                return [response.headers.get('Content-Disposition'), (await response.text()).split('\\n')[0]];
+            })()"""
+            result = self.cdp("Runtime.evaluate", expression=expression, awaitPromise=True, returnByValue=True)["result"]["value"]
+            self.assertIn(language, result[0])
+            self.assertIn(expected, result[1])
 
     def test_catalog_persists_filters_sort_view_and_resets(self):
         self.workspace("/catalog", "!!document.querySelector('#catalog-filters')")
@@ -575,5 +606,5 @@ class BrowserTest(unittest.TestCase):
         self.click('#reader-list a[href="articles/FIELD-000001/en-US.html"]')
         self.wait(lambda: self.js("location.pathname.endsWith('/en-US.html')"), "the published article")
         self.click('a.reader-site-home')
-        self.wait(lambda: self.js("location.pathname.endsWith('/index.html') && !document.querySelector('#reader-list').hidden"),
+        self.wait(lambda: self.js("location.pathname.endsWith('/index.html') && document.querySelector('#reader-list')?.hidden === false"),
                   "the published grouping preference")

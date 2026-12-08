@@ -4,7 +4,7 @@
 
 Open **Import article** in the workspace. Choose a standalone Markdown file, a ZIP of one article directory, or a KB Forge export ZIP. In a multi-article export, select one article per confirmation. To bring back a whole collection with cross-article links, restore its collection backup instead.
 
-Use **Download authoring specification** on the workspace home page to share the current templates, metadata fields, and a fictional example with an author. English and Simplified Chinese downloads are available. The specification uses collection rules and omits article contents, unrelated settings, and custom field default values.
+Open **Tools** on the workspace home page, choose an authoring-specification language, and select **Download specification** to share the current templates, metadata fields, and a fictional example with an author. English and Simplified Chinese downloads are available. The specification uses collection rules and omits article contents, unrelated settings, and custom field default values.
 
 Install the optional YAML parser in the Python environment used by KB Forge if you receive standard YAML front matter. JSON front matter and Markdown with no front matter work without the parser.
 

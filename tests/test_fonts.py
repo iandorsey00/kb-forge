@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from kbforge.fonts import font_info, read_face
+from kbforge.fonts import font_info, read_face, web_fonts
 from kbforge.pdf import export_pdf, pdf_available
 from kbforge.publishing import export_html
 from kbforge.repository import Repository, load_article, save_article
@@ -212,3 +212,11 @@ class FontTest(unittest.TestCase):
                         {"typography": publication_fonts(repo)}, "en-US"
                     ).primary_face(400),
                 )
+
+
+class OptionalWebFontsTest(unittest.TestCase):
+    def test_missing_fonttools_uses_system_fonts_for_the_bilingual_example(self):
+        collection = Path(__file__).resolve().parents[1] / "example"
+        repo = Repository(collection)
+        with patch("kbforge.fonts.find_spec", return_value=None):
+            self.assertEqual(web_fonts(repo, lambda asset: asset), ("", {}))

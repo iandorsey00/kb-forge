@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
+from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
 
@@ -196,6 +197,10 @@ def fallback_tags(language, families):
 
 def web_fonts(repo, url_for):
     """Generate CSS and map relative asset names to validated local font bytes."""
+    # HTML and authoring still work when the optional PDF/font tools are absent.
+    # In that case the browser uses its installed fonts.
+    if find_spec("fontTools") is None:
+        return "", {}
     primary, fallbacks, weights = publication_fonts(repo)
     rules = []
     assets = {}

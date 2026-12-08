@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from kbforge.pdf import export_pdf, pdf_available
 from kbforge.publishing import export_html, export_pdfs, render_body
@@ -13,7 +14,8 @@ from kbforge.repository import Repository, load_article, save_article
 
 @unittest.skipUnless(pdf_available(), "Optional PDF dependencies are missing")
 class PublishingTest(unittest.TestCase):
-    def test_export_published_pdfs_to_flat_folder(self):
+    @patch("kbforge.pdf_fonts.default_cjk_paths", return_value=())
+    def test_export_published_pdfs_to_flat_folder(self, _):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             collection = root / "collection"

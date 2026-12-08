@@ -29,6 +29,7 @@ class ImportSession:
     key: str = ""
     options: dict = field(default_factory=dict)
     signature: str = ""
+    destination_fingerprint: str = ""
     redirect: str = ""
 
 
@@ -154,10 +155,11 @@ class Management:
                 if values.get("confirm") != "yes":
                     raise ValueError("Review the import and select the confirmation checkbox.")
                 if not session.signature or values.get("plan_signature") != session.signature:
-                    self.render_import(token, session, {}, notice="The preview changed. Review and refresh it before confirming.")
+                    self.render_import(token, session, {}, notice="The preview changed. No changes were applied. Refresh the preview before confirming.")
                     return
                 try:
                     plan = install_import(self.repo, session.sources[session.key], expected=session.signature,
+                                          expected_destination=session.destination_fingerprint,
                                           separate=values.get("separate") == "yes", **session.options)
                 except ValueError as error:
                     self.render_import(token, session, {}, notice=str(error))
@@ -211,6 +213,7 @@ class Management:
         session.key = source_key
         session.options = request
         session.signature = "" if form_errors or notice else plan.signature
+        session.destination_fingerprint = plan.destination_fingerprint
 
         editors = []
         type_options = [("", "Select a type")] + [(kind, obj.get("label", kind))

@@ -498,13 +498,20 @@ def inspect_import(repo, source, staged, *, mode="new", target="", corrections=N
                 mode == "update" and bool(before) and tree_fingerprint(staged) == before)
 
 
-def install_import(repo, source, *, expected=None, separate=False, **options):
+STALE_ARTICLE = ("The saved article or its assets changed after this preview was generated. "
+                 "No changes were applied. Refresh the preview and review the changes before confirming.")
+
+
+def install_import(repo, source, *, expected=None, expected_destination=None, separate=False, **options):
     """Revalidate inside the collection writer lock and roll back failed installations."""
     with id_operation(repo), TemporaryDirectory(prefix=".import-", dir=repo.path("registry")) as directory:
         staged = Path(directory) / "article"
         plan = inspect_import(repo, source, staged, **options)
+        if plan.mode == "update" and expected_destination is not None and plan.destination_fingerprint != expected_destination:
+            raise ValueError(STALE_ARTICLE)
         if expected is not None and plan.signature != expected:
-            raise ValueError("The collection or proposal changed. Review your import again.")
+            raise ValueError("The collection or proposal changed after this preview was generated. "
+                             "No changes were applied. Refresh the preview before confirming.")
         if not plan.permitted(separate):
             errors = [f"{path}: {message}" for level, path, message in plan.findings if level == "Error"]
             if errors:
@@ -531,7 +538,7 @@ def install_import(repo, source, *, expected=None, separate=False, **options):
                 # External editors do not use the collection lock. Check the
                 # exact directory we are replacing before installing the import.
                 if tree_fingerprint(snapshot) != plan.destination_fingerprint:
-                    raise ValueError("The saved article or its assets changed. Review your import again.")
+                    raise ValueError(STALE_ARTICLE)
             staged.rename(destination)
             if plan.mode != "update":
                 write_json(registry, {**reservations, plan.article_id: date.today().isoformat()})

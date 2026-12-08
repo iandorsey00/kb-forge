@@ -14,6 +14,14 @@
     "color": "#16564c",
     "logo": "northshore-mark.png"
   },
+  "publishing": {
+    "font_fallbacks": {
+      "zh-CN": "NotoSansSC-VF.ttf"
+    },
+    "font_licenses": [
+      "NotoSansCJK-OFL.txt"
+    ]
+  },
   "templates": {
     "troubleshooting": {
       "label": "Troubleshooting",

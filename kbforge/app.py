@@ -449,17 +449,22 @@ class Handler(Management, BaseHTTPRequestHandler):
             f"{language} ({sum(meta.get('language') == language for _, meta in rows)})"
             for language in self.repo.config["languages"]
         )
+        spec_download = (
+            '<form class="menu-form" method="get" action="/authoring-spec">'
+            '<label for="spec-language">Authoring specification language</label>'
+            '<select id="spec-language" name="language"><option value="en-US" lang="en">English</option>'
+            '<option value="zh-CN" lang="zh-CN">简体中文</option></select>'
+            '<button type="submit" class="secondary">Download specification</button></form>'
+        )
+        tools = action_menu("Tools", (("Trash", "/trash"), ("Diagram diagnostics", "/diagnostics")),
+                            controls=spec_download)
         self.page(
             "Workspace",
             f"""<h1>Documentation workspace</h1>
 <p class="muted">{esc(self.repo.config["branding"]["name"])} · {esc(self.repo.root)}</p>
 <div class="grid">{cards}</div><p>Language coverage · {esc(coverage)}</p>
-<div class="actions"><a class="button" href="/create">New article</a>
-<a class="button secondary" href="/catalog">Browse articles</a>
-<a class="button secondary" href="/authoring-spec">Download authoring specification</a>
-<a href="/authoring-spec?language=zh-CN" lang="zh-CN">下载中文编写规范</a>
-<a class="button secondary" href="/trash">Trash</a>
-<a class="button secondary" href="/diagnostics">Diagram diagnostics</a></div>""",
+<div class="toolbar"><a class="button" href="/create">New article</a>
+<a class="button secondary" href="/catalog">Browse articles</a>{tools}</div>""",
         )
 
     def catalog(self, values):
@@ -1501,7 +1506,9 @@ def main(argv=None):
             print(f"Proposed ID: {plan.article_id}")
             if not args.apply:
                 return 0 if plan.permitted(args.import_separately) else 1
-            plan = install_import(repo, sources[key], expected=plan.signature, separate=args.import_separately, **options)
+            plan = install_import(repo, sources[key], expected=plan.signature,
+                                  expected_destination=plan.destination_fingerprint,
+                                  separate=args.import_separately, **options)
             print(f"{'Unchanged' if plan.unchanged else 'Imported'} {plan.article_id}")
             return 0
         if args.push_site:
