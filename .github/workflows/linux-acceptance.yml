@@ -1,4 +1,4 @@
-name: RC2 Linux acceptance
+name: RC2 Linux bilingual visual acceptance
 on:
   push:
     branches: [validation/v0.17.0-rc2-linux]
@@ -32,40 +32,40 @@ jobs:
           echo "KBFORGE_DIAGRAM_DEPS=$RUNNER_TEMP/diagram-deps" >> "$GITHUB_ENV"
           chrome_path=$(command -v google-chrome)
           echo "KBFORGE_CHROME=$chrome_path" >> "$GITHUB_ENV"
-      - name: Run the complete regression suite
+
+      - name: Install the system font for Chinese catalog titles
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+          fc-match -f '%{family}\\n' ':lang=zh-cn'
+      - name: Review the Ubuntu desktop and mobile layouts
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = '7a7e12bdcac105f06781b6985033b5e5e1ff47db'
-          python -B -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/kbforge-linux-tests.log"
-          if grep -Eq '^OK \(skipped=' "$RUNNER_TEMP/kbforge-linux-tests.log"; then
-            echo 'A required Linux test skipped.'
-            exit 1
-          fi
-      - name: Verify acceptance and the combined feedback package
-        shell: bash
-        run: |
-          output="$RUNNER_TEMP/kbforge-acceptance"
-          python -B tests/run_acceptance.py --output "$output"
-          printf 'n\nSynthetic feedback package verification.\nexample/articles/FIELD-000001/assets/input-selector.png\nq\n' \
-            | python -B tests/run_acceptance.py --mode assisted --output "$output"
-          python -B - "$output/report.zip" <<'PY'
-          import json
+          mkdir "$RUNNER_TEMP/kbforge-acceptance"
+          python -B - "$RUNNER_TEMP/kbforge-acceptance" <<'PY'
+          from functools import partial
+          from pathlib import Path
           import sys
-          from zipfile import ZipFile
-          with ZipFile(sys.argv[1]) as archive:
-              report = json.loads(archive.read("report.json"))
-              assert archive.testzip() is None
-              assert report["configuration"]["platform"] == "Linux"
-              assert report["automated"] and all(test["status"] == "PASS" for test in report["automated"])
-              assert report["assisted"][0]["feedback"] == "Synthetic feedback package verification."
-              assert "artifacts/assisted-dashboard.png" in archive.namelist()
-              assert "assisted-workspace.log" in archive.namelist()
-              print("Verified", len(report["automated"]), "Linux acceptance passes and one combined feedback ZIP.")
+          import unittest
+          sys.path.insert(0, "tests")
+          from run_acceptance import AcceptanceResult, BrowserTest, archive_report, configuration, save_report
+          output = Path(sys.argv[1])
+          report = {"schema": 1, "configuration": configuration(), "automated": [], "assisted": []}
+          suite = unittest.TestSuite(BrowserTest(name) for name in (
+              "test_long_workspace_title_keeps_search_in_header_row",
+              "test_large_catalog_layout_and_columns",
+              "test_governance_dashboard_review_bulk_history_and_publication",
+          ))
+          runner = unittest.TextTestRunner(verbosity=2, resultclass=partial(AcceptanceResult, output=output, report=report))
+          assert runner.run(suite).wasSuccessful()
+          assert len(report["automated"]) == 3 and all(case["status"] == "PASS" for case in report["automated"])
+          save_report(output, report)
+          archive_report(output, report)
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: kbforge-rc2-linux-acceptance
-          path: |
-            ${{ runner.temp }}/kbforge-linux-tests.log
-            ${{ runner.temp }}/kbforge-acceptance/report.zip
+          name: kbforge-rc2-linux-bilingual-visual
+          path: ${{ runner.temp }}/kbforge-acceptance/report.zip
