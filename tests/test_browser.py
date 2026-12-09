@@ -23,9 +23,10 @@ from kbforge.update import StableUpdate
 from test_diagrams import DIAGRAMS_AVAILABLE, FIXTURES
 
 try:
-    from websocket import WebSocketTimeoutException, create_connection
+    from websocket import WebSocketException, WebSocketTimeoutException, create_connection
 except ImportError:
     create_connection = None
+    WebSocketException = OSError
     WebSocketTimeoutException = TimeoutError
 
 CHROME = os.getenv("KBFORGE_CHROME")
@@ -45,7 +46,9 @@ class BrowserNavigating(Exception):
                      "Set KBFORGE_CHROME and install Pandoc and websocket-client.")
 class BrowserTest(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        workspace = TemporaryDirectory()
+        self.addCleanup(self.clean_workspace, workspace)
+        self.root = Path(workspace.name)
         collection = self.root / "collection"
         shutil.copytree(EXAMPLE, collection)
         config = Repository(collection).config
@@ -105,6 +108,7 @@ class BrowserTest(unittest.TestCase):
         self.socket = create_connection(page["webSocketDebuggerUrl"], timeout=10, suppress_origin=True)
         self.addCleanup(self.socket.close)
         self.message_id = 0
+        self.addCleanup(self.close_browser, chrome)
         if artifacts:
             self.cdp("Emulation.setDeviceMetricsOverride", width=1200, height=900, deviceScaleFactor=1, mobile=False)
             version = self.cdp("Browser.getVersion")
@@ -127,6 +131,27 @@ class BrowserTest(unittest.TestCase):
         except subprocess.TimeoutExpired:
             chrome.kill()
             chrome.wait(timeout=5)
+
+    def close_browser(self, chrome):
+        if chrome.poll() is not None:
+            return
+        # Let Chromium close its renderer and cache processes before deleting the profile.
+        with suppress(OSError, WebSocketException, subprocess.TimeoutExpired):
+            self.message_id += 1
+            self.socket.send(json.dumps({"id": self.message_id, "method": "Browser.close"}))
+            chrome.wait(timeout=5)
+
+    @staticmethod
+    def clean_workspace(workspace):
+        # Windows can release a Chromium cache handle shortly after its browser process exits.
+        for attempt in range(21):
+            try:
+                workspace.cleanup()
+                return
+            except PermissionError:
+                if os.name != "nt" or attempt == 20:
+                    raise
+                time.sleep(0.15)
 
     def wait(self, condition, description, *, timeout=12):
         deadline = time.monotonic() + timeout
