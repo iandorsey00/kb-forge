@@ -71,15 +71,19 @@ class BrowserTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.base = f"http://127.0.0.1:{server.server_port}"
         profile = self.root / "browser"
-        chrome = subprocess.Popen([
-            CHROME, "--headless", "--remote-debugging-port=0", f"--user-data-dir={profile}",
-            "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
-            "--disable-sync", "--disable-component-update", "--no-proxy-server", "about:blank",
-        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        startup_log = self.root / "chrome-startup.log"
+        with startup_log.open("wb") as log:
+            chrome = subprocess.Popen([
+                CHROME, "--headless", "--remote-debugging-port=0", f"--user-data-dir={profile}",
+                "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
+                "--disable-sync", "--disable-component-update", "--no-proxy-server", "about:blank",
+            ], stdout=subprocess.DEVNULL, stderr=log)
         self.addCleanup(self.stop, chrome)
         port_file = profile / "DevToolsActivePort"
 
         def devtools_page():
+            if chrome.poll() is not None:
+                self.fail(f"Chrome exited with status {chrome.returncode} before DevTools became ready.")
             try:
                 lines = port_file.read_text().splitlines()
                 if not lines or not lines[0].isdigit():
@@ -90,7 +94,14 @@ class BrowserTest(unittest.TestCase):
             except (OSError, ValueError):
                 return None
 
-        page = self.wait(devtools_page, "Chrome to expose a DevTools page")
+        try:
+            page = self.wait(devtools_page, "Chrome to expose a DevTools page", timeout=30)
+        except AssertionError as error:
+            self.stop(chrome)
+            startup = startup_log.read_text(encoding="utf-8", errors="replace")
+            if artifacts:
+                (artifacts / startup_log.name).write_text(startup, encoding="utf-8")
+            self.fail(f"{error}\n{startup[-2000:]}")
         self.socket = create_connection(page["webSocketDebuggerUrl"], timeout=10, suppress_origin=True)
         self.addCleanup(self.socket.close)
         self.message_id = 0
@@ -108,6 +119,8 @@ class BrowserTest(unittest.TestCase):
 
     @staticmethod
     def stop(chrome):
+        if chrome.poll() is not None:
+            return
         chrome.terminate()
         try:
             chrome.wait(timeout=5)
@@ -714,7 +727,8 @@ class BrowserTest(unittest.TestCase):
         save_article(path, {**metadata, "title": "Intervening fictional edit"}, body, raw_body=True)
         self.click('label[for=bulk-confirm]')
         self.click('button[value=apply]')
-        self.wait(lambda: self.js("document.querySelector('[role=alert]')?.textContent.includes('No changes were applied')"),
+        self.wait(lambda: self.js("document.querySelector('[role=alert]')?.textContent.includes('No changes were applied') "
+                                  "&& !!document.querySelector('#bulk-owner-input')"),
                   "stale preview requires refresh")
         self.assertEqual(other.read_bytes(), original)
         self.assertEqual(self.js("document.querySelector('#bulk-owner-input').value"), "Fictional team")
