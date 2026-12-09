@@ -239,7 +239,7 @@ HTML 页面显示品牌图片和 HTML 标题区。在 **Publish**（发布）中
 ```
 
 - `image` 可使用 `logo`、`cover_image`、`header_image` 或 `footer_image`。图片保持原有比例。未配置的图像会跳过。
-- `field` 可使用 `title`、`id`、`revision`、`updated_on`、`owner`、`author`、`status`、`language` 或 `organization`。`text` 用于固定文字。文字可设置字号 `size`（单位为点，默认 12）、粗体 `bold`（默认关闭）和六位十六进制颜色 `color`（默认 `#202020`）。
+- `field` 可使用 `title`、`id`、`revision`、`updated_on`、`owner`、`author`、`status`、`language` 或 `organization`。`revision` 按文章语言显示修订号，例如 **修订版 7**。`text` 用于固定文字。文字可设置字号 `size`（单位为点，默认 12）、粗体 `bold`（默认关闭）和六位十六进制颜色 `color`（默认 `#202020`）。
 - `align` 可设置为 `left`、`center` 或 `right`。元素从各自区域的顶部开始，按列表顺序绘制。文字超出区域时，导出会提示调整布局。
 
 自定义封面只显示列表中的元素。省略此设置即可使用内置封面。文章的 `cover_pdf` 优先。主题 ZIP 包含封面布局。修改知识库配置后，请重启 KB Forge，然后通过 **Open branded PDF** 预览。

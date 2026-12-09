@@ -7,6 +7,7 @@
 
 - Read UTF-8 collection data explicitly and resolve Windows diagram settings from `LOCALAPPDATA` before looking for a home directory.
 - Keep Save changes in the editor toolbar. Open Revision details below it to add a note and attribution. Bulk field controls now describe the action they perform.
+- Label the revision number on generated PDF covers in the article’s language.
 - Added a graphical acceptance runner with live automated results, focused assisted tasks, saved progress, screenshot attachments, and one combined feedback ZIP. Terminal and CI modes remain available.
 - Added Windows, macOS, and Linux CI coverage. This is a prerelease for Phase 2 acceptance.
 
@@ -14,6 +15,7 @@
 
 - 明确按 UTF-8 读取知识库数据。Windows 优先使用 `LOCALAPPDATA` 查找图示设置，仅在必要时查找用户主目录。
 - 编辑器工具栏保留保存按钮。打开下方的修订详情可填写备注和修改人。批量编辑控件明确说明所选字段将如何更改。
+- 生成的 PDF 封面按文章语言显示修订号标签。
 - 新增图形化验收工具，提供实时自动测试结果、简短的辅助任务、进度保存、截图附件和综合反馈 ZIP。继续支持终端和持续集成模式。
 - 新增 Windows、macOS 和 Linux 持续集成测试。本版本用于第二阶段验收。
 

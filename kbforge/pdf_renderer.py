@@ -126,7 +126,7 @@ class Publication(BaseDocTemplate):
                     mask="auto",
                 )
                 continue
-            text = cover_text(self.metadata, self.theme, box)
+            text = cover_text(self.metadata, self.theme, box, self.chinese)
             if not text:
                 continue
             size = box.get("size", 12)
@@ -170,7 +170,9 @@ class Publication(BaseDocTemplate):
                 height * 0.09,
             )
         self.artwork(canvas, "logo", margin, height * 0.947, 64 * unit, 14 * unit)
-        detail = f"{self.metadata.get('revision', '')}  |  {self.metadata.get('updated_on', '')}"
+        revision = revision_label(self.metadata, self.chinese)
+        updated_on = str(self.metadata.get("updated_on") or "")
+        detail = "  |  ".join(filter(None, (revision, updated_on)))
         canvas.setFillColor(self.colors["muted"])
         canvas.setFont(self.font, 8 * unit)
         article_id = str(self.metadata["id"])
@@ -190,8 +192,8 @@ class Publication(BaseDocTemplate):
                 self.measure,
                 height * 0.43,
             )
-            canvas.drawString(
-                margin, top - art_height - 32 * unit, article_id + "  |  " + detail
+            self.draw_label(
+                canvas, margin, top - art_height - 32 * unit, "  |  ".join(filter(None, (article_id, detail)))
             )
             return
         canvas.drawRightString(width - margin, height * 0.933, article_id)
@@ -199,12 +201,7 @@ class Publication(BaseDocTemplate):
         canvas.setLineWidth(0.45)
         for position in (height * 0.914, height * 0.084):
             canvas.line(margin, position, width - margin, position)
-        self.draw_label(
-            canvas,
-            margin,
-            height * 0.064,
-            ("修订版 " if self.chinese else "Revision ") + detail,
-        )
+        self.draw_label(canvas, margin, height * 0.064, detail)
         page = f"第 {doc.page} 页" if self.chinese else f"Page {doc.page}"
         self.draw_label(canvas, width - margin, height * 0.064, page, right=True)
 
@@ -416,7 +413,15 @@ def make_story(doc, blocks, depth):
     return flow
 
 
-def cover_text(metadata, theme, box):
+def revision_label(metadata, chinese):
+    revision = metadata.get("revision")
+    if revision is None or revision == "":
+        return ""
+    label = "修订版" if chinese else "Revision"
+    return f"{label} {revision}"
+
+
+def cover_text(metadata, theme, box, chinese):
     if "image" in box:
         return ""
     if "text" in box:
@@ -424,6 +429,8 @@ def cover_text(metadata, theme, box):
     field = box["field"]
     if field == "author":
         return article_author(metadata)
+    if field == "revision":
+        return revision_label(metadata, chinese)
     value = (
         theme.get("organization") if field == "organization" else metadata.get(field)
     )

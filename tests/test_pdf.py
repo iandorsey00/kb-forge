@@ -185,6 +185,29 @@ class PublishingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Cover element 1 text does not fit"):
             export_pdf(repo, article)
 
+    def test_generated_covers_label_the_revision_in_each_language(self):
+        from pypdf import PdfReader
+
+        with TemporaryDirectory() as directory:
+            collection = Path(directory) / "collection"
+            shutil.copytree(Path(__file__).resolve().parents[1] / "example", collection)
+            repo = Repository(collection)
+            publishing = repo.config.setdefault("publishing", {})
+            for language, label in (("en-US", "Revision 7"), ("zh-CN", "修订版 7")):
+                article = repo.article_path("FIELD-000001", language)
+                metadata, body = load_article(article)
+                save_article(article, {**metadata, "revision": 7}, body)
+                for custom in (False, True):
+                    with self.subTest(language=language, custom=custom):
+                        if custom:
+                            publishing["cover_layout"] = [
+                                {"field": "revision", "x": 10, "y": 15, "width": 70, "height": 10},
+                            ]
+                        else:
+                            publishing.pop("cover_layout", None)
+                        pdf = PdfReader(BytesIO(export_pdf(repo, article)))
+                        self.assertIn(label, " ".join(pdf.pages[0].extract_text().split()))
+
     def test_author_is_visible_and_written_to_pdf_properties(self):
         from pypdf import PdfReader
 

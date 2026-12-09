@@ -237,7 +237,7 @@ Set `publishing.cover_layout` in `kbforge.yaml` to place elements on the generat
 ```
 
 - Use `image` with `logo`, `cover_image`, `header_image`, or `footer_image`. Images retain their proportions. Unconfigured images are skipped.
-- Use `field` with `title`, `id`, `revision`, `updated_on`, `owner`, `author`, `status`, `language`, or `organization`. Use `text` for literal text. Optional text settings are `size` in points (default 12), `bold` (default false), and a six-digit hex `color` (default `#202020`).
+- Use `field` with `title`, `id`, `revision`, `updated_on`, `owner`, `author`, `status`, `language`, or `organization`. The `revision` field displays a localized label such as **Revision 7**. Use `text` for literal text. Optional text settings are `size` in points (default 12), `bold` (default false), and a six-digit hex `color` (default `#202020`).
 - Alignment is `left`, `center`, or `right`. Elements start at the top of their boxes and are drawn in list order. Export reports text that exceeds its box.
 
 A custom layout draws only the specified elements on the cover. Omit it to use the built-in cover. An article's `cover_pdf` takes precedence. The layout travels with a theme ZIP. Restart KB Forge after changing collection settings, then use **Open branded PDF** to preview the cover.
