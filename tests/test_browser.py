@@ -367,7 +367,7 @@ class BrowserTest(unittest.TestCase):
         self.workspace("/manage?id=FIELD-000005&action=trash", "!!document.querySelector('[name=confirm]')")
         self.click("[name=confirm]")
         self.click("form[action='/manage'] button")
-        self.wait(lambda: self.js("location.pathname === '/trash' && document.body.textContent.includes('FIELD-000005')"),
+        self.wait(lambda: self.js("location.pathname === '/trash' && document.body?.textContent.includes('FIELD-000005')"),
                   "the trash entry")
         self.assertFalse(path.exists())
         self.click("a[href*='action=restore']")
@@ -418,7 +418,7 @@ class BrowserTest(unittest.TestCase):
         self.workspace("/catalog", "!!document.querySelector('#updates-link')")
         self.js("localStorage.setItem('kbforge:draft:v1:fixture', '{}')")
         self.click("#updates-link")
-        self.wait(lambda: self.js("location.pathname === '/updates' && !document.querySelector('[data-update-drafts]').hidden"),
+        self.wait(lambda: self.js("location.pathname === '/updates' && document.querySelector('[data-update-drafts]')?.hidden === false"),
                   "the browser recovery warning")
         with patch("kbforge.app.stable_update", return_value=proposal), patch(
             "kbforge.app.update_checkout", return_value=("a" * 12, "b" * 12)
@@ -533,8 +533,8 @@ class BrowserTest(unittest.TestCase):
             && document.querySelector('#catalog-filters [name=q]').value === 'display'
             && document.querySelector('#catalog-filters [name=view]').value === 'maintenance'""")
         self.click("[data-reset-catalog]")
-        self.wait(lambda: self.js("""location.search === '' && document.querySelector('#catalog-filters [name=q]').value === ''
-            && document.querySelector('#catalog-filters [name=view]').value === 'browse'"""), "reset to collection defaults")
+        self.wait(lambda: self.js("""location.search === '' && document.querySelector('#catalog-filters [name=q]')?.value === ''
+            && document.querySelector('#catalog-filters [name=view]')?.value === 'browse'"""), "reset to collection defaults")
         self.workspace("/catalog", "document.querySelector('#catalog-filters [name=group]')?.value === 'categories'")
 
 
@@ -777,7 +777,7 @@ class BrowserTest(unittest.TestCase):
         self.wait(lambda: self.js("!!document.querySelector('#bulk-confirm')"), "refreshed preview")
         self.click('label[for=bulk-confirm]')
         self.click('button[value=apply]')
-        self.wait(lambda: self.js("document.querySelector('h1').textContent === 'Bulk edit complete'"), "updated editions")
+        self.wait(lambda: self.js("document.querySelector('h1')?.textContent === 'Bulk edit complete'"), "updated editions")
         self.assertEqual(load_article(path)[0]["title"], "Intervening fictional edit")
         self.assertEqual(load_article(other)[0]["owner"], "Fictional team")
 
