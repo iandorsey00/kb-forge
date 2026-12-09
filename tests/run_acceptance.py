@@ -1,10 +1,12 @@
 """Run and record isolated KB Forge acceptance checks.
 
-Use an output directory outside the Git checkout. See docs/acceptance-v0.17-rc2.md.
+Use an output directory outside the Git checkout. See docs/acceptance-v0.17-rc3.md.
 """
 from argparse import ArgumentParser
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import partial
+from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
 from ipaddress import ip_address
 import json
@@ -15,6 +17,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from threading import Lock, Thread
 import traceback
 from urllib.request import urlopen
@@ -26,11 +29,19 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from kbforge.app import Handler
+from kbforge.diagrams import DiagramUnavailable, chrome_path
 from kbforge.history import snapshot
 from kbforge.network import AddressHTTPServer
 from kbforge.renumber import id_operation
 from kbforge.repository import Repository, load_article, record_article_edit, save_article, write_json
 from kbforge.site_release import publish_site
+if not os.environ.get("KBFORGE_CHROME"):
+    try:
+        if browser := chrome_path():
+            os.environ["KBFORGE_CHROME"] = browser
+    except DiagramUnavailable:
+        pass
+
 from test_browser import BrowserTest
 from test_governance import GovernanceTest
 from test_import_lifecycle import ImportLifecycleTest
@@ -50,32 +61,28 @@ BROWSER_CHECKS = (
     "test_review_deadline_editor_and_bulk_retry",
     "test_theme_applies_to_workspace_catalog_and_publication",
     "test_long_workspace_title_keeps_search_in_header_row",
-)
-WALKTHROUGHS = (
-    ("dashboard", "Scan the dashboard", "/",
-     "Glance at the desktop dashboard, then narrow the window. Which item draws your eye first?",
-     "The header, search and most urgent work are easy to find without horizontal scrolling."),
-    ("catalog", "Scan article results", "/catalog",
-     "Find the display guide in Browse. Tab to a control you would use next. Try Table or Maintenance if it helps.",
-     "Titles and languages are easy to scan. Keyboard focus and the purpose of each view are clear."),
-    ("author", "Find the editor’s key controls", "/edit?id=FIELD-000001&language=en-US",
-     "Skim the editor as if you were about to update instructions. Look for Preview, the revision note and Save. Leave the article as it is.",
-     "Those controls are easy to spot. Settings and metadata leave enough room for the article."),
-    ("import", "Understand an import proposal", "/import",
-     "Open the prepared fictional ZIP. See how quickly you can tell which article it would update and why. Leave the proposal unconfirmed.",
-     "The recommendation, evidence and confirmation are distinct, and there is little reading or scrolling before the decision."),
-    ("bulk", "Orient in a bulk edit", "/bulk?edition=FIELD-000001%2Fen-US&edition=FIELD-000002%2Fen-US",
-     "Look at the preselected editions. Pick a metadata field and judge how clear its controls feel. Leave the edit unapplied.",
-     "The affected editions, applicable operations and next step are clear at a glance."),
-    ("release", "Find the active release and rollback", "/publications",
-     "Find the active release and Preview rollback for an older prepared release. See if you can predict what it would change.",
-     "The active release and row actions are easy to distinguish. The rollback preview explains its scope."),
+    "test_editor_revision_panel_retains_unsaved_details",
+    "test_graphical_acceptance_workflow",
 )
 
+WALKTHROUGHS = (
+    ("author", "Save an article revision", "/edit?id=FIELD-000001&language=en-US",
+     "Find Save changes and open Revision details. Enter a short note, close the panel, then reopen it.",
+     "Saving is easy to find. The note and attribution belong together, and closing the panel keeps your draft."),
+    ("bulk", "Choose a bulk metadata change", "/bulk?edition=FIELD-000001%2Fen-US&edition=FIELD-000002%2Fen-US",
+     "Switch between Owner, Next review date and Tags. Stop before applying changes.",
+     "The controls say what will change without showing irrelevant operations."),
+    ("import", "Find the prepared import", "/import",
+     "Use the fixture link or copy its path, then open the fictional ZIP in the test workspace. Stop at the proposal.",
+     "The fixture and suggested update are easy to find."),
+    ("runner", "Review your feedback", "",
+     "Revisit a task and attach a screenshot. Open Results and review the combined ZIP.",
+     "Feedback and images persist, and the report can be reviewed before sharing."),
+)
 
 def command_version(name, *args):
     try:
-        return subprocess.check_output([name, *args], cwd=ROOT, stderr=subprocess.DEVNULL, text=True,
+        return subprocess.check_output([name, *args], cwd=ROOT, stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace",
                                        timeout=8).strip().splitlines()[0]
     except (OSError, subprocess.SubprocessError, IndexError):
         return "unavailable"
@@ -94,14 +101,82 @@ def configuration():
     except (OSError, ValueError):
         dependencies = {}
     candidate = next((line.split()[1] for line in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
-                      if line.startswith("## v") and "candidate" in line), "")
+                      if line.startswith("## v")), "")
     return {"candidate": candidate, "platform": platform.system(), "platform_release": platform.release(), "architecture": platform.machine(),
-            "python": platform.python_version(), "application": command_version("git", "describe", "--tags", "--always", "--dirty"),
+            "python": platform.python_version(), "commit": command_version("git", "rev-parse", "HEAD"),
+            "application": command_version("git", "describe", "--tags", "--always", "--dirty"),
             "pandoc": command_version("pandoc", "--version"), "node": command_version("node", "--version"),
             "diagram_packages": dependencies, "python_packages": packages,
             "browser_configured": bool(os.environ.get("KBFORGE_CHROME")),
             "fixture": "fictional bilingual example, plus a large synthetic catalog",
             "listener": "loopback / ephemeral port", "viewports": ["1200×900", "420×860"]}
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def fingerprint(files):
+    digest = sha256()
+    for path in sorted(files):
+        digest.update(path.relative_to(ROOT).as_posix().encode("utf-8"))
+        digest.update(sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+@contextmanager
+def report_session(output):
+    output.mkdir(parents=True, exist_ok=True)
+    path = output / ".runner.lock"
+    if path.is_symlink():
+        raise ValueError("Choose a report directory without a symbolic session lock.")
+    with path.open("a+b") as stream:
+        try:
+            if os.name == "nt":
+                from msvcrt import LK_NBLCK, locking
+
+                locking(stream.fileno(), LK_NBLCK, 1)
+            else:
+                from fcntl import LOCK_EX, LOCK_NB, flock
+
+                flock(stream.fileno(), LOCK_EX | LOCK_NB)
+        except OSError as error:
+            raise ValueError("Another acceptance runner is using this report directory.") from error
+        yield
+
+
+def load_report(output):
+    if output.is_relative_to(ROOT) or ROOT.is_relative_to(output):
+        raise ValueError("Use a dedicated report directory outside the Git checkout.")
+    config = configuration()
+    fixture = fingerprint(path for path in (ROOT / "example").rglob("*") if path.is_file())
+    source = fingerprint(path for folder in (ROOT / "kbforge", ROOT / "tests")
+                         for path in folder.rglob("*") if path.is_file()
+                         and path.suffix in (".py", ".js", ".css", ".html"))
+    identity = {"candidate": config["candidate"], "commit": config["commit"], "source": source, "fixture": fixture}
+    state = output / "report.json"
+    output.mkdir(parents=True, exist_ok=True)
+    if state.exists():
+        report = json.loads(state.read_text(encoding="utf-8"))
+        if report.get("schema") != 2 or report.get("identity") != identity:
+            raise ValueError("This report belongs to different source or fixtures. Choose a new output directory.")
+        return report
+    if any(path.name != ".runner.lock" for path in output.iterdir()):
+        raise ValueError("Choose an empty report directory to prepare isolated fixtures.")
+    report = {"schema": 2, "identity": identity, "fixture_id": secrets.token_hex(16),
+              "created": now(), "configuration": config, "automated": [], "assisted": [], "history": []}
+    save_report(output, report)
+    return report
+
+
+def record_result(report, group, row, *, supersede=True):
+    key = "name" if group == "automated" else "id"
+    existing = next((item for item in report[group] if item[key] == row[key]), None)
+    if existing:
+        if supersede:
+            report["history"].append({"group": group, "at": now(), "result": existing})
+        report[group].remove(existing)
+    report[group].append(row)
 
 
 def save_report(output, report):
@@ -120,6 +195,15 @@ def save_report(output, report):
                 header.append("Expected: " + result["expected"])
             if result.get("instructions"):
                 header.append("Task: " + result["instructions"])
+    if report.get("history"):
+        header += ["", "## Superseded results", ""]
+        for item in report["history"]:
+            record = item["result"]
+            header += [f"- {item['at']} · {record['name']} · {record.get('status') or 'Draft'}",
+                       record.get("feedback", ""), *(f"  - [{asset}]({asset})" for asset in record.get("artifacts", []))]
+    if report.get("extra_artifacts"):
+        header += ["", "## Diagnostic logs", ""]
+        header += [f"- [{name}]({name})" for name in report["extra_artifacts"]]
     tmp = output / ".report.md.tmp"
     tmp.write_text("\n".join(header) + "\n", encoding="utf-8")
     tmp.replace(output / "report.md")
@@ -128,8 +212,8 @@ def save_report(output, report):
 def archive_report(output, report):
     from tempfile import NamedTemporaryFile
 
-    names = {"report.md", "report.json"}
-    for result in (*report["automated"], *report["assisted"]):
+    names = {"report.md", "report.json", *report.get("extra_artifacts", [])}
+    for result in (*report["automated"], *report["assisted"], *(item["result"] for item in report.get("history", []))):
         names.update(result.get("artifacts", []))
     with NamedTemporaryFile(dir=output, prefix=".report-", suffix=".zip", delete=False) as stream:
         staged = Path(stream.name)
@@ -148,29 +232,35 @@ def archive_report(output, report):
 
 
 class AcceptanceResult(unittest.TextTestResult):
-    def __init__(self, stream, descriptions, verbosity, output, report):
+    def __init__(self, stream, descriptions, verbosity, output, report, *, started=None, recorded=None):
         super().__init__(stream, descriptions, verbosity)
         self.output, self.report = output, report
         self.outcomes = {}
+        self.started, self.recorded = started, recorded
 
     def startTest(self, test):
         super().startTest(test)
         folder = self.output / "artifacts" / test.id().split(".")[-1]
-        folder.mkdir(parents=True, exist_ok=True)
+        if folder.exists():
+            folder = folder.with_name(folder.name + "-" + secrets.token_hex(4))
+        folder.mkdir(parents=True)
         test.artifact_dir = folder
+        if self.started:
+            self.started(test.id())
 
     def addSuccess(self, test):
         super().addSuccess(test)
-        self.outcomes[test] = "PASS", ""
+        self.outcomes[test] = "PASS", "", ""
 
     def addSkip(self, test, reason):
         super().addSkip(test, reason)
-        self.outcomes[test] = "SKIP", reason
+        missing = "Install" in reason or "install" in reason or "Set KBFORGE" in reason
+        self.outcomes[test] = ("BLOCKED" if missing else "SKIP"), reason, "prerequisite" if missing else ""
 
-    def _failure(self, test, err):
+    def _failure(self, test, err, *, category="check"):
         detail = "".join(traceback.format_exception(*err))
         (test.artifact_dir / "failure.log").write_text(detail, encoding="utf-8")
-        self.outcomes[test] = "FAIL", str(err[1])
+        self.outcomes[test] = "FAIL", str(err[1]), category
         if isinstance(test, BrowserTest) and hasattr(test, "socket"):
             test.capture_artifact("failure")
 
@@ -180,7 +270,9 @@ class AcceptanceResult(unittest.TextTestResult):
 
     def addError(self, test, err):
         super().addError(test, err)
-        self._failure(test, err)
+        setting_up = any(frame.name in ("_callSetUp", "_callTearDown", "_callCleanup")
+                         for frame in traceback.extract_tb(err[2]))
+        self._failure(test, err, category="infrastructure" if setting_up else "execution")
 
     def addSubTest(self, test, subtest, err):
         super().addSubTest(test, subtest, err)
@@ -189,55 +281,83 @@ class AcceptanceResult(unittest.TextTestResult):
 
     def stopTest(self, test):
         super().stopTest(test)
-        status, feedback = self.outcomes.get(test, ("FAIL", "The test did not report a result."))
-        files = sorted(str(path.relative_to(self.output).as_posix()) for path in test.artifact_dir.iterdir() if path.is_file())
-        self.report["automated"].append({"name": test.id(), "status": status, "feedback": feedback, "artifacts": files})
-        save_report(self.output, self.report)
+        status, feedback, category = self.outcomes.pop(test, ("FAIL", "The test did not report a result.", "infrastructure"))
+        files = sorted(path.relative_to(self.output).as_posix() for path in test.artifact_dir.iterdir() if path.is_file())
+        row = {"name": test.id(), "status": status, "feedback": feedback, "category": category, "artifacts": files}
+        if self.recorded:
+            if self.recorded(row):
+                self.stop()
+        else:
+            record_result(self.report, "automated", row)
+            save_report(self.output, self.report)
 
 
-def automate(output, report):
-    report["automated"] = []
+def acceptance_cases():
     loader = unittest.TestLoader()
-    suite = unittest.TestSuite([*(loader.loadTestsFromTestCase(case) for case in
-                                 (ImportLifecycleTest, GovernanceTest, SiteReleaseTest)),
-                                *(BrowserTest(name) for name in BROWSER_CHECKS)])
-    runner = unittest.TextTestRunner(verbosity=2, resultclass=partial(AcceptanceResult, output=output, report=report))
+    return [test for case in (ImportLifecycleTest, GovernanceTest, SiteReleaseTest)
+            for test in loader.loadTestsFromTestCase(case)] + [BrowserTest(name) for name in BROWSER_CHECKS]
+
+
+def automate(output, report, *, cases=None, started=None, recorded=None, stream=None):
+    suite = unittest.TestSuite(acceptance_cases() if cases is None else cases)
+    runner = unittest.TextTestRunner(stream=stream, verbosity=2, resultclass=partial(
+        AcceptanceResult, output=output, report=report, started=started, recorded=recorded))
     return runner.run(suite).wasSuccessful()
 
 
-def prepare_assisted_collection(output):
-    collection = output / "assisted-collection"
-    if collection.exists():
-        return Repository(collection)
-    shutil.copytree(ROOT / "example", collection)
-    repo = Repository(collection)
-    repo.config["workspace"] = {"name": "Northshore Field Services Knowledge Base"}
-    repo.config["publication_destinations"] = {"example": "../assisted-site"}
-    write_json(collection / "kbforge.yaml", repo.config)
-    publish_site(repo, "example", include_pdfs=False, apply=True)
-    article_id = "FIELD-000001"
-    path = repo.article_path(article_id, "en-US")
-    metadata, body = load_article(path)
-    with id_operation(repo), snapshot(repo, article_id, "Clarified the last inspection step"):
-        record_article_edit(metadata, body)
-        save_article(path, metadata, body + "\nRecord the result in the service log.\n", raw_body=True)
-    publish_site(repo, "example", include_pdfs=False, include_api=True, apply=True)
-    return repo
-
-
-def assisted(output, report, open_browser):
-    repo = prepare_assisted_collection(output)
-    package = output / "fictional-display.zip"
-    if not package.exists():
-        with ZipFile(package, "w") as archive:
-            origin = ROOT / "example" / "articles" / "FIELD-000001"
+def prepare_assisted_collection(output, report):
+    fixture = output / "fixture"
+    marker = fixture / "fixture.json"
+    if fixture.exists():
+        if fixture.is_symlink() or marker.is_symlink() or json.loads(marker.read_text(encoding="utf-8"))["id"] != report["fixture_id"]:
+            raise ValueError("The prepared fixture does not belong to this report.")
+        if any(path.is_symlink() for path in fixture.rglob("*")):
+            raise ValueError("Prepared fixtures cannot contain symbolic links.")
+        repo = Repository(fixture / "collection")
+        if repo.config.get("publication_destinations") != {"example": "../assisted-site"}:
+            raise ValueError("The prepared fixture must publish to its isolated destination.")
+        return repo, fixture / "fictional-display.zip"
+    with TemporaryDirectory(prefix=".fixture-", dir=output) as temporary:
+        staged = Path(temporary) / "fixture"
+        collection = staged / "collection"
+        shutil.copytree(ROOT / "example", collection)
+        repo = Repository(collection)
+        repo.config["workspace"] = {"name": "Northshore Field Services Knowledge Base"}
+        repo.config["publication_destinations"] = {"example": "../assisted-site"}
+        write_json(collection / "kbforge.yaml", repo.config)
+        publish_site(repo, "example", include_pdfs=False, apply=True)
+        article_id = "FIELD-000001"
+        path = repo.article_path(article_id, "en-US")
+        metadata, body = load_article(path)
+        with id_operation(repo), snapshot(repo, article_id, "Clarified the last inspection step"):
+            record_article_edit(metadata, body)
+            save_article(path, metadata, body + "\nRecord the result in the service log.\n", raw_body=True)
+        publish_site(repo, "example", include_pdfs=False, include_api=True, apply=True)
+        with ZipFile(staged / "fictional-display.zip", "w") as archive:
+            origin = ROOT / "example" / "articles" / article_id
             for path in sorted(origin.rglob("*")):
                 if path.is_file():
                     archive.write(path, path.relative_to(origin).as_posix())
+        write_json(staged / "fixture.json", {"id": report["fixture_id"]})
+        staged.rename(fixture)
+    return Repository(fixture / "collection"), fixture / "fictional-display.zip"
+
+
+@contextmanager
+def assisted_workspace(output, report):
+    repo, package = prepare_assisted_collection(output, report)
+    if package.is_symlink() or package.resolve() != package or not package.is_file():
+        raise ValueError("The prepared fictional import package is unavailable.")
     class LoggedHandler(Handler):
         def log_message(self, format, *args):
             with (output / "assisted-workspace.log").open("a", encoding="utf-8") as log:
                 log.write(format % args + "\n")
+
+        def updates(self, _):
+            self.send_error(405, "Application updates are disabled in the acceptance workspace.")
+
+        def apply_update(self, _):
+            self.send_error(405, "Application updates are disabled in the acceptance workspace.")
 
     with AddressHTTPServer(ip_address("127.0.0.1"), 0, partial(LoggedHandler, repo, secrets.token_hex(32))) as server:
         server.write_lock, server.update_lock = Lock(), Lock()
@@ -248,14 +368,23 @@ def assisted(output, report, open_browser):
             with urlopen(base + "/health", timeout=5) as response:
                 if response.status != 200:
                     raise RuntimeError("The assisted workspace failed its health check.")
+            yield base, package
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def assisted(output, report, open_browser):
+    try:
+        with assisted_workspace(output, report) as (base, package):
             print("Use these short tasks to judge visual quality and ease of use. Mark a task and move on once you have an impression.")
             print(f"Fictional import package: {package}")
-            finished = {item["id"] for item in report["assisted"]}
+            finished = {item["id"] for item in report["assisted"] if item.get("status")}
             for key, name, route, instructions, expected in WALKTHROUGHS:
                 if key in finished:
                     continue
-                print(f"\n{name}\n{base + route}\n{instructions}\nExpected: {expected}")
-                if open_browser:
+                print(f"\n{name}\n{base + route if route else output}\n{instructions}\nExpected: {expected}")
+                if open_browser and route:
                     webbrowser.open(base + route)
                 labels = {"p": "PASS", "f": "FAIL", "s": "SKIP", "n": "NEEDS IMPROVEMENT"}
                 choice = ""
@@ -270,7 +399,7 @@ def assisted(output, report, open_browser):
                 if attachment:
                     source = Path(attachment).expanduser()
                     if source.is_file() and source.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} and source.stat().st_size <= 16 * 1024 * 1024:
-                        destination = output / "artifacts" / f"assisted-{key}{source.suffix.lower()}"
+                        destination = output / "artifacts" / f"assisted-{key}-{secrets.token_hex(8)}{source.suffix.lower()}"
                         destination.parent.mkdir(exist_ok=True)
                         shutil.copyfile(source, destination)
                         artifacts.append(destination.relative_to(output).as_posix())
@@ -278,38 +407,43 @@ def assisted(output, report, open_browser):
                         print("Screenshot attachment skipped. Select a PNG, JPEG or WebP file up to 16 MiB.")
                 if (output / "assisted-workspace.log").is_file():
                     artifacts.append("assisted-workspace.log")
-                report["assisted"].append({"id": key, "name": name, "status": labels[choice], "feedback": feedback,
-                                           "artifacts": artifacts, "expected": expected, "instructions": instructions})
+                record_result(report, "assisted", {"id": key, "name": name, "status": labels[choice], "feedback": feedback,
+                                                            "artifacts": artifacts, "expected": expected, "instructions": instructions})
                 save_report(output, report)
-        except (EOFError, KeyboardInterrupt):
-            print("\nPaused. Run the same command again to continue.")
-        finally:
-            server.shutdown()
-            thread.join()
+    except (EOFError, KeyboardInterrupt):
+        print("\nPaused. Run the same command again to continue.")
 
 
 def main(argv=None):
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--output", required=True, type=Path, help="Report directory outside the repository.")
+    parser.add_argument("--output", type=Path, help="Report directory outside the repository.")
     parser.add_argument("--mode", choices=("auto", "assisted", "both"), default="auto")
+    parser.add_argument("--gui", action="store_true", help="Open the local graphical runner.")
     parser.add_argument("--open-browser", action="store_true", help="Open each assisted task in the default browser.")
     args = parser.parse_args(argv)
-    output = args.output.resolve()
+    if args.output is None and not args.gui:
+        parser.error("Supply an output directory outside the checkout.")
+    output = (args.output or ROOT.parent / "kbforge-rc3-acceptance").resolve()
     if output.is_relative_to(ROOT) or ROOT.is_relative_to(output):
         parser.error("Use a dedicated report directory outside the Git checkout.")
-    output.mkdir(parents=True, exist_ok=True)
-    state = output / "report.json"
-    if state.exists():
-        report = json.loads(state.read_text(encoding="utf-8"))
-        if report.get("schema") != 1:
-            parser.error("Use a new report directory for this version of the runner.")
-    else:
-        report = {"schema": 1, "created": datetime.now(timezone.utc).isoformat(),
-                  "configuration": configuration(), "automated": [], "assisted": []}
+    try:
+        with report_session(output):
+            return run(output, args)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+
+
+def run(output, args):
+    report = load_report(output)
+    if args.gui:
+        from acceptance_gui import run_gui
+
+        return run_gui(output, report, args.mode)
     success = True
     if args.mode in ("auto", "both"):
         report["configuration"] = configuration()
         success = automate(output, report)
+        success = success and all(row["status"] == "PASS" for row in report["automated"])
     if args.mode in ("assisted", "both"):
         assisted(output, report, args.open_browser)
     save_report(output, report)
@@ -319,4 +453,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    sys.modules["run_acceptance"] = sys.modules[__name__]
     raise SystemExit(main())

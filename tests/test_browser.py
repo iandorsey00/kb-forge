@@ -85,7 +85,7 @@ class BrowserTest(unittest.TestCase):
             if chrome.poll() is not None:
                 self.fail(f"Chrome exited with status {chrome.returncode} before DevTools became ready.")
             try:
-                lines = port_file.read_text().splitlines()
+                lines = port_file.read_text(encoding="utf-8").splitlines()
                 if not lines or not lines[0].isdigit():
                     return None
                 with urlopen(f"http://127.0.0.1:{lines[0]}/json/list", timeout=1) as response:
@@ -717,8 +717,23 @@ class BrowserTest(unittest.TestCase):
 
         query = "/bulk?edition=FIELD-000001%2Fen-US&edition=FIELD-000002%2Fen-US"
         self.workspace(query, "!!document.querySelector('#bulk-settings')")
-        self.js("""const field = document.querySelector('#bulk-settings select[name=field]');
-                    field.value='owner'; field.dispatchEvent(new Event('change'));""")
+
+        def select_field(name):
+            self.js(f"""(() => {{
+                const field = document.querySelector('#bulk-settings select[name=field]');
+                field.value = {json.dumps(name)};
+                field.dispatchEvent(new Event('change'));
+            }})()""")
+
+        self.assertTrue(self.js("document.querySelector('#bulk-settings select[name=operation]').disabled"))
+        select_field("review_on")
+        self.assertIn("Set next review date", self.js("document.querySelector('[data-bulk-field=review_on]').innerText"))
+        self.click('[data-bulk-field="review_on"] input[name="clear_value"]')
+        self.assertTrue(self.js("document.querySelector('[data-bulk-field=review_on] input[type=date]').matches(':disabled')"))
+        select_field("tags")
+        self.assertTrue(self.js("!document.querySelector('#bulk-settings select[name=operation]').disabled"))
+        select_field("owner")
+        self.assertIn("Replace owner with", self.js("document.querySelector('[data-bulk-field=owner]').innerText"))
         self.input("#bulk-owner-input", "Fictional team")
         self.click('button[value="preview"]')
         self.wait(lambda: self.js("!!document.querySelector('#bulk-confirm')"), "bulk preview")
@@ -740,6 +755,65 @@ class BrowserTest(unittest.TestCase):
         self.wait(lambda: self.js("document.querySelector('h1').textContent === 'Bulk edit complete'"), "updated editions")
         self.assertEqual(load_article(path)[0]["title"], "Intervening fictional edit")
         self.assertEqual(load_article(other)[0]["owner"], "Fictional team")
+
+    def test_editor_revision_panel_retains_unsaved_details(self):
+        self.repo.config["workspace"] = {"require_revision_note": True}
+        write_json(self.repo.root / "kbforge.yaml", self.repo.config)
+        self.workspace("/edit?id=FIELD-000001&language=en-US", "!!document.querySelector('#editor-revision')")
+        self.assertFalse(self.js("!!document.querySelector('.editor-actions [name=change_summary]')"))
+        self.assertFalse(self.js("document.querySelector('#editor-revision').open"))
+        self.input('input[name="title"]', "Fictional revised display guide")
+        self.click("#editor-save")
+        self.wait(lambda: self.js("document.querySelector('#editor-revision').open"), "required revision details")
+        self.input('input[name="change_summary"]', "Clarify the inspection step")
+        self.input('input[name="changed_by"]', "Fictional editor")
+        self.click("#editor-revision summary")
+        self.click("#editor-revision summary")
+        self.assertEqual(self.js("document.querySelector('[name=change_summary]').value"), "Clarify the inspection step")
+        self.assertEqual(self.js("document.querySelector('[name=changed_by]').value"), "Fictional editor")
+        self.assertEqual(self.js("document.querySelector('[name=title]').value"), "Fictional revised display guide")
+        self.capture_artifact("revision-details")
+        self.save()
+
+    def test_graphical_acceptance_workflow(self):
+        from functools import partial
+        from http.server import ThreadingHTTPServer
+        from acceptance_gui import BrowserHandler, Runner
+        from run_acceptance import load_report
+
+        output = (self.root / "runner").resolve()
+        runner = Runner(output, load_report(output), "assisted")
+        runner.base = self.base
+        self.addCleanup(runner.close)
+        token = "fictional-browser-session"
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(BrowserHandler, runner, token)))
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}/"
+        self.visit(base + "#" + token, "document.querySelector('#task-title')?.textContent.includes('Save an article revision')")
+        self.click('[name=rating][value="NEEDS IMPROVEMENT"]')
+        self.assertEqual(self.js("document.activeElement.id"), "feedback")
+        self.input("#feedback", "中文 Usability feedback")
+        node = self.cdp("DOM.getDocument")["root"]["nodeId"]
+        field = self.cdp("DOM.querySelector", nodeId=node, selector="#files")["nodeId"]
+        self.cdp("DOM.setFileInputFiles", nodeId=field,
+                 files=[str(EXAMPLE / "articles/FIELD-000001/assets/input-selector.png")])
+        self.wait(lambda: self.js("document.querySelector('#screenshots img')?.naturalWidth > 0"), "attachment preview")
+        self.click("#next")
+        self.wait(lambda: self.js("document.querySelector('#task-title').textContent.includes('bulk metadata')"), "next task")
+        self.click("#back")
+        self.wait(lambda: self.js("document.querySelector('#feedback').value.includes('中文')"), "saved task draft")
+        self.visit(base, "document.querySelector('#feedback')?.value.includes('中文')")
+        self.assertEqual(self.js("document.querySelector('[name=rating]:checked').value"), "NEEDS IMPROVEMENT")
+        self.capture_artifact("assisted-desktop")
+        self.cdp("Emulation.setDeviceMetricsOverride", width=420, height=860, deviceScaleFactor=1, mobile=True)
+        self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
+        self.capture_artifact("assisted-mobile")
+        self.click("#pause-task")
+        self.wait(lambda: self.js("document.querySelector('#export-status').textContent.includes('Progress saved')"), "pause")
+        self.click("#export")
+        self.wait(lambda: self.js("document.querySelector('#export-status').textContent.includes('ZIP downloaded')"), "report export")
+        self.assertTrue((output / "report.zip").is_file())
 
     def test_long_workspace_title_keeps_search_in_header_row(self):
         self.repo.config["workspace"] = {"name": "Northshore Technical Support and Field Services Knowledge Base"}

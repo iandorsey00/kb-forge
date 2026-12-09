@@ -277,15 +277,16 @@ tags: [counter, sample]
         self.repo.config["publication_destinations"] = {"reference": str(target)}
         _, release, _ = publish_site(self.repo, "reference", include_pdfs=False, include_api=True, apply=True)
         old = target / "releases" / release
-        catalog = json.loads((old / "api/v1/catalog.json").read_text())
-        self.assertIn("FIELD-000003", {edition["id"] for edition in catalog["articles"]})
+        catalog = json.loads((old / "api/v1/catalog.json").read_text(encoding="utf-8"))
+        document = next(edition for edition in catalog["articles"] if edition["id"] == "FIELD-000003")
+        self.assertEqual(document["title"], "中国区会议室设备交接")
         preview = lifecycle_preview(self.repo, "FIELD-000003", "trash")
         self.assertEqual(preview["publications"], ["reference"])
         apply_lifecycle(self.repo, "FIELD-000003", "trash", preview["signature"])
         self.assertTrue((old / "articles/FIELD-000003/zh-CN.html").is_file())
         _, next_release, _ = publish_site(self.repo, "reference", include_pdfs=False, include_api=True, apply=True)
         active = target / "releases" / next_release
-        catalog = json.loads((active / "api/v1/catalog.json").read_text())
+        catalog = json.loads((active / "api/v1/catalog.json").read_text(encoding="utf-8"))
         self.assertNotIn("FIELD-000003", {edition["id"] for edition in catalog["articles"]})
 
     def test_persistent_diagram_config_and_missing_renderer(self):

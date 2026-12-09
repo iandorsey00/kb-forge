@@ -56,6 +56,29 @@ class DiagramTest(unittest.TestCase):
         metadata.pop("related", None)
         save_article(self.path, metadata, body)
 
+    def test_configuration_paths_resolve_only_the_needed_home(self):
+        from kbforge.diagrams import DiagramUnavailable, diagram_status, settings_path
+
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        with patch("kbforge.diagrams.sys.platform", "win32"):
+            with patch("kbforge.diagrams.Path.home", side_effect=RuntimeError("No home")) as home:
+                with patch.dict("os.environ", {"LOCALAPPDATA": str(directory)}, clear=True):
+                    self.assertEqual(settings_path(), directory / "KBForge" / "diagrams.json")
+                with patch.dict("os.environ", {"KBFORGE_DIAGRAM_CONFIG": str(directory / "图示.json")}, clear=True):
+                    self.assertEqual(settings_path(), directory / "图示.json")
+                home.assert_not_called()
+                with patch.dict("os.environ", {}, clear=True):
+                    with self.assertRaisesRegex(DiagramUnavailable, "KBFORGE_DIAGRAM_CONFIG"):
+                        settings_path()
+                    self.assertIn("Cannot resolve", diagram_status()["Configuration"])
+            with patch.dict("os.environ", {"USERPROFILE": str(directory)}, clear=True):
+                with patch("kbforge.diagrams.Path.home", return_value=directory):
+                    self.assertEqual(settings_path(), directory / "AppData/Local/KBForge/diagrams.json")
+        with patch("kbforge.diagrams.sys.platform", "linux"), patch.dict(
+            "os.environ", {"XDG_CONFIG_HOME": str(directory)}, clear=True
+        ), patch("kbforge.diagrams.Path.home", side_effect=RuntimeError("No home")):
+            self.assertEqual(settings_path(), directory / "kbforge/diagrams.json")
+
     def test_passive_svg_retains_geometry_and_only_local_references(self):
         vector = sanitize_svg(UNSAFE)
         self.assertEqual((vector.width, vector.height), (200, 100))

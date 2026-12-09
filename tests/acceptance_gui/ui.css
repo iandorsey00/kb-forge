@@ -1,0 +1,50 @@
+
+:root {
+  color-scheme: light; font: 100%/1.5 system-ui, sans-serif;
+  --ink: #1b2834; --muted: #4b5a67; --border: #b6c0c9;
+  --accent: #20547c; --background: #eef1f4; --surface: #fff;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { color: var(--ink); background: var(--background); margin: 0 }
+.masthead { background: #172b3d; color: #fff; padding: .85rem max(1rem, calc((100vw - 64rem) / 2)); display: flex; gap: .65rem 1rem; align-items: center; justify-content: space-between; flex-wrap: wrap }
+.masthead p { margin: .1rem 0 0; font-size: .86rem }
+nav, .controls, .inline { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem }
+nav button { background: transparent; color: #fff; border-color: #8ba9bc }
+nav button[aria-pressed="true"] { color: #172b3d; background: #fff }
+main { margin: 1.3rem auto; max-width: 64rem; padding-inline: 1rem }
+main > section { background: var(--surface); padding: clamp(.85rem, 3vw, 1.5rem); border: 1px solid var(--border); border-radius: .7rem }
+h1 { margin: 0 0 .55rem; line-height: 1.2 }
+h2 { font-size: 1.2rem }
+p { margin: .45rem 0 .85rem }
+button, .button, select, input, textarea { font: inherit }
+button, .button { border: 1px solid var(--border); border-radius: .38rem; padding: .4rem .7rem; background: #fff; color: var(--ink); cursor: pointer; text-decoration: none }
+button:disabled { color: var(--muted); opacity: .65; cursor: default }
+.primary { background: var(--accent); border-color: var(--accent); color: #fff }
+:focus-visible { outline: 3px solid #3279aa; outline-offset: 2px }
+.masthead :focus-visible { outline-color: #a8d8ff }
+label { font-weight: 600 }
+input:not([type="radio"]), textarea, select { max-width: 100%; border: 1px solid var(--border); border-radius: .3rem; padding: .35rem .4rem }
+textarea, #fixture-path { display: block; width: 100%; margin-block: .35rem .65rem; color: var(--ink) }
+.fixture, .dropzone { margin-block: .8rem; padding: .75rem; background: #f5f7f9; border: 1px solid var(--border); border-radius: .4rem }
+.dropzone { border-style: dashed }
+.dropzone[data-drag] { border-color: var(--accent); background: #e9f4fb }
+.assessments { border: 0; padding: .4rem 0 .75rem; display: flex; gap: .45rem .9rem; flex-wrap: wrap; min-width: 0 }
+.assessments label { font-weight: 400 }
+.assessments legend { font-weight: 600 }
+.screenshots { display: flex; flex-wrap: wrap; gap: .65rem }
+.screenshots figure { margin: .55rem 0; width: min(100%, 15rem) }
+.screenshots img { display: block; width: 100%; max-height: 10rem; object-fit: contain; object-position: left; margin-bottom: .3rem; border: 1px solid var(--border) }
+.list > div, .list > details { border-bottom: 1px solid var(--border); padding: .55rem 0 }
+details summary { cursor: pointer; overflow-wrap: anywhere }
+details p { white-space: pre-wrap }
+.inline { margin-block: .7rem }
+.badge { border: 1px solid var(--border); border-radius: .8rem; padding: .12rem .48rem; font-size: .85rem }
+[data-tone="pass"] { background: #e5f4ea; color: #155331 }
+[data-tone="fail"], #notice { background: #fff0eb; color: #7c3929 }
+#notice { padding: .7rem; border-radius: .4rem }
+.task-navigation { justify-content: flex-start; border-top: 1px solid var(--border); padding-top: .65rem }
+#save-state, #task-progress, #completion { color: var(--muted) }
+dt { font-weight: 650 }
+dd { margin: 0 0 .4rem; overflow-wrap: anywhere }
+@media (max-width: 480px) { .task-navigation label { flex-basis: 100% } }

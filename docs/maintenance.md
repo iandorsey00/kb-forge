@@ -64,7 +64,7 @@ Filter by **Owner** and **Maintenance**, open an edition, and choose **Manage ar
 
 ## Compare and recover revisions
 
-Choose **Manage article → Revision history** on a saved edition to compare its old Markdown, metadata, and assets. Enter an optional **Revision note** next to **Save changes**. Attribution is available in **Article details**. Restoring an edition saves the current version and assigns a new revision to the restored content. Other editions, the current lifecycle status, and the review record stay in place. If an image from history would overwrite a file another edition uses, copy it to a new filename and update the reference in the editor.
+Choose **Manage article → Revision history** on a saved edition to compare its old Markdown, metadata, and assets. Open **Revision details** below the editor toolbar to enter an optional note and attribution. Then select **Save changes**. Restoring an edition saves the current version and assigns a new revision to the restored content. Other editions, the current lifecycle status, and the review record stay in place. If an image from history would overwrite a file another edition uses, copy it to a new filename and update the reference in the editor.
 
 Restore a collection backup into a new directory. Open the restored copy and verify **Validation**, **Revision history**, **Trash**, and representative articles, translations, and images before replacing the working collection. Back up the collection before external edits and keep complete copies of managed publication destinations separately.
 
@@ -90,4 +90,4 @@ Bulk edits and revision restoration stage all replacements and keep original fil
 
 A managed release is built and verified in staging before the active pointer is replaced. A failed build or activation leaves the previous release serving. Publication rollback switches a verified destination and preserves the source collection.
 
-Use **Browse** for article discovery, **Table** for selectable metadata columns, and **Maintenance** for review deadlines, findings, and translation status. The Publication manager remembers output choices per destination. Preview rollback from a previous release’s row. Run the [automated and assisted acceptance checks](acceptance-v0.17-rc2.md) on a fictional collection.
+Use **Browse** for article discovery, **Table** for selectable metadata columns, and **Maintenance** for review deadlines, findings, and translation status. The Publication manager remembers output choices per destination. Preview rollback from a previous release’s row. Run the [automated and assisted acceptance checks](acceptance-v0.17-rc3.md) on a fictional collection.

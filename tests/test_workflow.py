@@ -299,7 +299,7 @@ class WorkflowTest(unittest.TestCase):
             self.assertTrue(pdf.startswith(b"%PDF-"))
         self.assertNotIn("FIELD-000005", get("/validate"))
         self.assertEqual(load_article(path)[0]["revision"], 3)
-        self.assertIn("![Example screen](assets/my-screenshot-2.png)", path.read_text())
+        self.assertIn("![Example screen](assets/my-screenshot-2.png)", path.read_text(encoding="utf-8"))
         self.assertEqual(
             (path.parent / "assets/my-screenshot-2.png").read_bytes(), image
         )

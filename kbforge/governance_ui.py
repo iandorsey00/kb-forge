@@ -125,7 +125,7 @@ Other language editions and the current lifecycle status stay in place.</p>
         owners = [metric(len(owner_ids[name]), name, catalog(owner=name)) for name in sorted(owner_ids, key=str.casefold)]
         backup = "No successful backup recorded"
         try:
-            backup = date_display(json.loads(self.repo.path("registry", "backup-status.json").read_text())["at"])
+            backup = date_display(json.loads(self.repo.path("registry", "backup-status.json").read_text(encoding="utf-8"))["at"])
         except (OSError, KeyError, ValueError, TypeError):
             pass
         total = len({path.parent.name for path, _ in valid})
@@ -193,7 +193,7 @@ Other language editions and the current lifecycle status stay in place.</p>
         repo = Repository(self.repo.root)
         paths = bulk.selection(repo, raw)
         chosen = values.get("field", "")
-        operation = values.get("operation", "replace")
+        operation = "clear" if values.get("clear_value") == "yes" else values.get("operation", "replace")
         text = values.get("value", "")
         if chosen in LIST_FIELDS and values.get("classification_format") == "json":
             text = json.loads(text or "[]")
@@ -220,16 +220,22 @@ Other language editions and the current lifecycle status stay in place.</p>
         for key, label in fields.items():
             value = text if key == chosen and operation != "clear" else ""
             if key == "owner" or key in LIST_FIELDS:
-                control = classification_control("value", label, value, choices[key],
+                prompt = "Replace owner with" if key == "owner" else label
+                control = classification_control("value", prompt, value, choices[key],
                           aliases=repo.category_aliases if key == "categories" else None,
                           single=key == "owner", control_id=f"bulk-{key}")
             else:
                 kind = "date" if key == "review_on" else repo.custom_fields[key]["type"]
                 if kind == "boolean" and value in ("true","false"):
                     value = value == "true"
-                control = custom_control("value", label, kind, value)
+                prompt = "Set next review date" if key == "review_on" else f"Set {label}"
+                control = custom_control("value", prompt, kind, value)
+                clearing = key == chosen and operation == "clear"
+                control = (f'<fieldset class="bulk-field" data-bulk-value{" hidden disabled" if clearing else ""}>{control}</fieldset>'
+                           f'<label class="check-inline"><input type="checkbox" name="clear_value" value="yes"'
+                           f'{" checked" if clearing else ""}> Clear {esc(label.lower())}</label>')
             field_controls.append(f'<fieldset class="bulk-field" data-bulk-field="{esc(key)}"'
-                                  f'{" hidden disabled" if key != chosen or operation == "clear" else ""}>{control}</fieldset>')
+                                  f'{" hidden disabled" if key != chosen or (key in LIST_FIELDS and operation == "clear") else ""}>{control}</fieldset>')
 
         operation_options = "".join(f'<option value="{key}" data-bulk-operation'
                             f'{" selected" if operation == key else ""}'
@@ -258,7 +264,7 @@ Other language editions and the current lifecycle status stay in place.</p>
 {notice}<p>{len(paths)} selected language editions · {esc(editions)}</p>
 <div class="workspace-grid"><form class="panel" id="bulk-settings" method="post" action="/bulk">{self.form_token()}{hidden("edition",raw)}
 <div class="grid"><label>Metadata field<select name="field" required><option value="">Select a field</option>{options(fields.items(),chosen)}</select></label>
-<label data-operation-label>Operation<select name="operation">{operation_options}</select></label></div>
+<label data-operation-label{" hidden" if chosen not in LIST_FIELDS else ""}>Change<select name="operation"{" disabled" if chosen not in LIST_FIELDS else ""}>{operation_options}</select></label></div>
 {"".join(field_controls)}
 <div class="toolbar"><button name="action" value="preview">{"Refresh preview" if stale else "Preview metadata change"}</button>
 <a href="/catalog">Cancel</a></div>

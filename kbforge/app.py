@@ -950,10 +950,14 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
 <div class="editor-actions">
 <span id="editor-save-state" role="status"></span>
 <a class="button secondary" href="{esc(article_url(path))}" target="_blank" rel="noopener">View article<span class="visually-hidden"> (opens in a new tab)</span></a>
-<label class="revision-note">Revision note <input name="change_summary" maxlength="240" form="{form_id}" placeholder="{note_placeholder}"></label>
 <button id="editor-save" type="submit" form="{form_id}">Save changes</button>
 </div></header>
 <p id="editor-save-error" role="alert" hidden></p>
+<details class="editor-revision" id="editor-revision"><summary>Revision details</summary>
+<div class="revision-fields">
+<label>Revision note <input name="change_summary" maxlength="240" form="{form_id}" placeholder="{note_placeholder}"></label>
+<label>Changed by <input name="changed_by" maxlength="120" form="{form_id}" placeholder="Optional attribution"></label>
+</div></details>
 <p id="recovery-storage-status" class="muted" role="status" hidden></p>
 <section class="editor-card editor-recovery" id="editor-recovery" aria-labelledby="recovery-title" hidden>
 <h2 id="recovery-title">Recover unsaved edits</h2>
@@ -1021,7 +1025,7 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
 </section></form>
 <aside class="editor-sidebar" aria-label="Article settings and images">
 <details class="editor-card editor-details" open><summary>Article details</summary>
-<div class="editor-fields">{basics}{types}{status}{translation}<label>Changed by (optional) <input name="changed_by" maxlength="120" form="{form_id}"></label></div></details>
+<div class="editor-fields">{basics}{types}{status}{translation}</div></details>
 <details class="editor-card"><summary>Classification</summary>
 <div class="editor-fields">{classification}</div></details>
 {custom_section}

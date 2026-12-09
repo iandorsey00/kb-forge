@@ -134,5 +134,5 @@ class UpdateTest(unittest.TestCase):
                 update_checkout(checkout, expected="f" * 40)
             update_checkout(checkout, expected=preview.target)
             self.assertEqual(git(checkout, "rev-parse", "HEAD"), preview.target)
-            self.assertEqual((checkout / "app.txt").read_text(), "second stable")
+            self.assertEqual((checkout / "app.txt").read_text(encoding="utf-8"), "second stable")
             self.assertIsNone(stable_update(checkout))

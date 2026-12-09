@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KB Forge acceptance</title>
+  <link rel="stylesheet" href="/ui.css">
+  <script src="/ui.js" defer></script>
+</head>
+<body>
+<header class="masthead">
+  <div><strong>KB Forge acceptance</strong><p id="version"></p></div>
+  <nav aria-label="Acceptance sections">
+    <button data-view="automated" aria-pressed="true">Automated</button>
+    <button data-view="assisted" aria-pressed="false">Assisted</button>
+    <button data-view="results" aria-pressed="false">Results</button>
+  </nav>
+</header>
+<main>
+  <p id="notice" role="alert" hidden></p>
+  <section id="automated" aria-labelledby="automated-title">
+    <h1 id="automated-title" tabindex="-1">Automated checks</h1>
+    <div id="prerequisites" class="inline"></div>
+    <div class="controls"><button id="run-checks" class="primary">Run remaining checks</button>
+      <button id="pause-checks" hidden>Pause after current check</button>
+    </div>
+    <p id="auto-progress" role="status"></p>
+    <div id="auto-results" class="list"></div>
+  </section>
+
+  <section id="assisted" aria-labelledby="task-title" hidden>
+    <p id="task-progress"></p>
+    <h1 id="task-title" tabindex="-1"></h1>
+    <p id="task-instructions"></p>
+    <p><strong>Expected outcome</strong> <span id="task-expected"></span></p>
+    <div class="controls">
+      <a id="open-workspace" class="primary button" target="kbforge-acceptance-workspace" rel="noopener">Open test page</a>
+      <button id="view-report" hidden>Review results</button>
+      <button id="task-retest" hidden>Retest this task</button>
+    </div>
+    <div id="fixture" class="fixture" hidden>
+      <label for="fixture-path">Fictional import ZIP</label>
+      <input id="fixture-path" readonly>
+      <div class="controls"><button id="copy-fixture">Copy path</button><button id="download-fixture">Download ZIP</button></div>
+    </div>
+    <fieldset class="assessments">
+      <legend>Assessment</legend>
+      <label><input type="radio" name="rating" value="PASS"> Pass</label>
+      <label><input type="radio" name="rating" value="NEEDS IMPROVEMENT"> Needs improvement</label>
+      <label><input type="radio" name="rating" value="FAIL"> Fail</label>
+      <label><input type="radio" name="rating" value="SKIP"> Skip / not applicable</label>
+    </fieldset>
+    <label for="feedback">Feedback</label>
+    <textarea id="feedback" rows="4" maxlength="6000"></textarea>
+    <div id="attachments" class="dropzone" tabindex="0" aria-label="Screenshot attachments">
+      <p>Paste or drop screenshots, or choose files.</p>
+      <div class="controls">
+        <input id="files" type="file" accept="image/png,image/jpeg,image/webp" aria-label="Choose screenshots" multiple>
+        <button id="capture">Capture prepared page</button>
+      </div>
+      <div id="screenshots" class="screenshots"></div>
+    </div>
+    <p id="save-state" role="status"></p>
+    <div class="controls task-navigation">
+      <button id="back">Previous</button><button id="next" class="primary">Next task</button>
+      <label>Jump to task <select id="task-select"></select></label>
+      <button id="pause-task">Pause</button>
+    </div>
+  </section>
+
+  <section id="results" aria-labelledby="results-title" hidden>
+    <h1 id="results-title" tabindex="-1">Acceptance results</h1>
+    <p id="completion"></p>
+    <div id="counts" class="inline"></div>
+    <div class="controls"><button id="export" class="primary">Download report ZIP</button></div>
+    <p id="export-status" role="status"></p>
+    <h2>Outstanding findings and feedback</h2>
+    <div id="feedback-results" class="list"></div>
+    <details id="history" hidden><summary>Superseded results</summary><div id="history-results"></div></details>
+    <details><summary>Test environment</summary><dl id="environment"></dl></details>
+  </section>
+</main>
+</body>
+</html>

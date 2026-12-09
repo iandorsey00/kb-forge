@@ -598,6 +598,10 @@ if (editor) {
             if (!response.ok || !message.startsWith("/article?")) {
                 saveError.textContent = message + " Your draft is still in the editor.";
                 saveError.hidden = false;
+                if (message.startsWith("Enter a revision note")) {
+                    document.querySelector("#editor-revision").open = true;
+                    editor.elements.change_summary.focus();
+                }
                 return;
             }
             dirty = false;
@@ -909,13 +913,19 @@ if (bulkSettings) {
             option.hidden = option.disabled = !allowed;
         }
         if (!operation.value || operation.selectedOptions[0]?.disabled) operation.value = "replace";
-        bulkSettings.querySelector("[data-operation-label]").hidden = !field.value || field.value === "owner";
+        const operationLabel = bulkSettings.querySelector("[data-operation-label]");
+        operationLabel.hidden = operation.disabled = !multi;
         for (const panel of panels) {
-            panel.hidden = panel.disabled = panel.dataset.bulkField !== field.value || operation.value === "clear";
+            panel.hidden = panel.disabled = panel.dataset.bulkField !== field.value || (multi && operation.value === "clear");
+            const clear = panel.querySelector("[name=clear_value]");
+            const input = panel.querySelector("[data-bulk-value]");
+            if (clear) input.hidden = input.disabled = clear.checked;
         }
     }
     field.addEventListener("change", updateBulkField);
-    operation.addEventListener("change", updateBulkField);
+    bulkSettings.addEventListener("change", event => {
+        if (event.target === operation || event.target.name === "clear_value") updateBulkField();
+    });
     updateBulkField();
 }
 
