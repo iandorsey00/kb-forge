@@ -36,8 +36,11 @@ jobs:
       - name: Install the system font for Chinese catalog titles
         shell: bash
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-noto-cjk
+          font_dir="$HOME/.local/share/fonts"
+          mkdir -p "$font_dir"
+          cp example/branding/NotoSansSC-VF.ttf "$font_dir/"
+          fc-cache "$font_dir"
+          fc-match ":lang=zh-cn" | grep -F "NotoSansSC"
           fc-match -f '%{family}\\n' ':lang=zh-cn'
       - name: Review the Ubuntu desktop and mobile layouts
         shell: bash
