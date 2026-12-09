@@ -109,7 +109,7 @@ Use **Updates → Check for stable updates** to review an available stable relea
 
 The updater only installs a stable `vX.Y.Z` tag on the checkout’s configured upstream branch, using a Git fast-forward. Unreleased commits and release candidates require a separate checkout. If local files or commits block the update, inspect `git status --short` and keep your edits before retrying.
 
-After installation, stop and relaunch KB Forge using the same collection path, port, bind options, and environment. Check `/health` from the original address before reloading the article. v0.16.0 requires a manual restart. See the [acceptance guide](docs/acceptance-v0.16.md).
+After installation, stop and relaunch KB Forge using the same collection path, port, bind options, and environment. Check `/health` at the original address before reloading the article. For v0.17.0, use the [Windows production upgrade and rollback guide](docs/upgrade-v0.17-windows.md).
 
 If the app is stopped, run `python -m kbforge --update` from the Git checkout to apply a stable update. For an archive installation, extract the [new release](https://github.com/iandorsey00/kb-forge/releases) beside the old app folder and launch it against a verified collection backup or test copy before switching production.
 

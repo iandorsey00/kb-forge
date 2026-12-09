@@ -78,16 +78,20 @@ python -m kbforge work-collection --authoring-spec --spec-language zh-CN
 
 选择旧版本并预览回滚，再确认。回滚切换读者看到的站点，保留源文件、修订历史和回收站。若需更改源内容，请恢复文章版本或知识库备份后再发布。参见[发布设置](standard.zh-CN.md#发布治理)。
 
-安装稳定版应用更新后，仍需用原启动命令或服务管理器重启 KB Forge。交互式启动和独立管理的服务有不同的重启和恢复要求。
+安装稳定版应用更新后，仍需用原启动命令或服务管理器重启 KB Forge。Windows 用户可参阅[生产升级与回滚指南](upgrade-v0.17-windows.zh-CN.md)。
 
 ### 恢复中断的文章更新
 
 批量编辑和修订恢复会先暂存所有替换文件，并在写入完成前保留原件。写入失败时，KB Forge 会回滚。如果进程在写入中途停止，或文件系统也拒绝回滚，KB Forge 将保留恢复文件，并在恢复前暂停工作区访问、发布和备份。请保留 `registry/.article-recovery`。
 
 1. 停止使用该知识库的所有 KB Forge 进程。强制退出可能留下 `registry/allocate.lock`。确认所有写入进程都已停止后，再将残留锁移到知识库外。
-2. 在候选版检出目录中运行 `python -m kbforge /path/to/collection --recover-article-update`。Windows 上请使用启动工作区时使用的 Python 解释器。
+2. 在原工作区使用的检出目录中运行 `python -m kbforge /path/to/collection --recover-article-update`。Windows 上请使用启动工作区时使用的 Python 解释器。
 3. 重新打开知识库并检查受影响的版本。如果恢复报告原文件损坏，或文件已在 KB Forge 外被修改，请保留恢复目录，并在单独目录中查看先前的快照或经过验证的备份。
 
 托管发布会先在暂存目录构建并验证，再替换当前发布指针。生成或启用失败时，先前版本继续提供服务。发布回滚切换经过验证的目标版本，并保留源知识库。
 
-通过 **Browse**（浏览）查找文章，通过 **Table**（表格）选择显示的元数据列，通过 **Maintenance**（维护）查看复审截止日期、校验问题及译文状态。批量预览过期后可直接刷新，并保留选中项及操作。发布管理会按目标保存输出选项，旧版本行内提供回滚预览入口。请在虚构知识库上运行[自动与辅助验收](acceptance-v0.17-rc4.zh-CN.md)。
+通过 **Browse**（浏览）查找文章，通过 **Table**（表格）选择显示的元数据列，通过 **Maintenance**（维护）查看复审截止日期、校验问题及译文状态。批量预览过期后可直接刷新，并保留选中项及操作。发布管理会按目标保存输出选项，旧版本行内提供回滚预览入口。
+
+## 维护人员使用的验收工具
+
+在要验证的检出目录中执行 `python -B tests/run_acceptance.py --mode both --gui --output ../kbforge-acceptance`。每个版本应使用新的输出目录，继续同一次验收时则使用原目录。可选的图形界面与终端工具共用测试用例、虚构测试数据和证据导出功能。验收工具在生产工作区之外独立运行。参见 [RC4 指南中的两项辅助检查](acceptance-v0.17-rc4.zh-CN.md#两项辅助检查)。

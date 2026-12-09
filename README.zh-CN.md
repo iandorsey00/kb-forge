@@ -109,7 +109,7 @@ python3 -m kbforge ../collections --backup-all-collections --output ../collectio
 
 更新器仅以 Git 快进方式安装当前上游分支中的稳定标签 `vX.Y.Z`。未发布提交和候选版本需要通过独立检出目录进行测试。若本地文件或提交阻止更新，可使用 `git status --short` 检查并妥善保留编辑后再试。
 
-安装后，用相同的知识库路径、端口、监听参数和环境停止并重新启动 KB Forge。先从原地址检查 `/health`，再重新加载文章。v0.16.0 需要手动重启。参阅[验收指南](docs/acceptance-v0.16.zh-CN.md)。
+安装后，用相同的知识库路径、端口、监听参数和环境停止并重新启动 KB Forge。先从原地址检查 `/health`，再重新加载文章。升级 v0.17.0 时，请参阅 [Windows 生产升级与回滚指南](docs/upgrade-v0.17-windows.zh-CN.md)。
 
 服务停止后，也可以在 Git 检出目录执行 `python -m kbforge --update` 安装稳定版。使用压缩包安装时，将[新版程序](https://github.com/iandorsey00/kb-forge/releases)解压到与旧版并列的目录，并先在已验证的知识库备份或测试副本上启动，再切换生产环境。
 

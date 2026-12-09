@@ -2,6 +2,26 @@
 
 ## Unreleased · 尚未发布
 
+- Next maintenance iteration: move Previous, Next, and Review results to a persistent footer in the assisted acceptance panel.
+- 下次维护迭代：将辅助验收面板中的上一项、下一项和查看结果移至固定页脚。
+
+## v0.17.0 · 稳定版
+
+- Added a maintenance dashboard for validation, reviews, ownership, translation coverage, backups, and publication status. Review records can be saved independently of content revisions.
+- Compare and restore article revisions and preview scoped bulk metadata edits. Recovery snapshots and stale-preview checks protect article changes.
+- Preflight, publish, and roll back complete site releases from the workspace. Collection policy can warn about or block unmet review and translation requirements.
+- Refined the catalog, article editor, and import proposals. The editor keeps revision details in the sidebar, and generated PDF covers label the revision in the article’s language.
+- Included an optional graphical acceptance runner for disposable test collections, with a live log, adjustable split view, and one evidence ZIP. Terminal and CI modes remain available.
+- Existing v0.16.0 collections open without a required migration. Use the [Windows upgrade and rollback guide](docs/upgrade-v0.17-windows.md) to upgrade production. Restart the workspace manually after installing the update.
+
+### 简体中文
+
+- 新增维护主页，集中查看校验、复审、负责人、译文覆盖、备份及发布状态。复审记录可独立保存，无需增加内容修订号。
+- 支持比较和恢复文章修订，并预览指定范围内的批量元数据编辑。恢复快照和过期预览检查可保护文章更改。
+- 在工作区运行发布前检查、发布完整站点版本并回滚。可按知识库策略对复审和译文问题发出警告或阻止发布。
+- 改进目录、文章编辑器及导入方案。修订详情位于编辑器侧栏，生成的 PDF 封面按文章语言显示修订号。
+- 提供可选的图形验收工具，使用可丢弃的测试知识库，支持实时日志、可调整的分屏及单份报告 ZIP。继续支持终端和持续集成模式。
+- 现有 v0.16.0 知识库可直接打开，无需迁移。生产升级请参阅 [Windows 升级与回滚指南](docs/upgrade-v0.17-windows.zh-CN.md)。安装更新后需手动重启工作区。
 
 ## v0.17.0-rc.4 · 候选版
 

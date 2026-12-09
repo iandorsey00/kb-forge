@@ -78,16 +78,20 @@ Choose **Tools → Publication manager**, a configured destination, and any opti
 
 Select a previous release and preview its rollback before confirmation. Rollback changes the site readers see while preserving source files, revisions, and Trash. To change the source, restore an edition or collection backup and publish a new release. See the [publication settings](standard.md#publication-governance).
 
-Installing a stable app update still requires restarting KB Forge with its existing launch command or service manager. Interactive launches and independently managed services have different restart and recovery requirements.
+Installing a stable app update requires restarting KB Forge with its existing launch command or service manager. For Windows, see the [production upgrade and rollback guide](upgrade-v0.17-windows.md).
 
 ### Recover an interrupted article update
 
 Bulk edits and revision restoration stage all replacements and keep original files until the write completes. If a write fails, KB Forge rolls it back. If the process stops mid-write or the filesystem also rejects rollback, KB Forge retains the recovery files and blocks workspace access, publication and backups until recovery. Keep `registry/.article-recovery` intact.
 
 1. Stop every KB Forge process that uses the collection. If a forced exit left `registry/allocate.lock`, move that stale lock outside the collection only after confirming every writer has stopped.
-2. Run `python -m kbforge /path/to/collection --recover-article-update` from the release-candidate checkout. On Windows, use the same Python interpreter that launched the workspace.
+2. Run `python -m kbforge /path/to/collection --recover-article-update` from the checkout used to run the workspace. On Windows, use the same Python interpreter that launched it.
 3. Reopen the collection and check the affected editions. If recovery reports that an original is damaged or that a file was edited outside KB Forge, keep the recovery directory and consult the previous snapshots or a verified backup in a separate directory.
 
 A managed release is built and verified in staging before the active pointer is replaced. A failed build or activation leaves the previous release serving. Publication rollback switches a verified destination and preserves the source collection.
 
-Use **Browse** for article discovery, **Table** for selectable metadata columns, and **Maintenance** for review deadlines, findings, and translation status. The Publication manager remembers output choices per destination. Preview rollback from a previous release’s row. Run the [automated and assisted acceptance checks](acceptance-v0.17-rc4.md) on a fictional collection.
+Use **Browse** for article discovery, **Table** for selectable metadata columns, and **Maintenance** for review deadlines, findings, and translation status. The Publication manager remembers output choices per destination. Preview rollback from a previous release’s row.
+
+## Acceptance runner for maintainers
+
+From the checkout you want to verify, run `python -B tests/run_acceptance.py --mode both --gui --output ../kbforge-acceptance`. Use a fresh output directory for each version and the same directory when resuming. The optional graphical tool and terminal runner share test cases, synthetic fixtures, and evidence export. The tool stays outside the production workspace. The [RC4 guide](acceptance-v0.17-rc4.md#two-assisted-checks) describes the graphical controls and the two targeted Phase 2 checks.
