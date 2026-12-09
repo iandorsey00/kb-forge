@@ -309,7 +309,11 @@ def image_refs(body):
 
 def match_duplicates(repo, incoming, assets, source_id, source_fingerprint, receipts):
     matches = {}
-    target_receipts = receipts.get(source_fingerprint, [])
+    matched_previous = set()
+    target_receipts = {key for key in receipts.get(source_fingerprint, []) if isinstance(key, str)}
+    supplied_assets = asset_fingerprints(assets)
+    prepared = [(proposal.get("language"), normalize_text(str(proposal.get("title", ""))), normalized_markdown(content))
+                for proposal, content in incoming.values()]
     for path, meta, body, error in repo.scan():
         if error:
             continue
@@ -317,35 +321,55 @@ def match_duplicates(repo, incoming, assets, source_id, source_fingerprint, rece
         reasons = matches.setdefault(article_id, set())
         if source_id and article_id.casefold() == source_id.casefold():
             reasons.add("Same article ID")
-        if article_id in target_receipts:
+        previous = meta.get("previous_ids", [])
+        previous = {value.casefold() for value in previous if isinstance(value, str)} if isinstance(previous, list) else set()
+        if source_id and source_id.casefold() in previous:
+            reasons.add("Previous article ID")
+        earlier = {key for key in target_receipts if key.casefold() in previous}
+        matched_previous.update(earlier)
+        if article_id in target_receipts or earlier:
             reasons.add("Previously imported from this source")
         left = normalized_markdown(body)
         title = normalize_text(str(meta.get("title", "")))
-        for proposal, content in incoming.values():
-            right_title = normalize_text(str(proposal.get("title", "")))
-            if title and right_title and (title == right_title or min(len(title), len(right_title)) >= 10
-                                          and SequenceMatcher(None, title[:200], right_title[:200]).ratio() >= .85):
-                reasons.add("Matching or similar title")
-            right = normalized_markdown(content)
-            if not left or not right or proposal.get("language") != meta.get("language"):
+        for language, right_title, right in prepared:
+            if title and right_title and title == right_title:
+                reasons.add("Exact title")
+            elif min(len(title), len(right_title)) >= 10 and SequenceMatcher(None, title[:200], right_title[:200]).ratio() >= .85:
+                reasons.add("Similar title")
+            if not left or not right or language != meta.get("language"):
                 continue
-            if left == right:
+            a = set(normalize_text(left[:24000]).split())
+            b = set(normalize_text(right[:24000]).split())
+            words = a | b
+            similar = bool(words) and min(len(left), len(right)) >= 100 and len(a & b) / len(words) >= .85
+            if left == right or (similar and assets):
                 paths = {p.name: p for p in (path.parent / "assets").glob("*")
                          if ASSET.fullmatch(p.name) and p.is_file() and not p.is_symlink()}
                 local = {name: paths[name].read_bytes() for name in assets
                          if name in paths and paths[name].stat().st_size <= MAX_IMAGE_BYTES}
-                if asset_fingerprints(local) == asset_fingerprints(assets):
-                    reasons.add("Exact Markdown and asset match")
-                else:
+                if asset_fingerprints(local) == supplied_assets:
+                    reasons.add("Exact Markdown and asset match" if left == right else "Matching assets")
+                elif left == right:
                     reasons.add("Matching Markdown")
-            elif min(len(left), len(right)) >= 100:
-                a = set(normalize_text(left[:24000]).split())
-                b = set(normalize_text(right[:24000]).split())
-                if a | b and len(a & b) / len(a | b) >= .85:
-                    reasons.add("Similar Markdown")
+            if similar and left != right:
+                reasons.add("Similar Markdown")
     result = [(key, sorted(reasons)) for key, reasons in matches.items() if reasons]
-    missing = set(target_receipts) - {key for key, _ in result}
+    missing = set(target_receipts) - {key for key, _ in result} - matched_previous
     return result + [(key, ["Previously imported and since removed"]) for key in sorted(missing)]
+
+
+
+def recommended_matches(duplicates):
+    for key, reasons in duplicates:
+        picked = set(reasons) & {"Same article ID", "Previous article ID", "Previously imported from this source"}
+        if "Exact title" in reasons:
+            if "Exact Markdown and asset match" in reasons or "Matching Markdown" in reasons:
+                picked.update(("Exact title",))
+                picked.update(set(reasons) & {"Exact Markdown and asset match", "Matching Markdown"})
+            elif {"Similar Markdown", "Matching assets"} <= set(reasons):
+                picked.update(("Exact title", "Similar Markdown", "Matching assets"))
+        if picked:
+            yield key, sorted(picked)
 
 
 def mapped_editions(repo, source, corrections, findings):
@@ -544,7 +568,7 @@ def install_import(repo, source, *, expected=None, expected_destination=None, se
                 # exact directory we are replacing before installing the import.
                 if tree_fingerprint(snapshot) != plan.destination_fingerprint:
                     raise ValueError(STALE_ARTICLE)
-                write_manifest(snapshot / ".revision.json", plan.article_id, "Before package update")
+                write_manifest(snapshot / ".revision.json", plan.article_id, "Before package update", kind="import")
             staged.rename(destination)
             if plan.mode != "update":
                 write_json(registry, {**reservations, plan.article_id: date.today().isoformat()})

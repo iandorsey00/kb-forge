@@ -28,7 +28,7 @@ Use UTF-8. Configuration, the registry, and front matter use JSON object syntax,
 | `status` | `draft`, `published`, or `retired` |
 | `revision` | Positive integer. Increase it when an edition changes. |
 | `updated_on` | Required date in `YYYY-MM-DD` |
-| `review_on` | Next review date in `YYYY-MM-DD`. A missing date produces a warning. |
+| `review_on` | Next review deadline in `YYYY-MM-DD`. A missing date produces a warning. New deadlines must be today or later. Imports may preserve historical deadlines. |
 | `description` | Optional summary |
 | `products`, `categories`, `regions`, `countries`, `tags` | Optional arrays of nonempty strings |
 | `related` | Optional array of other article IDs |
@@ -311,6 +311,7 @@ KB Forge saves a portable copy of the complete article folder before tracked cha
 
 - `history/revisions/<id>/<timestamp>-<random>/article/` contains the preceding editions and assets. Its sibling `revision.json` records a UTC timestamp, change summary, and optional attribution.
 - `history/imports/<id>/<timestamp>-<random>/` contains compatible pre-import snapshots. Older snapshots without a manifest use a generic label. History follows previous IDs retained at reassignment.
+- History entries record operation type alongside the timestamp and note. Older entries remain readable.
 - The internal `_kbforge_last_review` object stores an `at` date, an `outcome` of `unchanged`, `updated`, or `follow-up`, and optionally `by`. Recording a review also sets `review_on`, and preserves `revision` and `updated_on`.
 - Restoring an edition restores Markdown, eligible metadata, and referenced images as a new revision. It retains the current ID, lifecycle and review information, other editions, and unused assets. The Markdown comparison is bounded. Inspect the archived source when reviewing a very large change.
 - Collection ZIP backups include history and Trash. Article packages contain the current editions, front matter, and assets. Published releases and collaboration transfers omit snapshots and Trash. Full copies can increase disk and backup use, and history has no automatic expiration. Archive older history outside the collection after verifying a complete backup. Permanently deleting a Trash entry can leave copies in history, previous backups, or published sites. Review those locations separately and retain the ID reservation.
@@ -333,3 +334,5 @@ Merge named destinations and optional policy settings into `kbforge.yaml`. Use a
 Each policy defaults to `warn`. Set it to `block` to require correction. Missing owners, invalid required metadata and translations, missing or invalid assets, broken links, links to unpublished editions, and required rendering failures block managed publication. Preflight checks published editions and reports unreadable source files whose lifecycle cannot be identified. Workspace publication and `--publish-site --apply` enforce these checks. Static exports and `--push-site` keep their existing workflows.
 
 Rollback verifies the chosen release’s output files and switches the active publication pointer. Recover source content through revision history or collection backups. Back up the publication destination separately to retain release history.
+
+Set `workspace.require_revision_note` to `true` to require a note when the editor saves a material change. Preview and unchanged saves can proceed without a note. Review completion dates may be historical and must be today or earlier.

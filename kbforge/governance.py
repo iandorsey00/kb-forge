@@ -4,10 +4,10 @@ from hashlib import sha256
 
 from .history import snapshot
 from .renumber import id_operation
-from .repository import parse_article, save_article
+from .repository import parse_article, save_article, validate_review_deadline
 
 REVIEWS = {
-    "missing": "Missing review date",
+    "missing": "Missing next review date",
     "overdue": "Overdue reviews",
     "due30": "Due within 30 days",
     "due60": "Due within 60 days",
@@ -55,14 +55,17 @@ def assess(rows, *, today=None):
     }
 
 
-def record_review(repo, path, *, signature, next_date, outcome, attribution="", today=None):
+def record_review(repo, path, *, signature, next_date, outcome, attribution="", completed="", today=None):
     today = today or date.today()
+    validate_review_deadline(next_date, today=today)
     try:
-        scheduled = date.fromisoformat(next_date)
+        reviewed = date.fromisoformat(completed) if completed else today
     except ValueError:
-        raise ValueError("Supply a valid next review date.") from None
-    if scheduled < today or outcome not in OUTCOMES:
+        raise ValueError("Supply a valid completed review date.") from None
+    if not next_date or outcome not in OUTCOMES:
         raise ValueError("Choose a review outcome and a next review date on or after today.")
+    if reviewed > today:
+        raise ValueError("The completed review cannot be in the future.")
     with id_operation(repo):
         saved = path.read_bytes()
         if sha256(saved).hexdigest() != signature:
@@ -70,11 +73,11 @@ def record_review(repo, path, *, signature, next_date, outcome, attribution="", 
         meta, body = parse_article(saved.decode("utf-8"))
         if meta.get("status") == "retired":
             raise ValueError("Only active editions can be marked as reviewed.")
-        event = {"at": today.isoformat(), "outcome": outcome}
+        event = {"at": reviewed.isoformat(), "outcome": outcome}
         if attribution:
             event["by"] = attribution
-        if meta.get("_kbforge_last_review") == event and meta.get("review_on") == scheduled.isoformat():
+        if meta.get("_kbforge_last_review") == event and meta.get("review_on") == next_date:
             return False
-        with snapshot(repo, path.parent.name, f"Review recorded: {OUTCOMES[outcome]}", attribution=attribution):
-            save_article(path, {**meta, "_kbforge_last_review": event, "review_on": scheduled.isoformat()}, body, raw_body=True)
+        with snapshot(repo, path.parent.name, f"Review recorded: {OUTCOMES[outcome]}", attribution=attribution, kind="review"):
+            save_article(path, {**meta, "_kbforge_last_review": event, "review_on": next_date}, body, raw_body=True)
         return True

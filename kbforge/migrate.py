@@ -59,7 +59,7 @@ def migrate_articles(repo, migration, value, *, force=False):
     with id_operation(repo), ExitStack() as recovery:
         changes = migration_plan(repo, transform)
         for article_id in sorted({path.parent.name for path in changes}):
-            recovery.enter_context(snapshot(repo, article_id, f"Before {migration} standards migration"))
+            recovery.enter_context(snapshot(repo, article_id, f"Before {migration} standards migration", kind="lifecycle"))
         written = []
         try:
             for path, (original, updated) in changes.items():

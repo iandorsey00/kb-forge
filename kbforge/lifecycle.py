@@ -123,7 +123,7 @@ def apply_lifecycle(repo, article_id, action, expected):
             source, destination, registry, entries, edits = plan_renumber(repo, article_id, plan["new_id"])
             with ExitStack() as undo:
                 for affected in sorted({file.parent.name for file in edits}):
-                    undo.enter_context(snapshot(repo, affected, f"Before reassigning {article_id} to {destination.name}"))
+                    undo.enter_context(snapshot(repo, affected, f"Before reassigning {article_id} to {destination.name}", kind="lifecycle"))
                 apply_changes({source: destination}, registry, entries, edits)
             return destination.name
         if action == "retire":
@@ -135,7 +135,7 @@ def apply_lifecycle(repo, article_id, action, expected):
                     metadata["status"] = "retired"
                     updates[file] = metadata, body
             if updates:
-                with snapshot(repo, article_id, "Before retiring the article"):
+                with snapshot(repo, article_id, "Before retiring the article", kind="lifecycle"):
                     apply_changes({}, registry, entries, updates)
         elif action == "trash":
             trash.parent.mkdir(exist_ok=True)

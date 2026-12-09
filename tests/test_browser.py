@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from threading import Lock, Thread
 from urllib.request import urlopen
 import base64
+from contextlib import suppress
 import json
 import os
 import shutil
@@ -17,14 +18,15 @@ from unittest.mock import patch
 from kbforge.app import Handler
 from kbforge.network import AddressHTTPServer
 from kbforge.publishing import export_html
-from kbforge.repository import INITIAL_BODY, Repository, load_article, write_json
+from kbforge.repository import INITIAL_BODY, Repository, load_article, save_article, write_json
 from kbforge.update import StableUpdate
 from test_diagrams import DIAGRAMS_AVAILABLE, FIXTURES
 
 try:
-    from websocket import create_connection
+    from websocket import WebSocketTimeoutException, create_connection
 except ImportError:
     create_connection = None
+    WebSocketTimeoutException = TimeoutError
 
 CHROME = os.getenv("KBFORGE_CHROME")
 EXAMPLE = Path(__file__).resolve().parents[1] / "example"
@@ -50,9 +52,17 @@ class BrowserTest(unittest.TestCase):
         config["catalog"] = {"category_aliases": {"Support desk": ["Field support"]}}
         write_json(collection / "kbforge.yaml", config)
         self.repo = Repository(collection)
+        artifacts = getattr(self, "artifact_dir", None)
+
+        class BrowserHandler(QuietHandler):
+            def log_message(self, format, *args):
+                if artifacts:
+                    with (artifacts / "http.log").open("a", encoding="utf-8") as log:
+                        log.write(format % args + "\n")
+
         server = self.enterContext(AddressHTTPServer(
             ip_address("127.0.0.1"), 0,
-            lambda *args: QuietHandler(self.repo, "browser-fixture", *args),
+            lambda *args: BrowserHandler(self.repo, "browser-fixture", *args),
         ))
         server.write_lock = Lock()
         server.update_lock = Lock()
@@ -84,6 +94,17 @@ class BrowserTest(unittest.TestCase):
         self.socket = create_connection(page["webSocketDebuggerUrl"], timeout=10, suppress_origin=True)
         self.addCleanup(self.socket.close)
         self.message_id = 0
+        if artifacts:
+            self.cdp("Emulation.setDeviceMetricsOverride", width=1200, height=900, deviceScaleFactor=1, mobile=False)
+            version = self.cdp("Browser.getVersion")
+            write_json(artifacts / "browser.json", {"product": version["product"], "protocol": version["protocolVersion"]})
+            self.addCleanup(self.capture_artifact, "final")
+
+    def capture_artifact(self, label):
+        if folder := getattr(self, "artifact_dir", None):
+            with suppress(Exception):
+                image = self.cdp("Page.captureScreenshot", format="png")
+                (folder / f"{label}.png").write_bytes(base64.b64decode(image["data"]))
 
     @staticmethod
     def stop(chrome):
@@ -94,14 +115,14 @@ class BrowserTest(unittest.TestCase):
             chrome.kill()
             chrome.wait(timeout=5)
 
-    def wait(self, condition, description):
-        deadline = time.monotonic() + 12
+    def wait(self, condition, description, *, timeout=12):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
                 if result := condition():
                     return result
-            except BrowserNavigating:
-                # A navigation can replace the execution context between polls.
+            except (BrowserNavigating, WebSocketTimeoutException):
+                # Chrome may pause DevTools while a new document or PDF build is pending.
                 pass
             time.sleep(0.05)
         self.fail(f"Timed out waiting for {description}")
@@ -421,20 +442,19 @@ class BrowserTest(unittest.TestCase):
         upload = self.cdp("DOM.querySelector", nodeId=root, selector="#import-file")["nodeId"]
         self.cdp("DOM.setFileInputFiles", files=[str(path)], nodeId=upload)
         self.click("[data-import-upload] button")
-        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('button[name=choose_update]')"), "a strong ID match")
-        self.assertTrue(self.js("document.querySelector('[data-mode-fields=update]').disabled"))
-        self.assertTrue(self.js("!!document.querySelector('.check-override #import-separate')"))
+        self.wait(lambda: self.js("document.readyState === 'complete' && document.querySelector('select[name=mode]')?.value === 'update' && !!document.querySelector('#import-confirm')"),
+                  "the preselected update")
+        self.assertEqual(self.js("document.querySelector('select[name=update_target]').value"), "FIELD-000002")
+        self.assertTrue(self.js("document.body.textContent.includes('Evidence:')"))
+        self.assertFalse(self.js("!!document.querySelector('#import-separate')"))
+        self.click("label[for=import-confirm-check]")
+        old_payload = self.js("new URLSearchParams(new FormData(document.querySelector('#import-confirm'))).toString()")
+        self.input("select[name=mode]", "new")
+        self.assertTrue(self.js("document.querySelector('#import-confirm button').disabled"))
+        self.click('button[form="import-settings"]:not([name])')
+        self.wait(lambda: self.js("!!document.querySelector('#import-separate')"), "the deliberate separate-copy override")
         self.click("label[for=import-confirm-check]")
         self.assertFalse(self.js("document.querySelector('#import-separate').checked"))
-        old_payload = self.js("new URLSearchParams(new FormData(document.querySelector('#import-confirm'))).toString()")
-        self.input("select[name=mode]", "preserve")
-        self.assertEqual(self.js("document.querySelector('[data-mode-fields=preserve]').disabled"), False)
-        self.assertTrue(self.js("document.querySelector('#import-confirm button').disabled"))
-        self.click("button[name=choose_update]")
-        self.wait(lambda: self.js("document.querySelector('select[name=mode]')?.value === 'update' && !!document.querySelector('#import-confirm button')"),
-                  "the suggested update comparison")
-        self.assertTrue(self.js("document.body.textContent.includes('Before and after')"))
-        self.assertFalse(self.js("!!document.querySelector('#import-separate')"))
         response = self.cdp("Runtime.evaluate", expression=f"""(async() => {{
             const r = await fetch('/import', {{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},
                 body:{json.dumps(old_payload)}}});
@@ -463,20 +483,20 @@ class BrowserTest(unittest.TestCase):
     def test_catalog_persists_filters_sort_view_and_resets(self):
         self.workspace("/catalog", "!!document.querySelector('#catalog-filters')")
         for name, value in (("q", "display"), ("language", "en-US"), ("status", "published"),
-                            ("sort", "number-desc"), ("group", "none"), ("view", "compact")):
+                            ("sort", "number-desc"), ("group", "none"), ("view", "maintenance")):
             self.input(f"#catalog-filters [name={name}]", value)
         self.click("#catalog-filters button")
-        self.wait(lambda: self.js("location.search.includes('view=compact') && !!document.querySelector('.catalog-list')"),
-                  "the saved compact view")
+        self.wait(lambda: self.js("location.search.includes('view=maintenance') && !!document.querySelector('.catalog-list')"),
+                  "the saved maintenance view")
         self.visit(self.base + "/catalog?group=language&q=", """location.search.includes('sort=number-desc')
             && document.querySelector('#catalog-filters [name=group]').value === 'language'
             && document.querySelector('#catalog-filters [name=q]').value === ''""")
         self.visit(self.base + "/catalog", """location.search.includes('status=published')
             && document.querySelector('#catalog-filters [name=q]').value === 'display'
-            && document.querySelector('#catalog-filters [name=view]').value === 'compact'""")
+            && document.querySelector('#catalog-filters [name=view]').value === 'maintenance'""")
         self.click("[data-reset-catalog]")
         self.wait(lambda: self.js("""location.search === '' && document.querySelector('#catalog-filters [name=q]').value === ''
-            && document.querySelector('#catalog-filters [name=view]').value === 'table'"""), "reset to collection defaults")
+            && document.querySelector('#catalog-filters [name=view]').value === 'browse'"""), "reset to collection defaults")
         self.workspace("/catalog", "document.querySelector('#catalog-filters [name=group]')?.value === 'categories'")
 
 
@@ -488,6 +508,7 @@ class BrowserTest(unittest.TestCase):
         write_json(self.repo.root / "kbforge.yaml", config)
         self.cdp("Emulation.setDeviceMetricsOverride", width=420, height=900, deviceScaleFactor=1, mobile=False)
         self.workspace("/", "!!document.querySelector('.metric')")
+        self.capture_artifact("dashboard-mobile")
         self.assertEqual(self.js("getComputedStyle(document.body).backgroundColor"), "rgb(242, 237, 248)")
         self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
         self.assertTrue(self.js("!!document.querySelector('.metric[href*=severity]')"))
@@ -501,7 +522,8 @@ class BrowserTest(unittest.TestCase):
         self.wait(lambda: self.js("location.pathname === '/bulk' && !!document.querySelector('select[name=field]')"),
                   "the selected editions")
         self.input("select[name=field]", "owner")
-        self.input("textarea[name=value]", "Fictional governance team")
+        self.js("document.querySelector('select[name=field]').dispatchEvent(new Event('change'))")
+        self.input("#bulk-owner-input", "Fictional governance team")
         self.click('button[value="preview"]')
         self.wait(lambda: self.js("!!document.querySelector('#bulk-confirm')"), "the before-and-after bulk preview")
         unauthorized = self.cdp("Runtime.evaluate", expression="""(async () => {
@@ -537,10 +559,10 @@ class BrowserTest(unittest.TestCase):
 
         self.click(".action-menu summary")
         self.click('a[href^="/history?"]')
-        self.wait(lambda: self.js("!!document.querySelector('.trash-items a')"), "the revision history")
-        entries = self.js("Array.from(document.querySelectorAll('.trash-items a'), link => link.textContent)")
+        self.wait(lambda: self.js("!!document.querySelector('.history-timeline a')"), "the revision history")
+        entries = self.js("Array.from(document.querySelectorAll('.history-timeline .timeline-row'), row => row.textContent)")
         self.assertTrue(any("Before bulk edit" in entry for entry in entries))
-        self.js("Array.from(document.querySelectorAll('.trash-items a')).find(link => link.textContent.includes('Before bulk edit')).click()")
+        self.js("Array.from(document.querySelectorAll('.history-timeline .timeline-row')).find(row => row.textContent.includes('Before bulk edit')).querySelector('a').click()")
         self.wait(lambda: self.js("!!document.querySelector('#restore-edition')"), "the revision comparison")
         self.click('label[for="restore-edition"]')
         self.click('form[action="/history"] button')
@@ -549,8 +571,12 @@ class BrowserTest(unittest.TestCase):
 
         self.workspace("/publications", "!!document.querySelector('button[value=preview]')")
         self.click('label:has(input[name="api"])')
+        from kbforge.pdf import pdf_available
+        if pdf_available():
+            self.click('label:has(input[name="pdf"])')
         self.click('button[value="preview"]')
-        self.wait(lambda: self.js("!!document.querySelector('#publish-confirm')"), "publication preflight")
+        self.wait(lambda: self.js("!!document.querySelector('#publish-confirm')"), "publication preflight", timeout=45)
+        self.capture_artifact("publication-preflight")
         self.assertTrue(self.js("document.body.textContent.includes('Translation')"))
         unauthorized = self.cdp("Runtime.evaluate", expression="""(async () => {
             const form = document.getElementById('publish-confirm').form;
@@ -568,11 +594,163 @@ class BrowserTest(unittest.TestCase):
                   "the active release")
         self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
 
+        from hashlib import sha256
+        from zipfile import ZipFile
+        from kbforge.backup import backup_collections
+        from kbforge.site_release import active_release, load_release
+
+        destination = self.root / "publication"
+        first = active_release(destination)
+        folder, manifest = load_release(destination, first)
+        catalog = json.loads((folder / "api/v1/catalog.json").read_text(encoding="utf-8"))
+        self.assertNotIn("FIELD-000004", [edition["id"] for edition in catalog["articles"]])
+        for edition in catalog["articles"]:
+            self.assertEqual(sha256((folder / edition["document"]).read_bytes()).hexdigest(), edition["sha256"])
+            self.assertTrue((folder / edition["html"]).is_file())
+            if pdf_available():
+                self.assertTrue((folder / edition["pdf"]).read_bytes().startswith(b"%PDF-"))
+        self.assertEqual(len(manifest["editions"]), 4)
+
+        expected = load_article(path)[0]
+        expected_fields = {key: expected[key] for key in ("title", "review_on", "revision")}
+        self.assertEqual(expected_fields["review_on"], (today + timedelta(days=21)).isoformat())
+        self.assertEqual(expected_fields["title"], load_article(EXAMPLE / "articles/FIELD-000001/en-US.md")[0]["title"])
+        self.assertGreater(expected_fields["revision"], load_article(EXAMPLE / "articles/FIELD-000001/en-US.md")[0]["revision"])
+        archive = self.root / "backup.zip"
+        backup_collections(self.repo.root, archive)
+        with ZipFile(archive) as bundle:
+            self.assertIsNone(bundle.testzip())
+            bundle.extractall(self.root / "verified-restore")
+        restored = Repository(self.root / "verified-restore/collection")
+        metadata, _ = load_article(restored.article_path("FIELD-000001", "en-US"))
+        self.assertEqual({key: metadata[key] for key in expected_fields}, expected_fields)
+        self.assertEqual(restored.reservations(), self.repo.reservations())
+        for asset in (path.parent / "assets").iterdir():
+            self.assertEqual((restored.article_path("FIELD-000001", "en-US").parent
+                              / "assets" / asset.name).read_bytes(), asset.read_bytes())
+        self.assertEqual(restored.article_path("FIELD-000001", "zh-CN").read_bytes(),
+                         (EXAMPLE / "articles/FIELD-000001/zh-CN.md").read_bytes())
+        self.assertTrue(any(restored.path("history", "revisions", "FIELD-000001").glob("*/revision.json")))
+        with AddressHTTPServer(ip_address("127.0.0.1"), 0,
+                               lambda *args: QuietHandler(restored, "restored-fixture", *args)) as recovered:
+            worker = Thread(target=recovered.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with urlopen(f"http://127.0.0.1:{recovered.server_port}/health", timeout=5) as response:
+                    self.assertEqual(response.status, 200)
+            finally:
+                recovered.shutdown()
+                worker.join()
+        original = path.read_bytes()
+        self.click('button[value="preview"]')
+        self.wait(lambda: self.js("!!document.querySelector('#publish-confirm')"), "second preflight", timeout=45)
+        self.click('label[for="publish-confirm"]')
+        self.click('button[value="publish"]')
+        self.wait(lambda: self.js("!!document.querySelector('button[value=preview-rollback]')"), "contextual rollback", timeout=45)
+        self.assertNotEqual(active_release(destination), first)
+        self.click('button[value="preview-rollback"]')
+        self.wait(lambda: self.js("!!document.querySelector('#rollback-confirm')"), "rollback preview")
+        self.click('label[for="rollback-confirm"]')
+        self.click('button[value="rollback"]')
+        self.wait(lambda: self.js("document.querySelector('[role=status]')?.textContent.includes('active again')"), "rollback result")
+        self.assertEqual(active_release(destination), first)
+        self.assertEqual(path.read_bytes(), original)
+
+
+    def test_large_catalog_layout_and_columns(self):
+        template, body = load_article(self.repo.article_path("FIELD-000003", "zh-CN"))
+        for number in range(10, 106):
+            key = f"FIELD-{number:06d}"
+            path = self.repo.article_path(key, "zh-CN")
+            path.parent.mkdir()
+            save_article(path, {**template, "id": key, "status": "draft",
+                         "title": f"合成测试文章 {number}：测试很长的标题 " + "长标题" * 30}, body)
+        self.workspace("/catalog?group=none", "document.querySelectorAll('.result-row').length >= 100")
+        self.capture_artifact("catalog-desktop")
+        self.cdp("Emulation.setDeviceMetricsOverride", width=420, height=860, deviceScaleFactor=1, mobile=False)
+        self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
+        self.capture_artifact("catalog-mobile")
+        self.js("""const field = document.querySelector('#catalog-filters select[name=view]');
+                    field.value = 'table'; field.dispatchEvent(new Event('change'));""")
+        self.wait(lambda: self.js("location.search.includes('view=table') && !!document.querySelector('[data-catalog-column]')"),
+                  "table and configurable columns")
+        self.click("details.toolbar-disclosure:has([data-catalog-column]) summary")
+        self.click('[data-catalog-column][value="owner"]')
+        self.wait(lambda: self.js("!Array.from(document.querySelectorAll('.catalog-results th')).some(th=>th.textContent==='Owner')"),
+                  "owner column hidden")
+        self.visit(self.base + "/catalog", "location.search.includes('view=table') && location.search.includes('columns=')")
+        self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
+        self.assertFalse(self.js("document.querySelector('[data-catalog-column][value=owner]').checked"))
+        self.js("document.querySelector('input[type=search]').focus()")
+        self.assertEqual(self.js("document.activeElement.type"), "search")
+
+    def test_review_deadline_editor_and_bulk_retry(self):
+        from datetime import date, timedelta
+        path = self.repo.article_path("FIELD-000001", "en-US")
+        other = self.repo.article_path("FIELD-000002", "en-US")
+        past = (date.today() - timedelta(days=2)).isoformat()
+        metadata, body = load_article(path)
+        save_article(path, {**metadata, "review_on": past}, body, raw_body=True)
+        self.workspace("/edit?id=FIELD-000001&language=en-US", "!!document.querySelector('#editor-modes')")
+        self.input("input[name=title]", "A revised fictional display guide")
+        self.save()
+        self.assertEqual(load_article(path)[0]["review_on"], past)
+        self.workspace("/edit?id=FIELD-000001&language=en-US", "!!document.querySelector('#editor-modes')")
+        self.input("input[name=review_on]", (date.today() - timedelta(days=1)).isoformat())
+        self.click("#editor-save")
+        self.wait(lambda: self.js("document.querySelector('#editor-save-error')?.textContent.includes('on or after today')"),
+                  "past deadlines are rejected when changed")
+        self.assertEqual(load_article(path)[0]["review_on"], past)
+
+        query = "/bulk?edition=FIELD-000001%2Fen-US&edition=FIELD-000002%2Fen-US"
+        self.workspace(query, "!!document.querySelector('#bulk-settings')")
+        self.js("""const field = document.querySelector('#bulk-settings select[name=field]');
+                    field.value='owner'; field.dispatchEvent(new Event('change'));""")
+        self.input("#bulk-owner-input", "Fictional team")
+        self.click('button[value="preview"]')
+        self.wait(lambda: self.js("!!document.querySelector('#bulk-confirm')"), "bulk preview")
+        original = other.read_bytes()
+        metadata, body = load_article(path)
+        save_article(path, {**metadata, "title": "Intervening fictional edit"}, body, raw_body=True)
+        self.click('label[for=bulk-confirm]')
+        self.click('button[value=apply]')
+        self.wait(lambda: self.js("document.querySelector('[role=alert]')?.textContent.includes('No changes were applied')"),
+                  "stale preview requires refresh")
+        self.assertEqual(other.read_bytes(), original)
+        self.assertEqual(self.js("document.querySelector('#bulk-owner-input').value"), "Fictional team")
+        self.capture_artifact("bulk-conflict")
+        self.click('button[value="preview"]')
+        self.wait(lambda: self.js("!!document.querySelector('#bulk-confirm')"), "refreshed preview")
+        self.click('label[for=bulk-confirm]')
+        self.click('button[value=apply]')
+        self.wait(lambda: self.js("document.querySelector('h1').textContent === 'Bulk edit complete'"), "updated editions")
+        self.assertEqual(load_article(path)[0]["title"], "Intervening fictional edit")
+        self.assertEqual(load_article(other)[0]["owner"], "Fictional team")
+
+    def test_long_workspace_title_keeps_search_in_header_row(self):
+        self.repo.config["workspace"] = {"name": "Northshore Technical Support and Field Services Knowledge Base"}
+        self.workspace("/", "!!document.querySelector('.workspace-title')")
+        for width in (1200, 1020, 850, 640, 420):
+            with self.subTest(width=width):
+                self.cdp("Emulation.setDeviceMetricsOverride", width=width, height=860, deviceScaleFactor=1, mobile=False)
+                result = self.js("""(() => {
+                    const brand = document.querySelector('.workspace-brand').getBoundingClientRect();
+                    const search = document.querySelector('.workspace-search').getBoundingClientRect();
+                    const width = document.querySelector('.workspace-search input').offsetWidth;
+                    return [Math.abs(brand.top + brand.height/2 - search.top - search.height/2), width,
+                            document.documentElement.scrollWidth <= innerWidth];
+                })()""")
+                self.assertGreater(result[1], 80)
+                self.assertTrue(result[2])
+                if width > 530:
+                    self.assertLess(result[0], 2)
+                self.capture_artifact(f"header-{width}")
+
     def test_theme_applies_to_workspace_catalog_and_publication(self):
         from kbforge.palette import contrast
         self.repo.config["workspace"] = {"accent": "#9fc0df", "navigation": "#e9f0f7", "background": "#171d25"}
         self.repo.config["branding"]["color"] = "#3b4853"
-        self.workspace("/catalog", "!!document.querySelector('.catalog-results th')")
+        self.workspace("/catalog?view=table", "!!document.querySelector('.catalog-results th')")
         tokens = self.js("""Object.fromEntries(['--surface','--ink','--muted','--accent-action','--accent-on',
             '--table-fill','--nav-ink','--workspace-navigation'].map(name => [name, getComputedStyle(document.body).getPropertyValue(name)]))""")
         for fg, bg in (("--ink", "--surface"), ("--muted", "--surface"), ("--accent-on", "--accent-action"),
@@ -646,7 +824,7 @@ class BrowserTest(unittest.TestCase):
         self.wait(lambda: self.js("location.pathname === '/edit' && !!document.querySelector('#field-owner-input')"),
                   "the new editor")
         self.assertEqual(load_article(article)[0]["owner"], "Field Operations")
-        self.click('#field-owner ~ .classification-control [aria-label="Remove Field Operations"]')
+        self.input("#field-owner-input", "")
         self.assertTrue(self.js("document.querySelector('#field-owner-input').validity.valueMissing"))
         saved = article.read_bytes()
         self.click("#editor-save")
@@ -658,7 +836,7 @@ class BrowserTest(unittest.TestCase):
         self.workspace(editor, "!!document.querySelector('#field-owner-input')")
         self.input("#field-owner-input", "field oper")
         self.click("#field-owner-suggestions [role=option]")
-        self.assertEqual(self.js("document.querySelectorAll('#field-owner ~ .classification-control .classification-chips li').length"), 1)
+        self.assertEqual(self.js("document.querySelectorAll('#field-owner ~ .classification-control .classification-chips li').length"), 0)
         self.save()
         self.assertEqual(load_article(article)[0]["owner"], "Field Operations")
 

@@ -2,6 +2,21 @@
 
 ## Unreleased · 尚未发布
 
+
+## v0.17.0-rc.2 (candidate) · 候选版
+
+- Reorganized the workspace around finding articles, addressing overdue work, and managing releases. Browse, configurable Table, and Maintenance views retain their settings per collection.
+- Unified metadata controls across editing, importing, and bulk updates. Stale bulk previews keep their proposed changes, and strong import matches preselect an update target with evidence.
+- Moved revision notes next to Save and added a dated history timeline, clearer review deadlines, compact download actions, and contextual release rollback.
+- Added automated functional and assisted usability acceptance with exportable reports. Manual application restart remains in place.
+
+### 简体中文
+
+- 围绕查找文章、处理待办和管理发布重组工作区。浏览、可配置表格与维护视图分别按知识库保存设置。
+- 统一编辑、导入和批量更新的元数据控件。批量预览过期后保留拟议更改，导入强匹配时会预选更新目标并显示依据。
+- 将修订备注移到保存按钮旁，增加按时间排列的历史，明确复审时限，并简化下载与回滚操作。
+- 增加自动功能验收、辅助可用性验收及可导出报告。应用更新后仍需手动重启。
+
 ## v0.17.0-rc.1
 
 - Open linked maintenance counts for lifecycle, owners, language coverage, review dates, outdated translations, and validation. Record reviews separately from substantive revisions.

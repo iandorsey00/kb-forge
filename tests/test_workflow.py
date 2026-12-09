@@ -177,7 +177,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("Custom metadata", create_form)
         self.assertIn('Internal<select name="custom.internal">', create_form)
         self.assertIn('<option value="false" selected>False</option>', create_form)
-        self.assertIn('name="custom.legacy_id" type="text" value="0"', create_form)
+        self.assertIn('name="custom.legacy_id" type="number" value="0"', create_form)
         existing_form = get("/edit?id=FIELD-000001&language=en-US")
         self.assertNotIn('<option value="false" selected>', existing_form)
         server.update_available = True

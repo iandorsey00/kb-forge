@@ -20,7 +20,7 @@ from kbforge.lifecycle import apply_lifecycle, lifecycle_preview
 from kbforge.package import export_packages
 from kbforge.pdf import pdf_available
 from kbforge.site_release import publish_site
-from kbforge.repository import Repository, load_article, write_json
+from kbforge.repository import Repository, load_article, save_article, write_json
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "example"
 BODY = "\n## Purpose\n\nCheck a fictional optical counter.\n\n## Steps\n\nRecord the display state.\n"
@@ -301,3 +301,22 @@ tags: [counter, sample]
         with patch.dict(os.environ, {"KBFORGE_DIAGRAM_CONFIG": str(settings),
                                      "KBFORGE_DIAGRAM_DEPS": str(self.root)}, clear=True):
             self.assertEqual(diagram_prefix(), self.root.resolve())
+
+    def test_import_recommendation_requires_unambiguous_strong_evidence(self):
+        from hashlib import sha256
+        from kbforge.importing import match_duplicates, recommended_matches
+
+        first = self.repo.article_path("FIELD-000001", "en-US")
+        metadata, body = load_article(first)
+        save_article(first, {**metadata, "previous_ids": ["FIELD-900001"]}, body, raw_body=True)
+        incoming = {"en-US": (metadata, body)}
+        fingerprint = sha256(b"synthetic source").hexdigest()
+        legacy = match_duplicates(self.repo, incoming, {}, "FIELD-900001", fingerprint,
+                                  {fingerprint: ["FIELD-900001"]})
+        [(target, reasons)] = list(recommended_matches(legacy))
+        self.assertEqual(target, "FIELD-000001")
+        self.assertIn("Previous article ID", reasons)
+        self.assertIn("Previously imported from this source", reasons)
+
+        ambiguous = match_duplicates(self.repo, incoming, {}, "FIELD-000002", fingerprint, {})
+        self.assertEqual({target for target, _ in recommended_matches(ambiguous)}, {"FIELD-000001", "FIELD-000002"})

@@ -199,7 +199,7 @@ def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False
     )
 
 
-def branded_article(repo, path, link_for=article_url, *, article=None, rendered=None):
+def branded_article(repo, path, link_for=article_url, *, article=None, rendered=None, document_detail=""):
     metadata, body = article if article is not None else load_article(path)
     if rendered is None:
         rendered = render_body(repo, path, body, link_for)
@@ -273,7 +273,7 @@ def branded_article(repo, path, link_for=article_url, *, article=None, rendered=
 <p>{esc(metadata.get("description", ""))}</p>
 <div class="document-control">{esc(metadata.get("id", ""))} ·
 {labels[0]} {esc(metadata.get("revision", ""))} · {labels[1]} {esc(metadata.get("updated_on", ""))} ·
-{labels[2]}{status_separator}{esc(status)}</div>{byline}</header>
+{labels[2]}{status_separator}{esc(status)}</div>{byline}{document_detail}</header>
 {pictures["cover_image"]}{rendered}
 {related_html}{pictures["footer_image"]}</article>'''
 

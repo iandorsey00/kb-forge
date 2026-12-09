@@ -1,6 +1,5 @@
 """Preview and apply a scoped metadata change through the collection transaction lock."""
 from contextlib import ExitStack
-from datetime import date
 from hashlib import sha256
 
 from .article_changes import install_article_files
@@ -8,13 +7,21 @@ from .catalog import group_values
 from .history import snapshot
 from .importing import digest, tree_fingerprint
 from .renumber import id_operation
-from .repository import LIST_FIELDS, article_source, parse_article, record_article_edit
+from .repository import LIST_FIELDS, article_source, parse_article, record_article_edit, validate_review_deadline
 
 FIELDS = {"owner": "Owner", "categories": "Categories", "products": "Products",
-          "tags": "Tags", "review_on": "Review date", "regions": "Regions", "countries": "Countries"}
-MODES = {"replace": "Replace", "add": "Add", "remove": "Remove"}
+          "tags": "Tags", "review_on": "Next review date", "regions": "Regions", "countries": "Countries"}
+MODES = {"replace": "Replace", "add": "Add", "remove": "Remove", "clear": "Clear"}
 MAX_SELECTION = 40
 STALE_BULK = "The saved articles or collection settings changed after this preview. No changes were applied. Generate a new preview."
+
+
+class BulkConflict(ValueError):
+    pass
+
+
+def supports(field, mode):
+    return mode == "replace" or (mode == "clear" and field != "owner") or (field in LIST_FIELDS and mode in ("add", "remove"))
 
 
 def fields(repo):
@@ -36,14 +43,16 @@ def selection(repo, raw):
 
 
 def typed_value(repo, field, text):
+    if isinstance(text, list):
+        if field not in LIST_FIELDS or not all(isinstance(item, str) for item in text):
+            raise ValueError("Invalid list of metadata values.")
+        return list(group_values({field: text}, field, repo.category_aliases))
     value = text.strip()
     if field == "owner" and (not value or "\n" in value or "\r" in value):
         raise ValueError("Enter an owner on one line.")
     if field in LIST_FIELDS:
         proposals = [part.strip() for line in value.splitlines() for part in line.split(",") if part.strip()]
         return list(group_values({field: proposals}, field, repo.category_aliases))
-    if field == "review_on" and value:
-        return date.fromisoformat(value).isoformat()
     if not value:
         return None
     kind = repo.custom_fields.get(field, {}).get("type")
@@ -62,10 +71,10 @@ def typed_value(repo, field, text):
 
 
 def build_plan(repo, raw, field, mode, text):
-    if field not in fields(repo) or mode not in MODES or (field not in LIST_FIELDS and mode != "replace"):
+    if field not in fields(repo) or mode not in MODES or not supports(field, mode):
         raise ValueError("Choose a supported field and operation. Add and Remove apply only to lists.")
-    proposed = typed_value(repo, field, text)
-    if mode != "replace" and not proposed:
+    proposed = None if mode == "clear" else typed_value(repo, field, text)
+    if mode in ("add", "remove") and not proposed:
         raise ValueError("Enter one or more values to add or remove.")
     paths = selection(repo, raw)
     trees = {article_id: tree_fingerprint(repo.path("articles", article_id))
@@ -76,7 +85,9 @@ def build_plan(repo, raw, field, mode, text):
         original, body = parse_article(path.read_text(encoding="utf-8"))
         old = original.get(field)
         new = proposed
-        if field in LIST_FIELDS and mode != "replace":
+        if field == "review_on":
+            validate_review_deadline(new, previous=old)
+        if field in LIST_FIELDS and mode in ("add", "remove"):
             if field in original and (not isinstance(old, list) or not all(isinstance(x, str) for x in old)):
                 raise ValueError(f"Correct the invalid {fields(repo)[field]} on {path.parent.name} before editing it in bulk.")
             existing = old or []
@@ -111,18 +122,18 @@ def apply_bulk(repo, raw, field, mode, text, expected):
         try:
             signature, _, changes, trees = build_plan(repo, raw, field, mode, text)
         except FileNotFoundError:
-            raise ValueError(STALE_BULK) from None
+            raise BulkConflict(STALE_BULK) from None
         if signature != expected:
-            raise ValueError(STALE_BULK)
+            raise BulkConflict(STALE_BULK)
         if not changes:
             return 0
         affected = sorted({path.parent.name for path in changes})
         with ExitStack() as recovery:
             for article_id in affected:
                 recovery.enter_context(snapshot(repo, article_id, f"Before bulk edit: {fields(repo)[field]}",
-                                                expected=trees[article_id]))
+                                                expected=trees[article_id], kind="bulk"))
             if build_plan(repo, raw, field, mode, text)[0] != expected:
-                raise ValueError(STALE_BULK)
+                raise BulkConflict(STALE_BULK)
             updates = {path: article_source(metadata, body, raw_body=True).encode("utf-8")
                        for path, (metadata, body) in changes.items()}
             install_article_files(repo, updates)

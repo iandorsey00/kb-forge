@@ -64,13 +64,13 @@ Filter by **Owner** and **Maintenance**, open an edition, and choose **Manage ar
 
 ## Compare and recover revisions
 
-Choose **Manage article → Revision history** on a saved edition to compare its old Markdown, metadata, and assets. Use **Revision note** in the editor to add an optional change summary and attribution. Restoring an edition saves the current version and assigns a new revision to the restored content. Other editions, the current lifecycle status, and the review record stay in place. If an image from history would overwrite a file another edition uses, copy it to a new filename and update the reference in the editor.
+Choose **Manage article → Revision history** on a saved edition to compare its old Markdown, metadata, and assets. Enter an optional **Revision note** next to **Save changes**. Attribution is available in **Article details**. Restoring an edition saves the current version and assigns a new revision to the restored content. Other editions, the current lifecycle status, and the review record stay in place. If an image from history would overwrite a file another edition uses, copy it to a new filename and update the reference in the editor.
 
 Restore a collection backup into a new directory. Open the restored copy and verify **Validation**, **Revision history**, **Trash**, and representative articles, translations, and images before replacing the working collection. Back up the collection before external edits and keep complete copies of managed publication destinations separately.
 
 ## Edit metadata in bulk
 
-Select up to 40 language editions in **Catalog** and choose **Edit selected metadata**. Select a field and preview the current and proposed values. Lists allow **Add**, **Remove**, and **Replace**. Single fields use **Replace**. Category aliases match their canonical categories. Use YYYY-MM-DD for dates, true or false for Boolean fields, and whole numbers for integers. Leave a replacement blank to clear an optional field. Confirm the displayed scope, and preview again if any selected article changed. Search and catalog settings are per browser and collection. Use **Reset filters and view** to clear them.
+Select up to 40 language editions in **Catalog** and choose **Edit selected metadata**. Select a field and preview the current and proposed values. Lists allow **Add**, **Remove**, and **Replace**. Single fields use **Replace**. Category aliases match their canonical categories. Use YYYY-MM-DD for dates, true or false for Boolean fields, and whole numbers for integers. Leave a replacement blank to clear an optional field. Confirm the displayed scope, and use **Refresh preview** on the conflict screen if a selected article changed. The proposed operation and selection carry over. Search and catalog settings are per browser and collection. Use **Reset filters and view** to clear them.
 
 ## Publish and roll back releases
 
@@ -89,3 +89,5 @@ Bulk edits and revision restoration stage all replacements and keep original fil
 3. Reopen the collection and check the affected editions. If recovery reports that an original is damaged or that a file was edited outside KB Forge, keep the recovery directory and consult the previous snapshots or a verified backup in a separate directory.
 
 A managed release is built and verified in staging before the active pointer is replaced. A failed build or activation leaves the previous release serving. Publication rollback switches a verified destination and preserves the source collection.
+
+Use **Browse** for article discovery, **Table** for selectable metadata columns, and **Maintenance** for review deadlines, findings, and translation status. The Publication manager remembers output choices per destination. Preview rollback from a previous release’s row. Run the [automated and assisted acceptance checks](acceptance-v0.17-rc2.md) on a fictional collection.

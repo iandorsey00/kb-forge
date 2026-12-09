@@ -25,15 +25,15 @@ def new_revision_id():
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:8]
 
 
-def write_manifest(path, article_id, summary, *, attribution=""):
+def write_manifest(path, article_id, summary, *, attribution="", kind="edit"):
     write_json(path, {
         "version": 1, "article_id": article_id, "at": datetime.now(timezone.utc).isoformat(),
-        "summary": summary, "attribution": attribution,
+        "summary": summary, "attribution": attribution, "kind": kind,
     })
 
 
 @contextmanager
-def snapshot(repo, article_id, summary, *, attribution="", expected=None):
+def snapshot(repo, article_id, summary, *, attribution="", expected=None, kind="edit"):
     """Call under the collection writer lock. Preserve a verified copy before changing files."""
     from .importing import tree_fingerprint
 
@@ -49,7 +49,7 @@ def snapshot(repo, article_id, summary, *, attribution="", expected=None):
         shutil.copytree(source, entry / "article")
         if tree_fingerprint(entry / "article") != before or tree_fingerprint(source) != before:
             raise ValueError("The article changed while its recovery copy was being made.")
-        write_manifest(entry / "revision.json", article_id, summary, attribution=attribution)
+        write_manifest(entry / "revision.json", article_id, summary, attribution=attribution, kind=kind)
         entry.rename(destination)
     try:
         yield before
@@ -206,6 +206,6 @@ def restore(repo, article_id, language, ref, expected):
         record_article_edit(metadata, current_body)
         updates = {path.parent / "assets" / name: data for name, data in changed_assets.items()}
         updates[path] = article_source(metadata, body, raw_body=True).encode("utf-8")
-        with snapshot(repo, article_id, f"Before restoring {language} from {ref}", expected=before):
+        with snapshot(repo, article_id, f"Before restoring {language} from {ref}", expected=before, kind="restore"):
             install_article_files(repo, updates)
     return True

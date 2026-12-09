@@ -68,7 +68,7 @@ if (workspaceSearch && document.body.dataset.collection) {
 }
 
 if (catalogFilters) {
-    const fields = ["q", "language", "status", "owner", "review", "group", "sort", "view"];
+    const fields = ["q", "language", "status", "owner", "review", "group", "sort", "view", "columns"];
     const navigation = new URL(location.href);
     if (navigation.searchParams.get("reset") === "1") {
         try {
@@ -82,7 +82,7 @@ if (catalogFilters) {
         let restore = false;
         for (const name of fields) {
             const field = catalogFilters.elements[name];
-            const value = prefs[name];
+            const value = name === "view" && prefs.view === "compact" ? "browse" : prefs[name];
             if (navigation.searchParams.has(name) || typeof value !== "string" || value === field.value) continue;
             if (field.options && ![...field.options].some(option => option.value === value)) continue;
             navigation.searchParams.set(name, value);
@@ -93,7 +93,17 @@ if (catalogFilters) {
     catalogFilters.addEventListener("submit", () => {
         rememberCatalog(Object.fromEntries(new FormData(catalogFilters)));
     });
-    for (const name of fields.slice(1)) {
+    for (const link of catalogFilters.querySelectorAll("[data-clear-filter]")) {
+        link.addEventListener("click", () => rememberCatalog({...catalogPreferences(), [link.dataset.clearFilter]: ""}));
+    }
+    for (const column of catalogFilters.querySelectorAll("[data-catalog-column]")) {
+        column.addEventListener("change", () => {
+            const columns = [...catalogFilters.querySelectorAll("[data-catalog-column]:checked")];
+            catalogFilters.elements.columns.value = columns.map(input => input.value).join(",") || "none";
+            catalogFilters.requestSubmit();
+        });
+    }
+    for (const name of ["group", "sort", "view"]) {
         catalogFilters.elements[name].addEventListener("change", () => catalogFilters.requestSubmit());
     }
 }
@@ -140,15 +150,56 @@ for (const menu of document.querySelectorAll(".action-menu")) {
     });
 }
 
-const classificationFields = document.querySelectorAll(".classification-field");
-if (classificationFields.length) {
-    const form = classificationFields[0].querySelector("input").form;
-    const format = document.createElement("input");
-    format.type = "hidden";
-    format.name = "classification_format";
-    format.value = "json";
-    form.append(format);
-    for (const field of classificationFields) setupClassificationField(field, form);
+const classificationForms = new Set();
+for (const root of document.querySelectorAll(".classification-field")) {
+    const form = root.querySelector("input").form;
+    if (!form) continue;
+    if (!classificationForms.has(form)) {
+        const format = document.createElement("input");
+        format.type = "hidden";
+        format.name = "classification_format";
+        format.value = "json";
+        form.append(format);
+        classificationForms.add(form);
+    }
+    setupClassificationField(root, form);
+}
+
+for (const field of document.querySelectorAll("[data-boolean-control]")) {
+    const select = field.querySelector("select");
+    if (select.value && !["true", "false"].includes(select.value)) continue;
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    const label = field.cloneNode(false);
+    label.removeAttribute("data-boolean-control");
+    label.className = "check-inline";
+    label.append(toggle, field.firstChild.textContent);
+    const state = document.createElement("span");
+    state.className = "muted";
+    state.setAttribute("role", "status");
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "text-button";
+    clear.textContent = "Clear";
+    const group = document.createElement("div");
+    group.className = "boolean-field";
+    group.append(label, state, clear);
+    field.after(group);
+    field.hidden = true;
+    function show() {
+        toggle.checked = select.value === "true";
+        state.textContent = select.value ? (toggle.checked ? "True" : "False") : "Not set";
+        clear.hidden = !select.value;
+    }
+    function set(value) {
+        select.value = value;
+        select.dispatchEvent(new Event("input", {bubbles: true}));
+        show();
+    }
+    toggle.addEventListener("change", () => set(toggle.checked ? "true" : "false"));
+    clear.addEventListener("click", () => { set(""); toggle.focus(); });
+    select.form?.addEventListener("kbforge:restore-draft", show);
+    show();
 }
 
 function decodeClassificationValues(value) {
@@ -203,11 +254,12 @@ function setupClassificationField(root, form) {
     input.setAttribute("aria-controls", suggestions.id);
     label.htmlFor = input.id;
     field.type = "hidden";
-    control.append(chips, input, suggestions);
+    control.append(...(single ? [input, suggestions] : [chips, input, suggestions]));
     root.append(control);
 
     let stored = JSON.parse(root.dataset.values);
     let selected = unique(stored);
+    if (single) input.value = field.value;
     const serialize = items => single ? (items[0] ?? "") : JSON.stringify(items);
     let offered = [];
     let active = -1;
@@ -221,7 +273,7 @@ function setupClassificationField(root, form) {
 
     function renderChips() {
         chips.hidden = !selected.size;
-        input.required = single && !selected.size;
+        input.required = single && field.required;
         chips.replaceChildren(...Array.from(selected, ([name, value]) => {
             const item = document.createElement("li");
             item.title = labels.get(value) ?? value;
@@ -241,7 +293,7 @@ function setupClassificationField(root, form) {
     }
 
     function sync(pending = false) {
-        const items = pending && input.value.trim() ? [...withValues([input.value]).values()] : stored;
+        const items = single ? [input.value.trim()] : pending && input.value.trim() ? [...withValues([input.value]).values()] : stored;
         const serialized = serialize(items);
         if (serialized === field.value) return;
         field.value = serialized;
@@ -249,6 +301,12 @@ function setupClassificationField(root, form) {
     }
 
     function add(values) {
+        if (single) {
+            input.value = values[0]?.trim() ?? "";
+            sync();
+            hideOptions();
+            return;
+        }
         const next = withValues(values);
         input.value = "";
         const changed = single
@@ -269,7 +327,7 @@ function setupClassificationField(root, form) {
             [...aliases].filter(([alias]) => alias.includes(query)).map(([, label]) => key(label))
         );
         offered = choices.filter(({value, title, keywords = ""}) =>
-            !selected.has(key(value)) &&
+            (single || !selected.has(key(value))) &&
             (searchKey(title + " " + keywords).includes(query) || aliasMatches.has(key(value)))
         ).slice(0, 8);
         const typed = canonical(input.value);
@@ -355,7 +413,7 @@ function setupClassificationField(root, form) {
     form.addEventListener("kbforge:restore-draft", () => {
         stored = single ? [field.value] : decodeClassificationValues(field.value);
         selected = unique(stored);
-        input.value = "";
+        input.value = single ? field.value : "";
         field.value = serialize(stored);
         renderChips();
         hideOptions();
@@ -808,7 +866,11 @@ const bulkSelection = document.querySelector("#bulk-selection");
 if (bulkSelection) {
     const choices = [...document.querySelectorAll(".catalog-select")];
     const button = bulkSelection.querySelector("button");
-    const refresh = () => { button.disabled = !choices.some(choice => choice.checked); };
+    const refresh = () => {
+        const count = new Set(choices.filter(choice => choice.checked).map(choice => choice.value)).size;
+        button.disabled = !count;
+        bulkSelection.querySelector("[role=status]").textContent = count ? count + " selected" : "";
+    };
     document.querySelector(".catalog-results").addEventListener("change", (event) => {
         if (!choices.includes(event.target)) return;
         for (const choice of choices) {
@@ -830,5 +892,66 @@ for (const publication of document.querySelectorAll("[data-publication-operation
     if (status) {
         publication.addEventListener("submit", () => { status.hidden = false; });
         addEventListener("pageshow", () => { status.hidden = true; });
+    }
+}
+
+
+const bulkSettings = document.querySelector("#bulk-settings");
+if (bulkSettings) {
+    const {field, operation} = bulkSettings.elements;
+    const panels = [...bulkSettings.querySelectorAll("[data-bulk-field]")];
+    function updateBulkField() {
+        const multi = ["categories", "products", "tags", "regions", "countries"].includes(field.value);
+        for (const option of operation.options) {
+            const allowed = option.value === "replace" ||
+                (option.value === "clear" && field.value && field.value !== "owner") ||
+                (multi && ["add", "remove"].includes(option.value));
+            option.hidden = option.disabled = !allowed;
+        }
+        if (!operation.value || operation.selectedOptions[0]?.disabled) operation.value = "replace";
+        bulkSettings.querySelector("[data-operation-label]").hidden = !field.value || field.value === "owner";
+        for (const panel of panels) {
+            panel.hidden = panel.disabled = panel.dataset.bulkField !== field.value || operation.value === "clear";
+        }
+    }
+    field.addEventListener("change", updateBulkField);
+    operation.addEventListener("change", updateBulkField);
+    updateBulkField();
+}
+
+
+const publicationSettings = document.querySelector("#publication-settings");
+if (publicationSettings) {
+    const key = "kbforge:publication-formats:" + document.body.dataset.collection + ":" + publicationSettings.dataset.destination;
+    const {pdf, api} = publicationSettings.elements;
+    try {
+        if (publicationSettings.dataset.restoreOptions === "yes") {
+            const saved = JSON.parse(localStorage.getItem(key));
+            if (typeof saved?.pdf === "boolean") pdf.checked = saved.pdf;
+            if (typeof saved?.api === "boolean") api.checked = saved.api;
+        }
+    } catch { /* Optional browser preferences. */ }
+    publicationSettings.addEventListener("change", () => {
+        try { localStorage.setItem(key, JSON.stringify({pdf: pdf.checked, api: api.checked})); }
+        catch { /* Optional browser preferences. */ }
+        invalidatePreview("#publish-confirm");
+    });
+}
+
+function invalidatePreview(checkbox) {
+    const form = document.querySelector(checkbox)?.form;
+    if (!form) return;
+    const button = form.querySelector("button");
+    if (button.disabled) return;
+    button.disabled = true;
+    const message = document.createElement("p");
+    message.setAttribute("role", "status");
+    message.textContent = "Options changed. Run the preview again to confirm.";
+    form.append(message);
+}
+
+if (bulkSettings) {
+    for (const event of ["input", "change"]) {
+        bulkSettings.addEventListener(event, () => invalidatePreview("#bulk-confirm"));
     }
 }

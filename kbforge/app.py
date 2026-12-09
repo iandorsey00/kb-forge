@@ -57,17 +57,18 @@ from .repository import (
     parse_article,
     record_article_edit,
     save_article,
+    validate_review_deadline,
 )
 
 from .update import RELEASES_URL, stable_update, update_available, update_checkout
 from .renumber import id_operation, renumber, renumber_all
 from .migrate import MIGRATIONS, migrate_articles
-from .management import Management
+from .management import Management, hidden
 from .governance_ui import Governance
 from .article_changes import require_clean, recover_article_update
 from .history import snapshot
 from .governance import OUTCOMES, REVIEWS, assess
-from .workspace_ui import action_menu, checkbox
+from .workspace_ui import action_menu, checkbox, classification_control, custom_control, display_date, read_classification, review_deadline
 from .authoring_spec import authoring_spec
 from .diagrams import diagram_status
 from .importing import inspect_import, install_import, load_sources
@@ -84,7 +85,7 @@ FIELDS = {
     "countries": "Countries",
     "tags": "Keywords and tags",
     "related": "Related articles",
-    "review_on": "Review date",
+    "review_on": "Next review date",
 }
 
 
@@ -172,17 +173,20 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
         available = ' class="update-available"' if update_label == "Update app…" else ""
         layout = ' class="editor-page"' if editor else ""
         recovery_script = '<script src="/editor-recovery.js" defer></script>' if editor else ""
+        search = "" if title == "Article catalog" else """
+<form class="workspace-search" action="/catalog" role="search">
+<input type="search" name="q" aria-label="Search articles" placeholder="Search articles">
+<button>Search</button></form>"""
         self.send_content(
             f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(title)} | {name}</title><link rel="stylesheet" href="/style.css">{fonts}
 <body data-collection="{collection_key}" style="{esc(css)}">
-<nav class="site" aria-label="Workspace"><strong><a href="/">{logo}{name}</a></strong>
+<nav class="site" aria-label="Workspace"><strong class="workspace-brand"><a href="/">{logo}<span class="workspace-title" title="{name}">{name}</span></a></strong>
+<div class="workspace-links">
 <a href="/catalog">Catalog</a><a href="/create">New article</a><a href="/import">Import article</a><a href="/validate">Validation</a>
-<a href="/updates" id="updates-link" aria-live="polite"{available}>{update_label}</a>
-<form class="workspace-search" action="/catalog" role="search">
-<input type="search" name="q" aria-label="Search articles" placeholder="Search articles">
-<button>Search</button></form></nav>
+<a href="/updates" id="updates-link" aria-live="polite"{available}>{update_label}</a></div>
+{search}</nav>
 <main{layout}>{body}</main>{recovery_script}<script src="/app.js" defer></script></body></html>""",
             status,
         )
@@ -237,7 +241,7 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
                 form = parse_qs(
                     self.rfile.read(size).decode("utf-8"),
                     keep_blank_values=True,
-                    max_num_fields=(6 * 24 if target.path == "/import" else 0) + 60 + (
+                    max_num_fields=((14 + len(self.repo.custom_fields)) * 24 if target.path == "/import" else 0) + 60 + (
                         len(self.repo.custom_fields)
                         if target.path in ("/create", "/edit")
                         else 0
@@ -471,9 +475,9 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
         self.page(
             "Workspace",
             f"""<h1>Documentation workspace</h1>
-<p class="muted collection-location">{esc(self.repo.config["branding"]["name"])} · {esc(self.repo.root)}</p>
-<div class="toolbar"><a class="button" href="/create">New article</a>
-<a class="button secondary" href="/catalog">Browse articles</a>{tools}</div>{cards}""",
+<p class="muted">{esc(self.repo.config["branding"]["name"])}</p>
+<div class="toolbar"><a class="button" href="/catalog">Browse articles</a>
+<a class="button secondary" href="/create">New article</a>{tools}</div>{cards}""",
         )
 
     def catalog(self, values):
@@ -559,39 +563,52 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
             return (f'<input class="catalog-select" type="checkbox" name="edition" value="{esc(key)}" '
                     f'form="bulk-selection" aria-label="Select {esc(path.parent.name)} ({esc(path.stem)})">')
 
-        headers = ["Article", "Language", "Type", "Owner", "Status", "Review date", "Updated"]
-        rendered_rows = [
-            [
-                f'<div class="catalog-article">{bulk_check(path)} <a href="{esc(article_url(path))}">{esc(meta.get("title", path.stem))}</a><br><small>{esc(path.parent.name)}</small></div>',
-                *[
-                    esc(meta.get(key, "")) if key == "owner"
-                    else f'<span class="catalog-token">{esc(meta.get(key, ""))}</span>'
-                    for key in ("language", "type", "owner", "status", "review_on", "updated_on")
-                ],
-            ]
-            for path, meta in rows
-        ]
-        view = values.get("view")
-        if view != "compact":
-            view = "table"
+        view = {"table": "table", "maintenance": "maintenance"}.get(values.get("view"), "browse")
+        column_labels = {"language": "Language", "type": "Type", "owner": "Owner", "status": "Status",
+                         "review_on": "Next review date", "updated_on": "Updated"}
+        column_value = values.get("columns", "language,type,owner,status")
+        columns = [key for key in dict.fromkeys(column_value.split(",")) if key in column_labels]
+        column_value = ",".join(columns) or "none"
+        counts = {}
+        if view == "maintenance":
+            flags = flags or assess(scanned)
+            for severity, relative, _ in self.repo.validate():
+                if severity in ("Error", "Warning"):
+                    counts.setdefault(relative, set()).add(severity)
+
+        def article_link(path, meta):
+            return f'<a href="{esc(article_url(path))}">{esc(meta.get("title") or path.stem)}</a>'
 
         def render_results(items, label):
             if view == "table":
-                return table(headers, [row for row, _, _ in items], scroll_label=label)
-            cards = "".join(
-                f'<li class="card"><strong>{bulk_check(path)} <a href="{esc(article_url(path))}">{esc(meta.get("title", path.stem))}</a></strong>'
-                f'<p class="muted">{esc(path.parent.name)} · {esc(path.stem)} · {esc(meta.get("status", ""))}</p>'
-                '</li>' for _, path, meta in items
-            )
-            return f'<ul class="catalog-list" aria-label="{esc(label)}">{cards}</ul>'
+                lines = []
+                for path, meta in items:
+                    first = f'<div class="catalog-article">{bulk_check(path)} {article_link(path, meta)}<br><small>{esc(path.parent.name)}</small></div>'
+                    lines.append([first, *(esc(meta.get(key, "")) for key in columns)])
+                return table(["Article", *(column_labels[key] for key in columns)], lines, scroll_label=label)
+            cards = []
+            for path, meta in items:
+                identity = f'{esc(path.parent.name)} · {esc(path.stem)} · {esc(meta.get("type", ""))}'
+                owner = esc(meta.get("owner") or "No owner")
+                tags = [esc(meta.get("status", "").title())] if isinstance(meta.get("status"), str) else []
+                if view == "maintenance":
+                    tags.append(review_deadline(meta.get("review_on"), flags[path]))
+                    if "translations" in flags[path]:
+                        tags.append('<span class="status-chip warning">Translation outdated</span>')
+                    relative = path.relative_to(self.repo.root).as_posix()
+                    for severity in sorted(counts.get(relative, ())):
+                        tags.append(f'<a class="status-chip warning" href="/validate?{esc(urlencode({"severity":severity,"file":relative}))}">{severity}</a>')
+                cards.append(f'<li class="result-row">{bulk_check(path)}<div><strong>{article_link(path,meta)}</strong>'
+                             f'<div class="result-meta">{identity}</div><div class="result-meta">{owner}'
+                             + (" · " + " · ".join(tags) if tags else "") + '</div></div></li>')
+            return f'<ul class="catalog-list catalog-lines" aria-label="{esc(label)}">{"".join(cards)}</ul>'
 
-        items = [(row, path, meta) for row, (path, meta) in zip(rendered_rows, rows)]
-        if not items:
+        if not rows:
             results = '<p class="empty-state">No articles match these filters.</p>'
         elif group in group_fields:
             groups = {}
-            for item in items:
-                for label in group_values(item[2], group, self.repo.category_aliases) or ("",):
+            for item in rows:
+                for label in group_values(item[1], group, self.repo.category_aliases) or ("",):
                     groups.setdefault(label.casefold(), (label, []))[1].append(item)
             sections = []
             for key in sorted(groups, key=lambda key: (not key, key)):
@@ -601,38 +618,45 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
                                 f'{render_results(members, heading)}</section>')
             results = "".join(sections)
         else:
-            results = render_results(items, "Catalog results")
+            results = render_results(rows, "Catalog results")
+        filter_labels = {"language": "Language", "status": "Status", "owner": "Owner", "review": "Maintenance"}
         filters = (
-            field(
-                "q", "Search articles and metadata", values.get("q", ""), kind="search"
-            )
-            + select(
-                "language",
-                "Language",
-                [(lang, lang) for lang in self.repo.config["languages"]],
-                values.get("language"),
-                "All languages",
-            )
-            + select(
-                "status",
-                "Status",
-                [(status, status.title()) for status in STATUSES],
-                values.get("status"),
-                "All statuses",
-            )
+            select("language", "Language", [(lang, lang) for lang in self.repo.config["languages"]], values.get("language"), "All languages")
+            + select("status", "Status", [(status, status.title()) for status in STATUSES], values.get("status"), "All statuses")
             + select("owner", "Owner", [(name, name) for name in owner_names], values.get("owner"), "All owners")
             + select("review", "Maintenance", REVIEWS.items(), review, "All articles")
-            + select("group", "Group by", [("none", "None"), *group_fields.items()], group)
-            + select("sort", "Sort by", sort_options.items(), sort)
-            + select("view", "View", [("table", "Table"), ("compact", "Compact")], view)
         )
+        active = []
+        canonical = {**values, "group": group, "sort": sort, "view": view, "columns": column_value}
+        for key, title in filter_labels.items():
+            if value := values.get(key):
+                reset_url = "/catalog?" + urlencode({**canonical, key: ""})
+                active.append(f'<a class="status-chip" href="{esc(reset_url)}" data-clear-filter="{key}" '
+                              f'aria-label="Clear {esc(title)}">{esc(REVIEWS.get(value,value) if key == "review" else value)} ×</a>')
+        columns_menu = ""
+        if view == "table":
+            column_choices = "".join(
+                f'<label class="check-inline"><input type="checkbox" data-catalog-column value="{key}"'
+                f'{" checked" if key in columns else ""}> {label}</label>' for key, label in column_labels.items())
+            columns_menu = f'<details class="toolbar-disclosure"><summary>Columns</summary><div class="inline-options">{column_choices}</div></details>'
         bulk_action = ('<form id="bulk-selection" class="toolbar" action="/bulk">'
-                       '<button class="secondary" type="submit">Edit selected metadata</button></form>' if items else '')
+                       '<button class="secondary" type="submit">Edit selected metadata</button><span role="status"></span></form>' if rows else '')
         self.page(
             "Article catalog",
-            f"""<h1>Article catalog</h1><form id="catalog-filters" class="panel catalog-controls" data-collection="{collection_key}"><div class="grid">{filters}</div>
-<div class="actions"><button>Search</button><a class="button secondary" href="/catalog?reset=1" data-reset-catalog>Reset filters and view</a></div></form>
-{bulk_action}<div class="catalog-results">{results}</div>""",
+            f"""<h1>Article catalog</h1>
+<form id="catalog-filters" class="catalog-controls" data-collection="{collection_key}">
+<div class="search-strip">{field("q", "Search articles", values.get("q", ""), kind="search")}<button>Search</button></div>
+<div class="catalog-toolbar">
+{select("view", "View", [("browse","Browse"),("table","Table"),("maintenance","Maintenance")], view)}
+{select("group", "Group by", [("none","None"), *group_fields.items()], group)}
+{select("sort", "Sort by", sort_options.items(), sort)}
+{hidden("columns",column_value)}{columns_menu}
+</div>
+<div class="catalog-filter-shell"><details class="toolbar-disclosure catalog-filters"><summary>Filters {f'({len(active)})' if active else ''}</summary>
+<div class="grid">{filters}</div><button class="secondary">Apply filters</button></details>
+<div class="filter-summary">{"".join(active)}<a href="/catalog?reset=1" data-reset-catalog>Reset filters and view</a></div></div>
+</form><div class="results-heading"><p>{len(rows)} {"edition" if len(rows)==1 else "editions"}</p>{bulk_action}</div>
+<div class="catalog-results">{results}</div>""",
         )
 
     def classification_suggestions(self, rows, *, article_id=None, language=None):
@@ -657,28 +681,19 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
         ]
         return suggestions
 
+    @staticmethod
+    def field_label(key):
+        return FIELDS[key]
+
     def standard_metadata_fields(self, metadata, names, *, form_id="", suggestions=None):
         fields = []
         for name in names:
             label = FIELDS[name]
             value = metadata.get(name, "")
             if suggestions and name in suggestions:
-                values = value if isinstance(value, list) else [value]
-                values = [item for item in values if isinstance(item, str) and item.strip()]
-                form = f' form="{form_id}"' if form_id else ""
-                aliases = self.repo.category_aliases if name == "categories" else {}
-                single = name == "owner"
-                mode = " data-single" if single else ""
-                required = " required" if single else ""
-                fallback = "" if single else '<noscript><small>Separate values with commas.</small></noscript>'
-                fields.append(
-                    f'<div class="classification-field"{mode} data-values="{esc(json.dumps(values))}" '
-                    f'data-choices="{esc(json.dumps(suggestions[name]))}" '
-                    f'data-aliases="{esc(json.dumps(aliases))}">'
-                    f'<label for="field-{name}">{label}</label>'
-                    f'<input id="field-{name}" name="{name}" value="{esc(", ".join(values))}"{form}{required}>'
-                    f'{fallback}</div>'
-                )
+                fields.append(classification_control(name, label, value, suggestions[name],
+                              aliases=self.repo.category_aliases if name == "categories" else None,
+                              form_id=form_id, single=name == "owner"))
             else:
                 fields.append(field(
                     name,
@@ -698,20 +713,7 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
                 definition.get("default", "") if creating else metadata.get(name, "")
             )
             form_name = f"custom.{name}"
-            if definition["type"] == "boolean":
-                options = [("true", "True"), ("false", "False")]
-                if type(value) is bool:
-                    selected = "true" if value else "false"
-                elif not creating and name in metadata:
-                    selected = "invalid"
-                    options.append(("invalid", f"Invalid value ({value})"))
-                else:
-                    selected = ""
-                fields.append(
-                    select(form_name, label, options, selected, "Not set", form_id=form_id)
-                )
-            else:
-                fields.append(field(form_name, label, value, form_id=form_id))
+            fields.append(custom_control(form_name, label, definition["type"], value, form_id=form_id))
         return "".join(fields)
 
     def submitted_custom_metadata(self, values):
@@ -745,32 +747,10 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
     def submitted_metadata(self, values):
         metadata = {key: values.get(key, "").strip() for key in FIELDS}
         for key in CLASSIFICATION_FIELDS:
-            if key in values and values.get("classification_format") == "json":
-                try:
-                    items = json.loads(values[key])
-                except (json.JSONDecodeError, RecursionError):
-                    raise ValueError(f"Invalid {FIELDS[key].lower()} list.") from None
-                if not isinstance(items, list) or not all(
-                    isinstance(item, str) and item.strip() for item in items
-                ):
-                    raise ValueError(f"Invalid {FIELDS[key].lower()} list.")
-                metadata[key] = items
-                continue
-            metadata[key] = list(
-                dict.fromkeys(
-                    item.strip()
-                    for item in values.get(key, "").split(",")
-                    if item.strip()
-                )
-            )
+            metadata[key] = read_classification(values.get(key, ""), label=FIELDS[key],
+                                                encoded=key in values and values.get("classification_format") == "json")
         if not metadata["title"] or not metadata["owner"]:
             raise ValueError("Title and owner are required.")
-        if (
-            metadata["review_on"]
-            and date.fromisoformat(metadata["review_on"]).isoformat()
-            != metadata["review_on"]
-        ):
-            raise ValueError("Use YYYY-MM-DD for the review date.")
         return metadata
 
     def normalize_classification(self, metadata, previous):
@@ -844,6 +824,7 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
 
     def create(self, values):
         metadata = self.submitted_metadata(values)
+        validate_review_deadline(metadata["review_on"])
         self.normalize_classification(metadata, {})
         metadata.update(self.submitted_custom_metadata(values))
         metadata.update(
@@ -883,9 +864,12 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
         menu = action_menu("Manage article", actions, (("Move to trash", target + "trash"),))
         review = metadata.get("_kbforge_last_review")
         review_note = ""
-        if isinstance(review, dict) and isinstance(outcome := review.get("outcome"), str) and outcome in OUTCOMES:
-            review_note = (f'<p class="muted no-print">Last review {esc(review.get("at", ""))} · {esc(OUTCOMES[outcome])} '
-                           f'· Next review {esc(metadata.get("review_on") or "not set")}</p>')
+        if metadata.get("status") != "retired":
+            last = "No review recorded"
+            if isinstance(review, dict) and isinstance(outcome := review.get("outcome"), str) and outcome in OUTCOMES:
+                last = f'{esc(display_date(review.get("at")))} · {esc(OUTCOMES[outcome])}'
+            review_note = (f'<dl class="article-review document-control no-print"><div><dt>Last completed review</dt><dd>{last}</dd></div>'
+                           f'<div><dt>Next review</dt><dd>{review_deadline(metadata.get("review_on"))}</dd></div></dl>')
         alternates = f'<div class="actions article-editions">{"".join(editions)}</div>' if editions else ""
         self.page(
             "Article",
@@ -893,7 +877,7 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
 <a class="button secondary" href="{esc(article_url(path, 'edit'))}">Edit</a>
 <a class="button" href="{esc(article_url(path, 'publish'))}">Publish</a>
 {menu}{alternates}</div>
-{review_note}{branded_article(self.repo, path, article=(metadata, body))}""",
+{branded_article(self.repo, path, article=(metadata, body), document_detail=review_note)}""",
             publication=True,
         )
 
@@ -954,6 +938,8 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
             if custom
             else ""
         )
+        note_placeholder = ("Required for changes" if self.repo.config.get("workspace", {}).get("require_revision_note") is True
+                            else "Optional summary")
         self.page(
             "Edit article",
             f'''<div class="editor-breadcrumb"><a href="/catalog">Catalog</a><span aria-hidden="true">/</span> Edit article</div>
@@ -964,6 +950,7 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
 <div class="editor-actions">
 <span id="editor-save-state" role="status"></span>
 <a class="button secondary" href="{esc(article_url(path))}" target="_blank" rel="noopener">View article<span class="visually-hidden"> (opens in a new tab)</span></a>
+<label class="revision-note">Revision note <input name="change_summary" maxlength="240" form="{form_id}" placeholder="{note_placeholder}"></label>
 <button id="editor-save" type="submit" form="{form_id}">Save changes</button>
 </div></header>
 <p id="editor-save-error" role="alert" hidden></p>
@@ -1033,11 +1020,8 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
 <footer class="editor-status" id="editor-line-count" hidden></footer>
 </section></form>
 <aside class="editor-sidebar" aria-label="Article settings and images">
-<details class="editor-card"><summary>Revision note</summary><div class="editor-fields">
-<label>Change summary <input name="change_summary" maxlength="240" form="article-editor"></label>
-<label>Changed by <input name="changed_by" maxlength="120" form="article-editor"></label></div></details>
 <details class="editor-card editor-details" open><summary>Article details</summary>
-<div class="editor-fields">{basics}{types}{status}{translation}</div></details>
+<div class="editor-fields">{basics}{types}{status}{translation}<label>Changed by (optional) <input name="changed_by" maxlength="120" form="{form_id}"></label></div></details>
 <details class="editor-card"><summary>Classification</summary>
 <div class="editor-fields">{classification}</div></details>
 {custom_section}
@@ -1084,6 +1068,7 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
                 )
             metadata, body = parse_article(data.decode("utf-8"))
             updates = self.submitted_metadata(values)
+            validate_review_deadline(updates["review_on"], previous=metadata.get("review_on"))
             self.normalize_classification(updates, metadata)
             if (
                 values.get("status") not in STATUSES
@@ -1124,7 +1109,10 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
                     metadata[name] = value
             if changed:
                 first = initial_draft(metadata, body)
-                summary = values.get("change_summary", "").strip()[:240] or f"Edited {path.stem}"
+                summary = values.get("change_summary", "").strip()[:240]
+                if self.repo.config.get("workspace", {}).get("require_revision_note") is True and not summary:
+                    raise ValueError("Enter a revision note before saving these changes.")
+                summary = summary or f"Edited {path.stem}"
                 attribution = values.get("changed_by", "").strip()[:120]
                 recovery = nullcontext() if first else snapshot(
                     self.repo, path.parent.name, summary, attribution=attribution
@@ -1159,7 +1147,7 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
             encoded = values.get("image", "")
             padding = "=" * (-len(encoded) % 4)
             image = base64.b64decode(encoded + padding, altchars=b"-_", validate=True)
-            with snapshot(self.repo, path.parent.name, f"Attached an image to {path.stem}"):
+            with snapshot(self.repo, path.parent.name, f"Attached an image to {path.stem}", kind="asset"):
                 relative = self.repo.store_image(
                     path.parent.name, values.get("filename", ""), image
                 )
@@ -1190,7 +1178,7 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
         edit_links = {}
         for level, relative, message in findings:
             counts[level] += 1
-            if severity and level != severity:
+            if (severity and level != severity) or (values.get("file") and relative != values["file"]):
                 continue
             if relative not in edit_links:
                 parts = Path(relative).parts
@@ -1247,32 +1235,21 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
 
     def publish(self, values):
         path = self.path_from(values)
-        url = esc(article_url(path, "pdf"))
-        package = esc(article_url(path, "package"))
-        pdf_link = (
-            f'<a class="button" href="{url}" target="_blank" rel="noopener">Open branded PDF <span aria-hidden="true">↗</span><span class="visually-hidden"> (opens in a new tab)</span></a>'
-            f'<a class="button secondary" href="{url}&amp;download=1">Download PDF</a>'
-            if pdf_available()
-            else ""
-        )
-        dependency_help = (
-            "" if pdf_link else
-            '<p class="muted">Install PDF support with <code>python -m pip install -r requirements-pdf.txt</code>, then restart KB Forge.</p>'
-        )
-        self.page(
-            "Publish article",
-            f'''<div class="actions">
+        url = article_url(path, "pdf")
+        package = article_url(path, "package")
+        pdf_link = ""
+        downloads = [("Download Markdown package", package)]
+        dependency_help = ""
+        if pdf_available():
+            pdf_link = (f'<a class="button" href="{esc(url)}" target="_blank" rel="noopener">Open branded PDF '
+                        '<span aria-hidden="true">↗</span><span class="visually-hidden"> (opens in a new tab)</span></a>')
+            downloads = [("Download PDF", url + "&download=1"), *downloads,
+                         ("Download Markdown and PDFs", package + "&pdfs=1")]
+        else:
+            dependency_help = '<p class="muted">Install <code>requirements-pdf.txt</code> and restart KB Forge to enable PDFs.</p>'
+        self.page("Publish article", f'''<div class="toolbar no-print">
 <a class="button secondary" href="{esc(article_url(path))}">Back to article</a>
-<a class="button secondary" href="/publications">Publication manager</a>
-{pdf_link}</div>
-<div class="actions">
-<a class="button secondary" href="{package}">Download Markdown package</a>
-{f'<a class="button secondary" href="{package}&amp;pdfs=1">Download Markdown and PDFs</a>' if pdf_link else ""}
-</div>
-{dependency_help}
-{branded_article(self.repo, path)}''',
-            publication=True,
-        )
+{pdf_link}{action_menu("Download", downloads)}</div>{dependency_help}{branded_article(self.repo, path)}''', publication=True)
 
 
 def main(argv=None):

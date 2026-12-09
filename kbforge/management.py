@@ -14,12 +14,12 @@ from urllib.parse import urlencode
 from .authoring_spec import authoring_spec
 from .diagrams import diagram_status
 from .importing import (
-    MAX_SOURCE, Source, inspect_import, install_import, load_sources, mapped_editions, portable_markdown,
+    MAX_SOURCE, Source, inspect_import, install_import, load_sources, mapped_editions, portable_markdown, recommended_matches,
 )
 from .lifecycle import apply_lifecycle, lifecycle_preview, list_trash
 from .publishing import article_url, branded_article, esc, render_body
-from .repository import TOKEN, load_article, read_mapping
-from .workspace_ui import action_menu, alert, checkbox
+from .repository import LIST_FIELDS, TOKEN, load_article, read_mapping
+from .workspace_ui import action_menu, alert, checkbox, classification_control, custom_control, read_classification
 
 
 @dataclass
@@ -190,20 +190,47 @@ class Management:
                 metadata = read_mapping(raw)
                 for key in ("title", "owner", "language", "type"):
                     metadata[key] = values.get(f"{key}_{index}", "").strip()
+                for key in (*LIST_FIELDS, "related"):
+                    name_key = f"{key}_{index}"
+                    if name_key in values:
+                        items = read_classification(values[name_key], label=self.field_label(key),
+                                                    encoded=values.get("classification_format") == "json")
+                        if items or key in metadata or key in portable_markdown(data)[0]:
+                            metadata[key] = items
+                if f"review_on_{index}" in values:
+                    date_value = values[f"review_on_{index}"].strip()
+                    if date_value:
+                        metadata["review_on"] = date_value
+                    else:
+                        metadata.pop("review_on", None)
+                custom = self.submitted_custom_metadata({f"custom.{key}": values[f"custom.{key}_{index}"]
+                              for key in self.repo.custom_fields if f"custom.{key}_{index}" in values})
+                for key, value in custom.items():
+                    if value is None:
+                        metadata.pop(key, None)
+                    else:
+                        metadata[key] = value
                 corrections[name] = metadata, body
             except (ValueError, RecursionError) as error:
                 form_errors.append((name, str(error)))
         mode = values.get("mode", session.options.get("mode", "new"))
         target = values.get("update_target" if mode == "update" else "preserve_target",
                             session.options.get("target", "")).strip()
+        auto_target = not session.key or source_key != session.key
         if recommended := values.get("choose_update"):
             mode, target = "update", recommended
         elif values.get("previous_source", source_key) != source_key:
             mode, target = "new", ""
         request = {"mode": mode, "target": target, "corrections": corrections}
         with TemporaryDirectory(prefix="kbforge-import-preview-") as staging:
-            staged = Path(staging)
+            staged = Path(staging) / "preview"
             plan = inspect_import(self.repo, source, staged, **request)
+            recommended = list(recommended_matches(plan.duplicates))
+            if auto_target and mode == "new" and len(recommended) == 1:
+                mode, target = "update", recommended[0][0]
+                request.update(mode=mode, target=target)
+                staged = Path(staging) / "suggested"
+                plan = inspect_import(self.repo, source, staged, **request)
             previews = []
             if plan.article_id and not any(level == "Error" for level, _, _ in plan.findings):
                 for language, (metadata, body) in plan.editions.items():
@@ -216,6 +243,8 @@ class Management:
         session.destination_fingerprint = plan.destination_fingerprint
 
         editors = []
+        scanned = [(path, metadata, body) for path, metadata, body, error in self.repo.scan() if not error]
+        suggestions = self.classification_suggestions(scanned)
         type_options = [("", "Select a type")] + [(kind, obj.get("label", kind))
                                                   for kind, obj in self.repo.templates.items()]
         languages = [("", "Select a language")] + [(lang, lang) for lang in self.repo.config["languages"]]
@@ -225,21 +254,34 @@ class Management:
                 next(iter(initial.values())) if initial else portable_markdown(contents)
             )
             basic = {key: original.get(key, "") for key in ("title", "owner", "language", "type")}
-            additional = {key: value for key, value in original.items() if key not in basic}
+            controlled = (*LIST_FIELDS, "related", "review_on", *self.repo.custom_fields)
+            additional = {key: value for key, value in original.items() if key not in basic and key not in controlled}
             metadata_text = json.dumps(additional, ensure_ascii=False, indent=2)
             if any(file == name for file, _ in form_errors):
                 metadata_text = values[f"metadata_{index}"]
                 basic = {key: values.get(f"{key}_{index}", "") for key in basic}
                 body = values[f"body_{index}"]
-            editors.append(f"""<details class="create-section" open><summary>{esc(name)}</summary>
+            owner_control = classification_control(f"owner_{index}", "Owner", basic["owner"], suggestions["owner"],
+                                                   form_id="import-settings", single=True)
+            fields = [custom_control(f"review_on_{index}", "Next review date", "date",
+                                     original.get("review_on", ""), form_id="import-settings")]
+            fields.extend(classification_control(f"{key}_{index}", self.field_label(key), original.get(key, []),
+                          suggestions[key], aliases=self.repo.category_aliases if key == "categories" else None,
+                          form_id="import-settings") for key in (*LIST_FIELDS, "related"))
+            fields.extend(custom_control(f"custom.{key}_{index}", definition.get("label", key), definition["type"],
+                                         original.get(key, ""), form_id="import-settings")
+                          for key, definition in self.repo.custom_fields.items())
+            editors.append(f"""<details class="create-section"{' open' if form_errors else ''}><summary>{esc(name)}</summary>
 <div class="create-fields">
 <label>Title <input form="import-settings" name="title_{index}" value="{esc(basic['title'])}"></label>
-<label>Owner <input form="import-settings" name="owner_{index}" value="{esc(basic['owner'])}"></label>
+{owner_control}
 <label>Language <select form="import-settings" name="language_{index}">{options(languages, basic['language'])}</select></label>
 <label>Document type <select form="import-settings" name="type_{index}">{options(type_options, basic['type'])}</select></label></div>
-<label for="import-metadata-{index}">Additional and custom metadata (JSON)</label>
+<div class="create-fields">{''.join(fields)}</div>
+<details class="import-extra"><summary>Other metadata (JSON)</summary>
+<label for="import-metadata-{index}" class="visually-hidden">Other metadata</label>
 <textarea id="import-metadata-{index}" form="import-settings" name="metadata_{index}" rows="10" spellcheck="false">
-{esc(metadata_text)}</textarea>
+{esc(metadata_text)}</textarea></details>
 <label for="import-body-{index}">Markdown</label>
 <textarea id="import-body-{index}" form="import-settings" name="body_{index}" rows="10">
 {esc(body)}</textarea></details>""")
@@ -247,7 +289,9 @@ class Management:
         for path, metadata, _, error in self.repo.scan():
             if not error:
                 candidates.setdefault(path.parent.name, f"{path.parent.name} · {metadata.get('title', '')}")
-        candidate_options = options([("", "Select an article"), *candidates.items()], target if mode == "update" else "")
+        suggested_ids = [key for key, _ in recommended]
+        candidate_order = sorted(candidates, key=lambda key: (key not in suggested_ids, key))
+        candidate_options = options([("", "Select an article"), *((key, candidates[key]) for key in candidate_order)], target if mode == "update" else "")
         modes = [("new", "Import as new"), ("update", "Update existing"), ("preserve", "Preserve ID for migration")]
         findings = [*plan.findings, *(("Error", file, error) for file, error in form_errors)]
         errors = sum(level == "Error" for level, _, _ in findings)
@@ -260,13 +304,15 @@ class Management:
                 ("Article", "Reason"), [(key, "; ".join(reasons)) for key, reasons in plan.duplicates]
             ), expanded=mode != "update")
         recommendation = ""
-        strong_match = next((key for key, reasons in plan.duplicates
-                             if key in candidates and "Same article ID" in reasons), "")
-        if strong_match and mode != "update":
-            recommendation = (alert(f"The source ID matches {strong_match}. Updating that article is recommended.", "warning")
-                              + f'<button class="secondary" type="submit" name="choose_update" value="{esc(strong_match)}">Review update to {esc(strong_match)}</button>')
+        if len(recommended) == 1:
+            key, reasons = recommended[0]
+            recommendation = alert(f"Recommended update: {key}. Evidence: {', '.join(reasons)}.")
+            if mode != "update" or target != key:
+                recommendation += f'<button class="secondary" name="choose_update" value="{esc(key)}">Review update to {esc(key)}</button>'
+        elif len(recommended) > 1:
+            recommendation = alert("Multiple articles match this import. Choose an update target after reviewing the evidence.", "warning")
         states, changes = proposal_details(self.repo, plan, source)
-        changes_html = section("Before and after", changes, expanded=True) if changes else ""
+        changes_html = section("Before and after", changes, expanded=mode == "update") if changes else ""
         source_select = (
             f'<label>Source article <select name="source">{options([(item, item) for item in session.sources], source_key)}</select></label>'
             if len(session.sources) > 1 else hidden("source", source_key)

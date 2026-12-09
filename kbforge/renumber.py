@@ -234,7 +234,7 @@ def renumber_recovery(repo, changes):
 
     with ExitStack() as recovery:
         for article_id in sorted({path.parent.name for path in changes}):
-            recovery.enter_context(snapshot(repo, article_id, "Before changing article identifiers or references"))
+            recovery.enter_context(snapshot(repo, article_id, "Before changing article identifiers or references", kind="lifecycle"))
         yield
 
 

@@ -28,7 +28,7 @@
 | `status` | `draft`（草稿）、`published`（已发布）或 `retired`（已停用） |
 | `revision` | 正整数。修改对应语言版本时应递增。 |
 | `updated_on` | 必填，采用 `YYYY-MM-DD` 格式 |
-| `review_on` | 下一次复审日期，采用 `YYYY-MM-DD` 格式。缺少日期会产生警告。 |
+| `review_on` | 下一次复审日期，采用 `YYYY-MM-DD` 格式。缺少日期会产生警告。新设定的截止日期须为今天或之后，导入可保留历史日期。 |
 | `description` | 可选的内容摘要 |
 | `products`、`categories`、`regions`、`countries`、`tags` | 可选数组，元素为非空字符串 |
 | `related` | 可选数组，元素为其他文章的编号 |
@@ -313,6 +313,7 @@ python3 -m kbforge work-collection --migrate author --author "Example Author" --
 
 - `history/revisions/<id>/<时间戳>-<随机值>/article/` 保存操作前的全部语言版本和资源。同级的 `revision.json` 记录 UTC 时间、变更摘要和可选的修改人。
 - `history/imports/<id>/<时间戳>-<随机值>/` 保存兼容的导入前快照。没有清单的旧快照使用通用说明。历史可追溯重新分配编号前保留的旧编号。
+- 历史记录除时间与备注外，还保存操作类型。旧记录仍可读取。
 - 内部对象 `_kbforge_last_review` 包含日期 `at`、结果 `outcome`（`unchanged`、`updated` 或 `follow-up`）和可选的 `by`。记录复审时也会设置 `review_on`，并保留 `revision` 和 `updated_on`。
 - 恢复操作可将单个语言版本的 Markdown、适用元数据和引用图片保存为新修订，同时保留当前编号、生命周期、复审信息、其他语言版本和未引用资源。Markdown 差异显示有长度限制，检查大幅变更时请查看归档源文件。
 - 知识库 ZIP 备份包含历史和回收站。文章包包含当前版本、前置元数据和资源。发布输出及协作传输不包含历史快照与回收站。保存完整副本会增加磁盘和备份用量，历史没有自动过期机制。验证完整备份后，可在知识库外归档较早的历史。永久删除回收站条目后，历史、备份或发布站点中仍可能保留副本。请分别检查这些位置，并保留编号登记。
@@ -335,3 +336,5 @@ python3 -m kbforge work-collection --migrate author --author "Example Author" --
 各策略默认为 `warn`（警告），设为 `block` 时须先修正。缺少负责人、必填元数据或翻译关系无效、资源缺失或无效、链接损坏或指向未发布版本、必需内容渲染失败，均会阻止托管发布。发布前检查针对已发布版本，同时报告无法读取、不能确定生命周期的源文件。工作区发布和 `--publish-site --apply` 强制执行这些检查。静态导出和 `--push-site` 保持原有流程。
 
 回滚验证选定版本的输出文件，并切换当前发布指针。请通过修订历史或知识库备份恢复源内容。如需保留发布历史，请单独备份发布目标目录。
+
+将 `workspace.require_revision_note` 设为 `true`，可要求在编辑器保存实质更改时填写修订备注。预览与未改动的保存无需备注。已完成复审的日期可以是过去的日期，不可晚于今天。

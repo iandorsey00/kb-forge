@@ -149,6 +149,19 @@ def save_article(path, metadata, body, *, raw_body=False):
     atomic_text(path, article_source(metadata, body, raw_body=raw_body))
 
 
+def validate_review_deadline(value, *, previous=None, today=None):
+    if value and value != previous:
+        today = today or date.today()
+        try:
+            parsed = date.fromisoformat(value)
+            if parsed.isoformat() != value:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError("Use YYYY-MM-DD for the next review date.") from None
+        if parsed < today:
+            raise ValueError("Choose a next review date on or after today.")
+
+
 def template_body_hash(body):
     return sha256(body.strip("\n").encode("utf-8")).hexdigest()
 
@@ -591,6 +604,7 @@ class Repository:
                     if (not isinstance(review, dict) or set(review) - {"at", "outcome", "by"}
                             or review.get("outcome") not in ("unchanged", "updated", "follow-up")
                             or date.fromisoformat(review["at"]).isoformat() != review["at"]
+                            or date.fromisoformat(review["at"]) > date.today()
                             or ("by" in review and (not isinstance(review["by"], str) or not review["by"].strip()))):
                         raise ValueError
                 except (KeyError, ValueError, TypeError):
