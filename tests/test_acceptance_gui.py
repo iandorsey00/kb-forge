@@ -1,14 +1,16 @@
 """Exercise the local acceptance protocol and the shared report on disk."""
+from contextlib import contextmanager
 from functools import partial
 from http.server import ThreadingHTTPServer
 from io import BytesIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from acceptance_gui import BrowserHandler, Runner
@@ -65,11 +67,18 @@ class AcceptanceGUITest(unittest.TestCase):
             report = json.loads(report_zip.read("report.json"))
             self.assertEqual(report["assisted"][0]["status"], "PASS")
             self.assertFalse(report["summary"]["acceptance_complete"])
-            self.assertEqual(report["summary"]["assisted_counts"], {"PASS": 1, "PENDING": 3})
+            self.assertEqual(report["summary"]["assisted_counts"], {"PASS": 1, "PENDING": 1})
             self.assertEqual(report["history"][0]["result"]["feedback"], "中文反馈")
             self.assertEqual(report_zip.read(first), raw)
             self.assertIn("artifacts/automated.log", report_zip.namelist())
             self.assertIn("Retested the save panel.", report_zip.read("report.md").decode("utf-8"))
+        self.call("/api/export")
+        files = sorted(self.output.glob("*.zip"))
+        self.assertEqual(len(files), 2)
+        platform = report["configuration"]["platform"].lower()
+        version = report["configuration"]["candidate"].replace(".", r"\.")
+        for archive in files:
+            self.assertRegex(archive.name, rf"^kb-forge-{version}-acceptance-{platform}-\d{{8}}-\d{{6}}Z-[\w-]+\.zip$")
 
     def test_rejects_requests_without_session_and_unsafe_artifacts(self):
         for route, data, kwargs, expected in [
@@ -110,9 +119,52 @@ class AcceptanceGUITest(unittest.TestCase):
                 self.assertIn("en-US.md", archive.namelist())
             with urlopen(base + "/health", timeout=5) as response:
                 self.assertEqual(response.status, 200)
+                self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
             with self.assertRaises(HTTPError) as error:
                 urlopen(base + "/updates", timeout=5)
             self.assertEqual(error.exception.code, 405)
             error.exception.close()
-        with assisted_workspace(self.output, load_report(self.output)) as (_, same_package):
+        with assisted_workspace(self.output, load_report(self.output), frame_origin=self.base) as (base, same_package):
             self.assertEqual(same_package, package)
+            with urlopen(base + "/health", timeout=5) as response:
+                self.assertTrue(response.headers["Content-Security-Policy"].endswith("frame-ancestors " + self.base))
+        with self.assertRaisesRegex(ValueError, "loopback runner"):
+            with assisted_workspace(self.output, self.runner.report, frame_origin="https://example.invalid"):
+                self.fail("An external origin could embed the test workspace.")
+
+    def test_preparation_is_observable_and_retryable(self):
+        preparing = Event()
+        finish = Event()
+
+        @contextmanager
+        def failing_workspace(*args, **kwargs):
+            preparing.set()
+            finish.wait(5)
+            raise ValueError("Fictional fixture build failed.")
+            yield
+
+        @contextmanager
+        def ready_workspace(*args, **kwargs):
+            yield self.base, self.output / "fixture.zip"
+
+        self.assertEqual(self.call("/api/state")["preparation"], "not_prepared")
+        with patch("acceptance_gui.shutil.which", return_value="pandoc"):
+            with patch("acceptance_gui.assisted_workspace", failing_workspace):
+                self.call("/api/prepare", {})
+                try:
+                    self.assertTrue(preparing.wait(5))
+                    active = self.runner.worker
+                    self.assertEqual(self.call("/api/state")["preparation"], "preparing")
+                    self.call("/api/prepare", {})
+                    self.assertIs(self.runner.worker, active)
+                finally:
+                    finish.set()
+                    self.runner.worker.join(5)
+            state = self.call("/api/state")
+            self.assertEqual(state["preparation"], "failed")
+            self.assertIn("Fictional fixture", state["preparation_error"])
+            with patch("acceptance_gui.assisted_workspace", ready_workspace):
+                self.call("/api/prepare", {})
+                self.runner.worker.join(5)
+        self.assertEqual(self.call("/api/state")["preparation"], "ready")
+        self.assertFalse(self.call("/api/state")["summary"]["assisted_accepted"])

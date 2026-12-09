@@ -14,6 +14,26 @@ nav button { background: transparent; color: #fff; border-color: #8ba9bc }
 nav button[aria-pressed="true"] { color: #172b3d; background: #fff }
 main { margin: 1.3rem auto; max-width: 64rem; padding-inline: 1rem }
 main > section { background: var(--surface); padding: clamp(.85rem, 3vw, 1.5rem); border: 1px solid var(--border); border-radius: .7rem }
+#preparation { margin-block-start: .8rem }
+#preparation-title { margin-block-start: 0 }
+#preparation-error { overflow-wrap: anywhere; color: #852923 }
+#auto-results { max-block-size: min(52vh, 34rem); overflow: auto; overflow-anchor: none }
+#auto-summary { margin-block-end: 0; font-weight: 650 }
+#follow-state { color: var(--muted); font-size: .9rem }
+#workspace-tools { margin-block-end: .85rem }
+#task-pane { min-width: 0; overflow-wrap: anywhere }
+.task-step { margin-block: .35rem .85rem }
+main:has(#assisted[data-layout="split"]:not([hidden])) { max-width: none; margin-block: .7rem }
+#assisted[data-layout="split"] { padding: .65rem; --app-width: 75% }
+#assisted[data-layout="split"] .workspace-split {
+  display: grid; grid-template-columns: minmax(0, 1fr) 12px clamp(17rem, calc(100% - var(--app-width)), 60%);
+  block-size: max(24rem, calc(100dvh - 10rem));
+}
+#assisted[data-layout="split"][data-collapsed] .workspace-split { grid-template-columns: minmax(0, 1fr) }
+#application { display: block; width: 100%; height: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: .4rem }
+#divider { cursor: col-resize; touch-action: none; border-radius: .2rem; background: linear-gradient(90deg, transparent 4px, var(--border) 4px 8px, transparent 8px) }
+#divider:hover, #divider:focus-visible { background-color: #e4edf4 }
+#assisted[data-layout="split"] #task-pane { overflow: auto; padding: .25rem .55rem 0 }
 h1 { margin: 0 0 .55rem; line-height: 1.2 }
 h2 { font-size: 1.2rem }
 p { margin: .45rem 0 .85rem }

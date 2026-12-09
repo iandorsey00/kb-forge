@@ -1,6 +1,6 @@
 """Run and record isolated KB Forge acceptance checks.
 
-Use an output directory outside the Git checkout. See docs/acceptance-v0.17-rc3.md.
+Use an output directory outside the Git checkout. See docs/acceptance-v0.17-rc4.md.
 """
 from argparse import ArgumentParser
 from collections import Counter
@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import secrets
 import shutil
 import subprocess
@@ -21,6 +22,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Lock, Thread
 import traceback
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 import unittest
 import webbrowser
@@ -64,21 +66,16 @@ BROWSER_CHECKS = (
     "test_long_workspace_title_keeps_search_in_header_row",
     "test_editor_revision_panel_retains_unsaved_details",
     "test_graphical_acceptance_workflow",
+    "test_graphical_auto_log_follows_without_displacing_the_reader",
 )
 
 WALKTHROUGHS = (
     ("author", "Save an article revision", "/edit?id=FIELD-000001&language=en-US",
-     "Find Save changes and open Revision details. Enter a short note, close the panel, then reopen it.",
-     "Saving is easy to find. The note and attribution belong together, and closing the panel keeps your draft."),
-    ("bulk", "Choose a bulk metadata change", "/bulk?edition=FIELD-000001%2Fen-US&edition=FIELD-000002%2Fen-US",
-     "Switch between Owner, Next review date and Tags. Stop before applying changes.",
-     "The controls say what will change without showing irrelevant operations."),
-    ("import", "Find the prepared import", "/import",
-     "Use the fixture link or copy its path, then open the fictional ZIP in the test workspace. Stop at the proposal.",
-     "The fixture and suggested update are easy to find."),
-    ("runner", "Review your feedback", "",
-     "Revisit a task and attach a screenshot. Open Results and review the combined ZIP.",
-     "Feedback and images persist, and the report can be reviewed before sharing."),
+     "Open Revision details in the sidebar. Enter a note and attribution, close the section, then reopen it.",
+     "Save changes stays easy to find, the note has room to read and edit, and collapsing the section keeps your draft."),
+    ("runner", "Use the graphical runner", "/import",
+     "Resize or hide the feedback pane, then try Separate window. Check the fictional fixture link, attach an image, and export the report from Results.",
+     "The correct test page opens, feedback and images persist, and the ZIP has a recognizable filename."),
 )
 
 def command_version(name, *args):
@@ -239,10 +236,15 @@ def archive_report(output, report):
     names = {"report.md", "report.json", *report.get("extra_artifacts", [])}
     for result in (*report["automated"], *report["assisted"], *(item["result"] for item in report.get("history", []))):
         names.update(result.get("artifacts", []))
-    with NamedTemporaryFile(dir=output, prefix=".report-", suffix=".zip", delete=False) as stream:
-        staged = Path(stream.name)
+    config = report["configuration"]
+    candidate = re.sub(r"[^a-zA-Z0-9.-]", "-", config["candidate"]) or "unversioned"
+    system = re.sub(r"[^a-z0-9-]", "-", config["platform"].lower())
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
+    prefix = f"kb-forge-{candidate}-acceptance-{system}-{timestamp}-"
+    with NamedTemporaryFile(dir=output, prefix=prefix, suffix=".zip", delete=False) as stream:
+        target = Path(stream.name)
     try:
-        with ZipFile(staged, "w", compression=ZIP_DEFLATED) as bundle:
+        with ZipFile(target, "w", compression=ZIP_DEFLATED) as bundle:
             for name in sorted(names):
                 relative = Path(name)
                 if name not in ("report.md", "report.json", "assisted-workspace.log") and relative.parts[:1] != ("artifacts",):
@@ -250,9 +252,10 @@ def archive_report(output, report):
                 path = output / relative
                 if path.resolve().is_relative_to(output) and path.is_file() and not path.is_symlink():
                     bundle.write(path, relative.as_posix())
-        staged.replace(output / "report.zip")
-    finally:
-        staged.unlink(missing_ok=True)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return target
 
 
 class AcceptanceResult(unittest.TextTestResult):
@@ -368,11 +371,18 @@ def prepare_assisted_collection(output, report):
 
 
 @contextmanager
-def assisted_workspace(output, report):
+def assisted_workspace(output, report, *, frame_origin=""):
+    if frame_origin:
+        origin = urlsplit(frame_origin)
+        if origin.hostname != "127.0.0.1" or not origin.port or frame_origin != f"http://127.0.0.1:{origin.port}":
+            raise ValueError("The acceptance workspace can only be embedded by its loopback runner.")
     repo, package = prepare_assisted_collection(output, report)
     if package.is_symlink() or package.resolve() != package or not package.is_file():
         raise ValueError("The prepared fictional import package is unavailable.")
     class LoggedHandler(Handler):
+        def frame_ancestors(self):
+            return frame_origin or super().frame_ancestors()
+
         def log_message(self, format, *args):
             with (output / "assisted-workspace.log").open("a", encoding="utf-8") as log:
                 log.write(format % args + "\n")
@@ -447,7 +457,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.output is None and not args.gui:
         parser.error("Supply an output directory outside the checkout.")
-    output = (args.output or ROOT.parent / "kbforge-rc3-acceptance").resolve()
+    output = (args.output or ROOT.parent / "kbforge-rc4-acceptance").resolve()
     if output.is_relative_to(ROOT) or ROOT.is_relative_to(output):
         parser.error("Use a dedicated report directory outside the Git checkout.")
     try:
@@ -471,8 +481,8 @@ def run(output, args):
     if args.mode in ("assisted", "both"):
         assisted(output, report, args.open_browser)
     save_report(output, report)
-    archive_report(output, report)
-    print(f"Acceptance reports: {output / 'report.md'}, {output / 'report.json'} and {output / 'report.zip'}")
+    package = archive_report(output, report)
+    print(f"Acceptance reports: {output / 'report.md'}, {output / 'report.json'} and {package}")
     return int(not success)
 
 

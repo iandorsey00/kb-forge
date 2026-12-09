@@ -782,40 +782,84 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(load_article(other)[0]["owner"], "Fictional team")
 
     def test_editor_revision_panel_retains_unsaved_details(self):
-        self.repo.config["workspace"] = {"require_revision_note": True}
-        write_json(self.repo.root / "kbforge.yaml", self.repo.config)
-        self.workspace("/edit?id=FIELD-000001&language=en-US", "!!document.querySelector('#editor-revision')")
+        path = "/edit?id=FIELD-000001&language=en-US"
+        self.workspace(path, "!!document.querySelector('#editor-revision')")
         self.assertFalse(self.js("!!document.querySelector('.editor-actions [name=change_summary]')"))
         self.assertFalse(self.js("document.querySelector('#editor-revision').open"))
+        self.assertTrue(self.js("!!document.querySelector('.editor-sidebar > #editor-revision textarea')"))
+        self.cdp("Emulation.setDeviceMetricsOverride", width=1200, height=900, deviceScaleFactor=1, mobile=False)
+        content_top = self.js("document.querySelector('.editor-layout form').offsetTop")
+        self.click("#editor-revision summary")
+        self.assertEqual(self.js("document.querySelector('.editor-layout form').offsetTop"), content_top)
+        self.assertGreater(self.js("document.querySelector('#editor-revision textarea').offsetHeight"), 80)
         self.input('input[name="title"]', "Fictional revised display guide")
-        self.click("#editor-save")
-        self.wait(lambda: self.js("document.querySelector('#editor-revision').open"), "required revision details")
-        self.input('input[name="change_summary"]', "Clarify the inspection step")
+        self.input('textarea[name="change_summary"]', "Clarify the inspection step\nRecord the result.")
         self.input('input[name="changed_by"]', "Fictional editor")
         self.click("#editor-revision summary")
         self.click("#editor-revision summary")
-        self.assertEqual(self.js("document.querySelector('[name=change_summary]').value"), "Clarify the inspection step")
+        self.assertEqual(self.js("document.querySelector('[name=change_summary]').value"), "Clarify the inspection step\nRecord the result.")
         self.assertEqual(self.js("document.querySelector('[name=changed_by]').value"), "Fictional editor")
         self.assertEqual(self.js("document.querySelector('[name=title]').value"), "Fictional revised display guide")
         self.capture_artifact("revision-details")
+        self.cdp("Emulation.setDeviceMetricsOverride", width=420, height=860, deviceScaleFactor=1, mobile=True)
+        self.js("document.querySelector('#editor-revision').scrollIntoView()")
+        self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
+        self.assertTrue(self.js("document.querySelector('#editor-save').getBoundingClientRect().bottom <= innerHeight"))
+        self.capture_artifact("revision-details-mobile")
         self.save()
 
-    def test_graphical_acceptance_workflow(self):
+        self.workspace(path, "!!document.querySelector('#editor-revision')")
+        self.input('input[name="title"]', "Fictional revised field guide")
+        self.save()
+
+        self.repo.config["workspace"] = {"require_revision_note": True}
+        write_json(self.repo.root / "kbforge.yaml", self.repo.config)
+        self.workspace(path, "!!document.querySelector('#editor-revision')")
+        self.input('input[name="title"]', "Fictional proofing check")
+        self.click("#editor-save")
+        self.wait(lambda: self.js("document.activeElement.name === 'change_summary'"), "focus in configured revision details")
+
+    def acceptance_runner(self, mode):
         from functools import partial
         from http.server import ThreadingHTTPServer
         from acceptance_gui import BrowserHandler, Runner
         from run_acceptance import load_report
 
         output = (self.root / "runner").resolve()
-        runner = Runner(output, load_report(output), "assisted")
-        runner.base = self.base
+        runner = Runner(output, load_report(output), mode)
         self.addCleanup(runner.close)
         token = "fictional-browser-session"
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(BrowserHandler, runner, token)))
         Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         base = f"http://127.0.0.1:{server.server_port}/"
-        self.visit(base + "#" + token, "document.querySelector('#task-title')?.textContent.includes('Save an article revision')")
+        runner.frame_origin = base.rstrip("/")
+        return runner, base, token
+
+    def test_graphical_acceptance_workflow(self):
+        runner, base, token = self.acceptance_runner("assisted")
+        self.cdp("Emulation.setDeviceMetricsOverride", width=1200, height=900, deviceScaleFactor=1, mobile=False)
+        self.visit(base + "#" + token, "document.querySelector('#preparation-status')?.textContent.includes('Not prepared')")
+        self.click("#prepare")
+        self.wait(lambda: self.js("!document.querySelector('#start-assisted').hidden"), "test workspace ready", timeout=35)
+        self.click("#start-assisted")
+        self.wait(lambda: self.js("document.querySelector('#task-title')?.textContent.includes('Save an article revision')"), "first task")
+
+        def frame_loaded(path):
+            tree = self.cdp("Page.getFrameTree")["frameTree"]
+            return any(frame["frame"]["url"].startswith(runner.base + path)
+                       and not frame["frame"].get("unreachableUrl") for frame in tree.get("childFrames", []))
+
+        self.wait(lambda: frame_loaded("/edit?"), "isolated embedded editor")
+        self.js("document.querySelector('#divider').dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowLeft'}))")
+        self.wait(lambda: runner.report.get("ui_preferences", {}).get("app_percent") == 73, "persisted divider adjustment")
+        self.click("#toggle-pane")
+        self.assertTrue(self.js("document.querySelector('#task-pane').hidden"))
+        self.click("#toggle-pane")
+        self.click("#toggle-layout")
+        self.assertTrue(self.js("document.querySelector('#application').hidden"))
+        self.assertTrue(self.js("document.querySelector('#open-workspace').href.includes('/edit?')"))
+        self.click("#toggle-layout")
         self.click('[name=rating][value="NEEDS IMPROVEMENT"]')
         self.assertEqual(self.js("document.activeElement.id"), "feedback")
         self.input("#feedback", "中文 Usability feedback")
@@ -825,13 +869,17 @@ class BrowserTest(unittest.TestCase):
                  files=[str(EXAMPLE / "articles/FIELD-000001/assets/input-selector.png")])
         self.wait(lambda: self.js("document.querySelector('#screenshots img')?.naturalWidth > 0"), "attachment preview")
         self.click("#next")
-        self.wait(lambda: self.js("document.querySelector('#task-title').textContent.includes('bulk metadata')"), "next task")
+        self.wait(lambda: frame_loaded("/import"), "the next task's embedded import page")
+        self.assertTrue(self.js("!document.querySelector('#fixture').hidden && document.querySelector('#fixture-path').value.endsWith('.zip')"))
         self.click("#back")
         self.wait(lambda: self.js("document.querySelector('#feedback').value.includes('中文')"), "saved task draft")
         self.visit(base, "document.querySelector('#feedback')?.value.includes('中文')")
         self.assertEqual(self.js("document.querySelector('[name=rating]:checked').value"), "NEEDS IMPROVEMENT")
+        self.assertEqual(self.js("document.querySelector('#divider').getAttribute('aria-valuenow')"), "73")
+        self.wait(lambda: frame_loaded("/edit?"), "embedded editor after reload")
         self.capture_artifact("assisted-desktop")
         self.cdp("Emulation.setDeviceMetricsOverride", width=420, height=860, deviceScaleFactor=1, mobile=True)
+        self.wait(lambda: self.js("document.querySelector('#application').hidden"), "separate layout on a narrow screen")
         self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
         self.capture_artifact("assisted-mobile")
 
@@ -850,7 +898,35 @@ class BrowserTest(unittest.TestCase):
         self.wait(lambda: self.js("document.querySelector('#export-status').textContent.includes('Progress saved')"), "pause")
         self.click("#export")
         self.wait(lambda: self.js("document.querySelector('#export-status').textContent.includes('ZIP downloaded')"), "report export")
-        self.assertTrue((output / "report.zip").is_file())
+        self.assertEqual(len(list(runner.output.glob("kb-forge-*-acceptance-*.zip"))), 1)
+
+    def test_graphical_auto_log_follows_without_displacing_the_reader(self):
+        from run_acceptance import record_result
+
+        runner, base, token = self.acceptance_runner("auto")
+
+        def record(start, finish):
+            with runner.lock:
+                for name in runner.case_names[start:finish]:
+                    record_result(runner.report, "automated", {"name": name, "status": "PASS", "artifacts": []})
+                runner.save()
+
+        record(0, 28)
+        self.visit(base + "#" + token, "document.querySelector('#auto-results').childElementCount === 28")
+        position = "document.querySelector('#auto-results').scrollTop"
+        self.assertGreater(self.js(position), 100)
+        self.js(f"{position} = 60")
+        self.wait(lambda: self.js("document.querySelector('#follow-state').textContent.includes('paused')"), "following paused")
+        record(28, 32)
+        self.wait(lambda: self.js("document.querySelector('#auto-results').childElementCount === 32"), "results arrived while reading")
+        self.assertEqual(self.js(position), 60)
+        self.visit(base, "document.querySelector('#auto-results').childElementCount === 32")
+        self.assertEqual(self.js(position), 60)
+        self.click("#jump-latest")
+        self.wait(lambda: self.js("document.querySelector('#follow-state').textContent.includes('latest')"), "following resumed")
+        record(32, len(runner.case_names))
+        self.wait(lambda: self.js("document.querySelector('#auto-summary').textContent.includes('0 pending')"), "final live summary")
+        self.assertGreater(self.js(position), 60)
 
     def test_long_workspace_title_keeps_search_in_header_row(self):
         self.repo.config["workspace"] = {"name": "Northshore Technical Support and Field Services Knowledge Base"}

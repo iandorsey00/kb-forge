@@ -14,6 +14,13 @@ let timer;
 let updates = Promise.resolve();
 const drafts = new Map();
 const imageURLs = new Set();
+const automaticRows = new Map();
+const desktop = matchMedia("(min-width: 64rem)");
+const automaticLog = get("auto-results");
+let following = sessionStorage.getItem("acceptance-following") !== "false";
+let readingPosition = Number(sessionStorage.getItem("acceptance-reading-position")) || 0;
+let preference = {app_percent: 75, layout: "split"};
+let collapsed = false;
 
 function node(tag, text, className) {
     const element = document.createElement(tag);
@@ -43,10 +50,12 @@ async function request(path, data, {raw = false, keepalive = false} = {}) {
 }
 
 async function download(path, filename) {
-    const url = URL.createObjectURL(await (await request(path)).blob());
+    const response = await request(path);
+    const name = response.headers.get("Content-Disposition")?.match(/filename="([\w.-]+)"/)?.[1];
+    const url = URL.createObjectURL(await response.blob());
     const link = node("a");
     link.href = url;
-    link.download = filename;
+    link.download = name || filename;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
@@ -98,6 +107,12 @@ function tone(status) {
 
 function titleFor(name) { return name.split(".").at(-1).replace(/^test_/, "").replaceAll("_", " "); }
 
+function placeLog() {
+    if (get("automated").hidden) return;
+    automaticLog.scrollTop = following ? automaticLog.scrollHeight : readingPosition;
+    get("follow-state").textContent = following ? "Following latest results" : "Following paused while you read";
+}
+
 function showAuto() {
     const checks = get("prerequisites");
     checks.replaceChildren(...Object.entries(state.prerequisites).map(([name, available]) =>
@@ -105,17 +120,20 @@ function showAuto() {
     get("auto-progress").textContent = state.current_check
         ? "Running " + titleFor(state.current_check)
         : state.automated.length + " of " + state.case_names.length + " checks recorded";
-    get("run-checks").hidden = state.mode === "assisted" || state.running;
-    get("run-checks").textContent = state.automated.length === state.case_names.length
-        ? "Prepare assisted workspace" : "Run remaining checks";
-    if (state.mode === "auto" && state.automated.length === state.case_names.length) get("run-checks").hidden = true;
+    get("run-checks").hidden = state.mode === "assisted" || state.running || state.preparation === "preparing"
+        || state.automated.length === state.case_names.length;
     get("pause-checks").hidden = !state.running;
-    const results = get("auto-results");
-    const previouslyOpen = new Set([...results.querySelectorAll("details[open]")].map(detail => detail.dataset.check));
-    const rows = state.automated.map(row => {
+    get("auto-log-controls").hidden = !state.automated.length;
+    for (const row of state.automated) {
+        const signature = JSON.stringify(row);
+        const old = automaticRows.get(row.name);
+        if (old?.signature === signature) {
+            old.retry.disabled = state.running || state.mode === "assisted" || state.preparation === "preparing";
+            continue;
+        }
         const details = node("details");
         details.dataset.check = row.name;
-        details.open = previouslyOpen.has(row.name);
+        details.open = old?.details.open || false;
         const summary = node("summary");
         summary.append(badge(row.status, tone(row.status)), " ", titleFor(row.name));
         details.append(summary);
@@ -127,15 +145,67 @@ function showAuto() {
             details.append(button, " ");
         }
         const retry = node("button", "Retest this check");
-        retry.disabled = state.running || state.mode === "assisted";
+        retry.disabled = state.running || state.mode === "assisted" || state.preparation === "preparing";
         retry.addEventListener("click", () => perform(async () => {
             await request("/api/run", {check: row.name});
             await refresh();
         }));
         details.append(retry);
-        return details;
-    });
-    results.replaceChildren(...rows);
+        old?.details.remove();
+        automaticLog.append(details);
+        automaticRows.set(row.name, {signature, details, retry});
+    }
+    const counts = state.summary.automated_counts;
+    const summary = get("auto-summary");
+    summary.hidden = !state.automated.length;
+    const totals = ["PASS", "FAIL", "SKIP", "BLOCKED", "PENDING"].map(status => `${counts[status] || 0} ${status.toLowerCase()}`);
+    const text = totals.join(" · ");
+    if (summary.textContent !== text) summary.textContent = text;
+    placeLog();
+}
+
+function showPreparation() {
+    const ready = state.preparation === "ready";
+    const preparing = state.preparation === "preparing";
+    const failed = state.preparation === "failed";
+    get("preparation").hidden = state.mode === "auto" || view === "results" || (view === "assisted" && ready);
+    get("preparation-status").textContent = {
+        not_prepared: "Not prepared. The workspace uses a disposable fictional collection.",
+        preparing: "Preparing the fictional collection, sample releases, and import fixture…",
+        ready: "Ready for assisted review.",
+        failed: "Workspace preparation failed.",
+    }[state.preparation];
+    get("preparation-error").hidden = !failed;
+    get("preparation-error").textContent = state.preparation_error || "";
+    const button = get("prepare");
+    button.hidden = ready;
+    button.disabled = preparing || state.running || (state.mode === "both" && state.automated.length < state.case_names.length);
+    button.textContent = preparing ? "Preparing…" : failed ? "Retry preparation" : "Prepare assisted workspace";
+    get("start-assisted").hidden = !ready;
+}
+
+function showWorkspace(task) {
+    const section = get("assisted");
+    const route = state.workspace && task.route ? state.workspace + task.route : "";
+    const split = Boolean(route && desktop.matches && preference.layout === "split");
+    const iframe = get("application");
+    section.dataset.layout = split ? "split" : "separate";
+    section.toggleAttribute("data-collapsed", split && collapsed);
+    section.style.setProperty("--app-width", preference.app_percent + "%");
+    get("workspace-tools").hidden = !route;
+    get("open-workspace").href = route;
+    get("toggle-layout").hidden = !desktop.matches;
+    get("toggle-layout").textContent = split ? "Separate window mode" : "Split view";
+    get("toggle-pane").hidden = !split;
+    get("toggle-pane").textContent = collapsed ? "Show feedback pane" : "Hide feedback pane";
+    get("toggle-pane").setAttribute("aria-expanded", String(!collapsed));
+    get("task-pane").hidden = split && collapsed;
+    const divider = get("divider");
+    divider.hidden = !split || collapsed;
+    divider.setAttribute("aria-valuenow", preference.app_percent);
+    divider.setAttribute("aria-valuetext", preference.app_percent + "% application width");
+    iframe.hidden = !split;
+    if (split && iframe.getAttribute("src") !== route) iframe.src = route;
 }
 
 function showTask(focus = false) {
@@ -155,11 +225,9 @@ function showTask(focus = false) {
         option.selected = item.id === current;
         return option;
     }));
-    const open = get("open-workspace");
-    open.hidden = !task.route || !state.workspace;
-    if (!open.hidden) open.href = state.workspace + task.route;
+    showWorkspace(task);
     get("view-report").hidden = task.id !== "runner";
-    get("fixture").hidden = task.id !== "import" || !state.fixture_path;
+    get("fixture").hidden = task.id !== "runner" || !state.fixture_path;
     get("fixture-path").value = state.fixture_path;
     get("capture").hidden = !task.route || !state.capture_available;
     get("back").disabled = index === 0;
@@ -176,7 +244,10 @@ function showTask(focus = false) {
             showTask();
         });
     }
-    if (focus) get("task-title").focus();
+    if (focus) {
+        get("task-pane").scrollTop = 0;
+        get(get("task-pane").hidden ? "toggle-pane" : "task-title").focus({preventScroll: true});
+    }
 }
 
 function showResults() {
@@ -220,6 +291,8 @@ function show(viewName, focus = true) {
     }
     if (view === "assisted") showTask(focus);
     if (view === "results") showResults();
+    if (view === "automated") placeLog();
+    showPreparation();
     if (view === "results" && focus) get("results-title").focus();
     if (view === "automated" && focus) get("automated-title").focus();
 }
@@ -230,13 +303,15 @@ async function refresh() {
     get("version").textContent = state.configuration.candidate + " · " + state.configuration.commit.slice(0, 12);
     error(state.error);
     const assisted = document.querySelector('[data-view="assisted"]');
-    assisted.disabled = state.mode === "auto" || (!state.workspace && state.mode !== "assisted");
+    assisted.disabled = state.mode === "auto" || !state.workspace;
+    if (!before && state.ui_preferences) preference = state.ui_preferences;
     if (!before) for (const task of state.tasks) {
         const stored = sessionStorage.getItem(draftKey(task.id));
         if (stored) drafts.set(task.id, {...assessment(task.id), ...JSON.parse(stored)});
     }
     if (!current) current = state.assisted_cursor || state.tasks.find(task => !assessment(task.id).status)?.id || state.tasks[0].id;
     if (!before || state.running || before.running || before.automated.length !== state.automated.length) showAuto();
+    showPreparation();
     if (view === "assisted" && before?.workspace !== state.workspace) showTask();
     if (view === "automated" && before && !before.workspace && state.workspace && state.assisted_cursor) show("assisted");
     if (view === "results" && (state.running || before?.running)) showResults();
@@ -287,6 +362,68 @@ async function move(task) {
 }
 
 function click(id, action) { get(id).addEventListener("click", () => perform(action)); }
+
+automaticLog.addEventListener("scroll", () => {
+    if (get("automated").hidden) return;
+    readingPosition = automaticLog.scrollTop;
+    following = automaticLog.scrollHeight - automaticLog.clientHeight - readingPosition <= 28;
+    sessionStorage.setItem("acceptance-following", String(following));
+    sessionStorage.setItem("acceptance-reading-position", String(readingPosition));
+    get("follow-state").textContent = following ? "Following latest results" : "Following paused while you read";
+});
+click("jump-latest", () => { following = true; placeLog(); });
+click("prepare", async () => {
+    const button = get("prepare");
+    button.disabled = true;
+    get("preparation-status").textContent = "Preparing the fictional workspace…";
+    try { await request("/api/prepare", {}); }
+    finally { await refresh(); }
+});
+click("start-assisted", () => show("assisted"));
+
+function updateWorkspace() {
+    const task = state?.tasks.find(item => item.id === current);
+    if (task) showWorkspace(task);
+}
+
+let layoutWrite = Promise.resolve();
+function saveLayout() {
+    const payload = {...preference};
+    layoutWrite = layoutWrite.catch(() => {}).then(() => request("/api/layout", payload));
+    return layoutWrite;
+}
+
+click("toggle-layout", async () => {
+    preference.layout = preference.layout === "split" ? "separate" : "split";
+    collapsed = false;
+    updateWorkspace();
+    await saveLayout();
+});
+click("toggle-pane", () => { collapsed = !collapsed; updateWorkspace(); });
+desktop.addEventListener("change", updateWorkspace);
+
+const divider = get("divider");
+function resizeWorkspace(percent) {
+    preference.app_percent = Math.max(40, Math.min(82, Math.round(percent)));
+    updateWorkspace();
+}
+divider.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+    divider.setPointerCapture(event.pointerId);
+});
+divider.addEventListener("pointermove", event => {
+    if (!divider.hasPointerCapture(event.pointerId)) return;
+    const bounds = divider.parentElement.getBoundingClientRect();
+    resizeWorkspace(100 * (event.clientX - bounds.left) / bounds.width);
+});
+divider.addEventListener("lostpointercapture", () => perform(saveLayout));
+divider.addEventListener("keydown", event => {
+    const positions = {ArrowLeft: preference.app_percent - 2, ArrowRight: preference.app_percent + 2, Home: 40, End: 82};
+    if (!(event.key in positions) || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    resizeWorkspace(positions[event.key]);
+    perform(saveLayout);
+});
 
 for (const button of document.querySelectorAll("[data-view]")) {
     button.addEventListener("click", () => perform(async () => { await flush(); show(button.dataset.view); }));
@@ -364,7 +501,7 @@ click("export", async () => {
     await flush();
     get("export-status").textContent = "Preparing the report…";
     try {
-        await download("/api/export", "report.zip");
+        await download("/api/export", "kb-forge-acceptance.zip");
         get("export-status").textContent = "Report ZIP downloaded.";
     } catch (problem) {
         get("export-status").textContent = "";
@@ -384,7 +521,7 @@ window.addEventListener("pagehide", () => flush(true).catch(() => {}));
 if (!token) error("Open the session URL printed by the acceptance runner.");
 else perform(async () => {
     await refresh();
-    const resume = state.mode === "assisted" || state.mode === "both" && state.assisted_cursor && state.workspace;
+    const resume = state.mode !== "auto" && state.assisted_cursor && state.workspace;
     show(resume ? "assisted" : "automated", Boolean(resume));
     await flush();
     setInterval(() => perform(refresh), 1500);

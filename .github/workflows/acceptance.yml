@@ -76,12 +76,15 @@ jobs:
         run: |
           output="$RUNNER_TEMP/kbforge-acceptance"
           python -B tests/run_acceptance.py --mode auto --output "$output"
-          python -B - "$output/report.zip" <<'PY'
+          python -B - "$output" <<'PY'
           import json
           import sys
+          from pathlib import Path
           from zipfile import ZipFile
 
-          with ZipFile(sys.argv[1]) as archive:
+          packages = list(Path(sys.argv[1]).glob("kb-forge-*-acceptance-*.zip"))
+          assert len(packages) == 1, packages
+          with ZipFile(packages[0]) as archive:
               assert archive.testzip() is None
               report = json.loads(archive.read("report.json"))
               assert report["automated"]

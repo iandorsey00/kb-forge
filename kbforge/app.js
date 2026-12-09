@@ -586,6 +586,7 @@ if (editor) {
         if (save.disabled) return;
         recovery.checkpoint();
         const draft = new URLSearchParams(new FormData(editor));
+        let focusRevision = false;
         saveError.hidden = true;
         save.disabled = layout.inert = true;
         saveState.textContent = "Saving…";
@@ -600,7 +601,7 @@ if (editor) {
                 saveError.hidden = false;
                 if (message.startsWith("Enter a revision note")) {
                     document.querySelector("#editor-revision").open = true;
-                    editor.elements.change_summary.focus();
+                    focusRevision = true;
                 }
                 return;
             }
@@ -612,6 +613,7 @@ if (editor) {
             saveError.hidden = false;
         } finally {
             save.disabled = layout.inert = false;
+            if (focusRevision) editor.elements.change_summary.focus();
             saveState.textContent = dirty ? "Unsaved changes" : "";
         }
     });

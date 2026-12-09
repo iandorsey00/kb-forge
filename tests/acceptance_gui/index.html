@@ -25,46 +25,70 @@
       <button id="pause-checks" hidden>Pause after current check</button>
     </div>
     <p id="auto-progress" role="status"></p>
-    <div id="auto-results" class="list"></div>
+    <div id="auto-log-controls" class="controls" hidden>
+      <button id="jump-latest">Jump to latest</button><span id="follow-state"></span>
+    </div>
+    <div id="auto-results" class="list" tabindex="0" role="region" aria-label="Automated results"></div>
+    <p id="auto-summary" role="status" hidden></p>
+  </section>
+
+  <section id="preparation" aria-labelledby="preparation-title" hidden>
+    <h2 id="preparation-title">Assisted workspace</h2>
+    <p id="preparation-status" role="status"></p>
+    <p id="preparation-error" role="alert" hidden></p>
+    <button id="prepare" class="primary">Prepare assisted workspace</button>
+    <button id="start-assisted" class="primary" hidden>Start assisted review</button>
   </section>
 
   <section id="assisted" aria-labelledby="task-title" hidden>
-    <p id="task-progress"></p>
-    <h1 id="task-title" tabindex="-1"></h1>
-    <p id="task-instructions"></p>
-    <p><strong>Expected outcome</strong> <span id="task-expected"></span></p>
-    <div class="controls">
-      <a id="open-workspace" class="primary button" target="kbforge-acceptance-workspace" rel="noopener">Open test page</a>
-      <button id="view-report" hidden>Review results</button>
-      <button id="task-retest" hidden>Retest this task</button>
+    <div id="workspace-tools" class="controls" hidden>
+      <button id="toggle-layout">Separate window mode</button>
+      <a id="open-workspace" class="button" target="kbforge-acceptance-workspace" rel="noopener">Open in separate window</a>
+      <button id="toggle-pane" aria-controls="task-pane" aria-expanded="true">Hide feedback pane</button>
     </div>
-    <div id="fixture" class="fixture" hidden>
-      <label for="fixture-path">Fictional import ZIP</label>
-      <input id="fixture-path" readonly>
-      <div class="controls"><button id="copy-fixture">Copy path</button><button id="download-fixture">Download ZIP</button></div>
-    </div>
-    <fieldset class="assessments">
-      <legend>Assessment</legend>
-      <label><input type="radio" name="rating" value="PASS"> Pass</label>
-      <label><input type="radio" name="rating" value="NEEDS IMPROVEMENT"> Needs improvement</label>
-      <label><input type="radio" name="rating" value="FAIL"> Fail</label>
-      <label><input type="radio" name="rating" value="SKIP"> Skip / not applicable</label>
-    </fieldset>
-    <label for="feedback">Feedback</label>
-    <textarea id="feedback" rows="4" maxlength="6000"></textarea>
-    <div id="attachments" class="dropzone" tabindex="0" aria-label="Screenshot attachments">
-      <p>Paste or drop screenshots, or choose files.</p>
-      <div class="controls">
-        <input id="files" type="file" accept="image/png,image/jpeg,image/webp" aria-label="Choose screenshots" multiple>
-        <button id="capture">Capture prepared page</button>
+    <div class="workspace-split">
+      <iframe id="application" title="Isolated test application" hidden
+        sandbox="allow-same-origin allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox"></iframe>
+      <div id="divider" role="separator" tabindex="0" aria-label="Resize feedback pane" aria-orientation="vertical"
+        aria-controls="task-pane" aria-valuemin="40" aria-valuemax="82" aria-valuenow="75" hidden></div>
+      <div id="task-pane">
+        <p id="task-progress"></p>
+        <div class="controls task-step"><button id="back">Previous</button><button id="next" class="primary">Next task</button></div>
+        <h1 id="task-title" tabindex="-1"></h1>
+        <p id="task-instructions"></p>
+        <p><strong>Expected outcome</strong> <span id="task-expected"></span></p>
+        <div class="controls">
+          <button id="view-report" hidden>Review results</button>
+          <button id="task-retest" hidden>Retest this task</button>
+        </div>
+        <div id="fixture" class="fixture" hidden>
+          <label for="fixture-path">Fictional import ZIP</label>
+          <input id="fixture-path" readonly>
+          <div class="controls"><button id="copy-fixture">Copy path</button><button id="download-fixture">Download ZIP</button></div>
+        </div>
+        <fieldset class="assessments">
+          <legend>Assessment</legend>
+          <label><input type="radio" name="rating" value="PASS"> Pass</label>
+          <label><input type="radio" name="rating" value="NEEDS IMPROVEMENT"> Needs improvement</label>
+          <label><input type="radio" name="rating" value="FAIL"> Fail</label>
+          <label><input type="radio" name="rating" value="SKIP"> Skip / not applicable</label>
+        </fieldset>
+        <label for="feedback">Feedback</label>
+        <textarea id="feedback" rows="4" maxlength="6000"></textarea>
+        <div id="attachments" class="dropzone" tabindex="0" aria-label="Screenshot attachments">
+          <p>Paste or drop screenshots, or choose files.</p>
+          <div class="controls">
+            <input id="files" type="file" accept="image/png,image/jpeg,image/webp" aria-label="Choose screenshots" multiple>
+            <button id="capture">Capture prepared page</button>
+          </div>
+          <div id="screenshots" class="screenshots"></div>
+        </div>
+        <p id="save-state" role="status"></p>
+        <div class="controls task-navigation">
+          <label>Jump to task <select id="task-select"></select></label>
+          <button id="pause-task">Pause</button>
+        </div>
       </div>
-      <div id="screenshots" class="screenshots"></div>
-    </div>
-    <p id="save-state" role="status"></p>
-    <div class="controls task-navigation">
-      <button id="back">Previous</button><button id="next" class="primary">Next task</button>
-      <label>Jump to task <select id="task-select"></select></label>
-      <button id="pause-task">Pause</button>
     </div>
   </section>
 

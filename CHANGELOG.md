@@ -3,6 +3,18 @@
 ## Unreleased · 尚未发布
 
 
+## v0.17.0-rc.4 · 候选版
+
+- Moved optional revision notes and change attribution into the editor sidebar. The note supports multiple lines.
+- The graphical acceptance runner follows live results while the reader is at the bottom, shows workspace preparation status, and offers an adjustable split view and a separate-window mode.
+- Feedback ZIPs include the candidate version, operating system, and a unique export timestamp in their filenames. Assisted review focuses on the editor and runner changes.
+
+### 简体中文
+
+- 将可选的修订备注和修改人移至编辑器侧边栏。修订备注支持多行输入。
+- 图形验收工具在阅读位置处于底部时跟随最新结果，显示工作区准备状态，并提供可调整大小的分屏视图和独立窗口模式。
+- 反馈 ZIP 文件名包含候选版版本号、操作系统以及可区分的导出时间信息。辅助验收只检查编辑器和验收工具的本次变更。
+
 ## v0.17.0-rc.3 · 候选版
 
 - Read UTF-8 collection data explicitly and resolve Windows diagram settings from `LOCALAPPDATA` before looking for a home directory.

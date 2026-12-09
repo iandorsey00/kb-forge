@@ -148,12 +148,16 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
         self.send_header(
             "Content-Security-Policy",
             "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src data:; font-src 'self'; "
-            "script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+            "script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; "
+            f"frame-ancestors {self.frame_ancestors()}",
         )
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
+
+    def frame_ancestors(self):
+        return "'none'"
 
     def page(self, title, body, status=200, *, publication=False, editor=False):
         brand = self.repo.config.get("workspace", {})
@@ -953,11 +957,6 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
 <button id="editor-save" type="submit" form="{form_id}">Save changes</button>
 </div></header>
 <p id="editor-save-error" role="alert" hidden></p>
-<details class="editor-revision" id="editor-revision"><summary>Revision details</summary>
-<div class="revision-fields">
-<label>Revision note <input name="change_summary" maxlength="240" form="{form_id}" placeholder="{note_placeholder}"></label>
-<label>Changed by <input name="changed_by" maxlength="120" form="{form_id}" placeholder="Optional attribution"></label>
-</div></details>
 <p id="recovery-storage-status" class="muted" role="status" hidden></p>
 <section class="editor-card editor-recovery" id="editor-recovery" aria-labelledby="recovery-title" hidden>
 <h2 id="recovery-title">Recover unsaved edits</h2>
@@ -1024,6 +1023,11 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
 <footer class="editor-status" id="editor-line-count" hidden></footer>
 </section></form>
 <aside class="editor-sidebar" aria-label="Article settings and images">
+<details class="editor-card" id="editor-revision"><summary>Revision details</summary>
+<div class="editor-fields">
+<label>Revision note <textarea name="change_summary" rows="3" maxlength="240" form="{form_id}" placeholder="{note_placeholder}"></textarea></label>
+<label>Changed by <input name="changed_by" maxlength="120" form="{form_id}" placeholder="Optional attribution"></label>
+</div></details>
 <details class="editor-card editor-details" open><summary>Article details</summary>
 <div class="editor-fields">{basics}{types}{status}{translation}</div></details>
 <details class="editor-card"><summary>Classification</summary>

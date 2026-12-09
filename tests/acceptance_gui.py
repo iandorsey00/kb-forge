@@ -33,6 +33,9 @@ class Runner:
         self.lock = RLock()
         self.lifetime = ExitStack()
         self.base = ""
+        self.frame_origin = ""
+        self.preparation = "not_prepared"
+        self.preparation_error = ""
         self.package = None
         self.worker = None
         self.current_check = ""
@@ -55,8 +58,9 @@ class Runner:
             packages = config["python_packages"]
             node_version = config["node"].removeprefix("v").split(".")[:2]
             data = {**self.report, "tasks": list(TASKS.values()), "case_names": self.case_names,
-                    "mode": self.mode, "running": bool(self.worker and self.worker.is_alive()),
+                    "mode": self.mode, "running": bool(self.worker and self.worker.is_alive() and self.preparation != "preparing"),
                     "current_check": self.current_check, "error": self.error,
+                    "preparation": self.preparation, "preparation_error": self.preparation_error,
                     "workspace": self.base, "fixture_path": str(self.package or ""),
                     "capture_available": bool(self.chrome and self.base),
                     "prerequisites": {"Pandoc": self.ready, "Chrome or Chromium": bool(self.chrome),
@@ -95,7 +99,8 @@ class Runner:
                 with path.open("a", encoding="utf-8") as log:
                     automate(self.output, self.report, cases=cases, stream=log,
                              started=self.started, recorded=self.record)
-            self.prepare_workspace()
+            if self.mode == "both" and len(self.report["automated"]) == len(self.case_names):
+                self.prepare_workspace()
         except (OSError, ValueError, RuntimeError, KeyError) as error:
             with self.lock:
                 self.error = str(error)
@@ -113,14 +118,40 @@ class Runner:
             self.save()
             return self.pausing or self.stopping
 
-    def prepare_workspace(self):
-        if self.mode == "auto" or self.stopping or self.pausing or self.base:
-            return
-        if not self.ready:
-            self.error = "Install Pandoc, then restart to prepare the isolated workspace."
-            return
+    def start_preparation(self):
         with self.lock:
-            self.base, self.package = self.lifetime.enter_context(assisted_workspace(self.output, self.report))
+            if self.mode == "auto":
+                raise ValueError("Use the assisted or combined mode to prepare a workspace.")
+            if self.base or self.preparation == "preparing":
+                return
+            if self.worker and self.worker.is_alive():
+                raise ValueError("Wait for the automated checks to finish.")
+            self.pausing = False
+            self.preparation = "preparing"
+            self.preparation_error = ""
+            self.worker = Thread(target=self.prepare_workspace, daemon=True)
+            self.worker.start()
+
+    def prepare_workspace(self):
+        with self.lock:
+            if self.stopping or self.pausing or self.base:
+                return
+            self.preparation = "preparing"
+            self.preparation_error = ""
+            self.current_check = ""
+        try:
+            if not shutil.which("pandoc"):
+                raise ValueError("Pandoc is required. Install it and retry, or restart the runner if your PATH changed.")
+            base, package = self.lifetime.enter_context(
+                assisted_workspace(self.output, self.report, frame_origin=self.frame_origin)
+            )
+        except (OSError, ValueError, RuntimeError, KeyError) as error:
+            with self.lock:
+                self.preparation, self.preparation_error = "failed", str(error)
+        else:
+            with self.lock:
+                self.base, self.package = base, package
+                self.preparation = "ready"
 
     def task(self, key):
         if self.mode == "auto" or key not in TASKS:
@@ -205,8 +236,7 @@ class Runner:
             self.report["extra_artifacts"] = [name for name in ("assisted-workspace.log", "artifacts/automated.log")
                                               if self.output_path(name).is_file()]
             self.save()
-            archive_report(self.output, self.report)
-            return (self.output / "report.zip").read_bytes()
+            return archive_report(self.output, self.report)
 
     def close(self):
         with self.lock:
@@ -234,7 +264,7 @@ class BrowserHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-                         "img-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+                         "img-src blob:; frame-src http://127.0.0.1:*; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         if name:
             self.send_header("Content-Disposition", f'attachment; filename="{name}"')
         self.end_headers()
@@ -276,7 +306,8 @@ class BrowserHandler(BaseHTTPRequestHandler):
         if path == "/api/state":
             self.send(self.runner.snapshot())
         elif path == "/api/export":
-            self.send(self.runner.export(), "application/zip", name="report.zip")
+            package = self.runner.export()
+            self.send(package.read_bytes(), "application/zip", name=package.name)
         elif path == "/api/fixture" and self.runner.package:
             file = self.runner.package
             self.send(file.read_bytes(), "application/zip", name="fictional-display.zip")
@@ -316,6 +347,14 @@ class BrowserHandler(BaseHTTPRequestHandler):
                 runner.remove(payload["task"], payload["file"])
             elif path == "/api/run":
                 runner.start(payload.get("check", ""))
+            elif path == "/api/prepare":
+                runner.start_preparation()
+            elif path == "/api/layout":
+                percent, layout = payload["app_percent"], payload["layout"]
+                if type(percent) is not int or not 40 <= percent <= 82 or layout not in ("split", "separate"):
+                    raise ValueError("Choose a supported workspace layout and divider position.")
+                runner.report["ui_preferences"] = {"app_percent": percent, "layout": layout}
+                runner.save()
             elif path == "/api/pause":
                 runner.pausing = True
                 runner.save()
@@ -335,16 +374,15 @@ def run_gui(output, report, mode):
     runner = Runner(output, report, mode)
     token = secrets.token_urlsafe(32)
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(BrowserHandler, runner, token)) as server:
-        url = f"http://127.0.0.1:{server.server_port}/#{token}"
+        runner.frame_origin = f"http://127.0.0.1:{server.server_port}"
+        url = f"{runner.frame_origin}/#{token}"
         print(f"Open the acceptance runner at {url}", flush=True)
         if mode == "assisted":
-            runner.worker = Thread(target=runner.work, args=([],), daemon=True)
-            runner.worker.start()
+            runner.start_preparation()
         elif not report["automated"]:
             runner.start()
         elif len(report["automated"]) == len(runner.case_names) and mode == "both":
-            runner.worker = Thread(target=runner.work, args=([],), daemon=True)
-            runner.worker.start()
+            runner.start_preparation()
         webbrowser.open(url)
         try:
             server.serve_forever()
@@ -352,5 +390,4 @@ def run_gui(output, report, mode):
             pass
         finally:
             runner.close()
-            runner.export()
     return 0
