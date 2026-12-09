@@ -809,6 +809,18 @@ class BrowserTest(unittest.TestCase):
         self.cdp("Emulation.setDeviceMetricsOverride", width=420, height=860, deviceScaleFactor=1, mobile=True)
         self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
         self.capture_artifact("assisted-mobile")
+
+        attachment = runner.task("author")["artifacts"][0]
+        self.js(f"""void (async () => {{
+            const image = await (await fetch('/api/artifact?' + new URLSearchParams({{file: {json.dumps(attachment)}}}),
+                {{headers: {{'X-KB-Acceptance': {json.dumps(token)}}}}})).blob();
+            const files = new DataTransfer();
+            files.items.add(new File([image], 'fictional screenshot.png', {{type: 'image/png'}}));
+            document.dispatchEvent(new ClipboardEvent('paste', {{clipboardData: files}}));
+        }})()""")
+        self.wait(lambda: self.js("document.querySelectorAll('#screenshots img').length === 2"), "pasted screenshot")
+        self.click("#capture")
+        self.wait(lambda: self.js("document.querySelectorAll('#screenshots img').length === 3"), "isolated page capture", timeout=25)
         self.click("#pause-task")
         self.wait(lambda: self.js("document.querySelector('#export-status').textContent.includes('Progress saved')"), "pause")
         self.click("#export")

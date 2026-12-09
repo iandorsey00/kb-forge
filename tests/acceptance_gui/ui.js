@@ -184,10 +184,8 @@ function showResults() {
     const states = ["PASS", "FAIL", "SKIP", "BLOCKED"];
     const assessments = ["PASS", "NEEDS IMPROVEMENT", "FAIL", "SKIP"];
     const count = (rows, value) => rows.filter(row => row.status === value).length;
-    const autoPending = state.mode !== "assisted" &&
-        (state.automated.length < state.case_names.length || state.automated.some(row => row.status !== "PASS"));
-    const humanPending = state.mode !== "auto" && (state.tasks.some(task => !assessment(task.id).status)
-        || assessments.slice(1, 3).some(status => count(state.assisted, status)));
+    const autoPending = state.mode !== "assisted" && !state.summary.automated_accepted;
+    const humanPending = state.mode !== "auto" && !state.summary.assisted_accepted;
     get("completion").textContent = autoPending || humanPending ? "Acceptance needs review" : "Selected acceptance checks complete";
     get("counts").replaceChildren(
         ...states.map(status => badge("Automated " + status + " " + count(state.automated, status), tone(status))),
@@ -240,6 +238,7 @@ async function refresh() {
     if (!current) current = state.assisted_cursor || state.tasks.find(task => !assessment(task.id).status)?.id || state.tasks[0].id;
     if (!before || state.running || before.running || before.automated.length !== state.automated.length) showAuto();
     if (view === "assisted" && before?.workspace !== state.workspace) showTask();
+    if (view === "automated" && before && !before.workspace && state.workspace && state.assisted_cursor) show("assisted");
     if (view === "results" && (state.running || before?.running)) showResults();
 }
 
@@ -385,8 +384,8 @@ window.addEventListener("pagehide", () => flush(true).catch(() => {}));
 if (!token) error("Open the session URL printed by the acceptance runner.");
 else perform(async () => {
     await refresh();
-    show(state.mode === "assisted" || state.mode === "both" && state.assisted_cursor && state.workspace
-        ? "assisted" : "automated", false);
+    const resume = state.mode === "assisted" || state.mode === "both" && state.assisted_cursor && state.workspace;
+    show(resume ? "assisted" : "automated", Boolean(resume));
     await flush();
     setInterval(() => perform(refresh), 1500);
 });

@@ -3,6 +3,7 @@
 Use an output directory outside the Git checkout. See docs/acceptance-v0.17-rc3.md.
 """
 from argparse import ArgumentParser
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import partial
@@ -29,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from kbforge.app import Handler
-from kbforge.diagrams import DiagramUnavailable, chrome_path
+from kbforge.diagrams import DiagramUnavailable, chrome_path, diagram_prefix, node_path
 from kbforge.history import snapshot
 from kbforge.network import AddressHTTPServer
 from kbforge.renumber import id_operation
@@ -95,17 +96,24 @@ def configuration():
             packages[package] = version(package)
         except PackageNotFoundError:
             packages[package] = "unavailable"
-    diagram_dir = Path(os.environ.get("KBFORGE_DIAGRAM_DEPS") or ROOT)
+    dependencies = dict.fromkeys(("mermaid", "puppeteer-core", "@fontsource/noto-sans-sc"), "unavailable")
     try:
-        dependencies = json.loads((diagram_dir / "package.json").read_text(encoding="utf-8")).get("dependencies", {})
-    except (OSError, ValueError):
-        dependencies = {}
+        modules, node = diagram_prefix() / "node_modules", node_path()
+    except DiagramUnavailable:
+        modules, node = None, None
+    if modules:
+        for package in dependencies:
+            try:
+                manifest = json.loads((modules / package / "package.json").read_text(encoding="utf-8"))
+                dependencies[package] = manifest["version"]
+            except (OSError, ValueError, KeyError):
+                pass
     candidate = next((line.split()[1] for line in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
                       if line.startswith("## v")), "")
     return {"candidate": candidate, "platform": platform.system(), "platform_release": platform.release(), "architecture": platform.machine(),
             "python": platform.python_version(), "commit": command_version("git", "rev-parse", "HEAD"),
             "application": command_version("git", "describe", "--tags", "--always", "--dirty"),
-            "pandoc": command_version("pandoc", "--version"), "node": command_version("node", "--version"),
+            "pandoc": command_version("pandoc", "--version"), "node": command_version(node, "--version") if node else "unavailable",
             "diagram_packages": dependencies, "python_packages": packages,
             "browser_configured": bool(os.environ.get("KBFORGE_CHROME")),
             "fixture": "fictional bilingual example, plus a large synthetic catalog",
@@ -164,6 +172,8 @@ def load_report(output):
     if any(path.name != ".runner.lock" for path in output.iterdir()):
         raise ValueError("Choose an empty report directory to prepare isolated fixtures.")
     report = {"schema": 2, "identity": identity, "fixture_id": secrets.token_hex(16),
+              "expected": {"automated": [test.id() for test in acceptance_cases()],
+                           "assisted": [row[0] for row in WALKTHROUGHS]},
               "created": now(), "configuration": config, "automated": [], "assisted": [], "history": []}
     save_report(output, report)
     return report
@@ -180,8 +190,22 @@ def record_result(report, group, row, *, supersede=True):
 
 
 def save_report(output, report):
+    expected = report["expected"]
+    automated = {row["name"]: row["status"] for row in report["automated"]}
+    assisted = {row["id"]: row["status"] for row in report["assisted"]}
+    automatic_status = [automated.get(key) or "PENDING" for key in expected["automated"]]
+    assisted_status = [assisted.get(key) or "PENDING" for key in expected["assisted"]]
+    summary = report["summary"] = {
+        "automated_accepted": all(status == "PASS" for status in automatic_status),
+        "assisted_accepted": all(status in ("PASS", "SKIP") for status in assisted_status),
+        "automated_counts": dict(Counter(automatic_status)),
+        "assisted_counts": dict(Counter(assisted_status)),
+    }
+    summary["acceptance_complete"] = summary["automated_accepted"] and summary["assisted_accepted"]
     write_json(output / "report.json", report)
-    header = ["# KB Forge acceptance report", "", "## Environment", ""]
+    header = ["# KB Forge acceptance report", "",
+              "All acceptance checks completed and accepted." if summary["acceptance_complete"] else "Acceptance needs review.",
+              "", "## Environment", ""]
     header += [f"- **{key}** {json.dumps(value, ensure_ascii=False)}" for key, value in report["configuration"].items()]
     for key, title in (("automated", "Automated functional acceptance"), ("assisted", "Assisted usability acceptance")):
         header += ["", f"## {title}", ""]

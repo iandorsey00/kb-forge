@@ -51,13 +51,20 @@ class Runner:
 
     def snapshot(self):
         with self.lock:
+            config = self.report["configuration"]
+            packages = config["python_packages"]
+            node_version = config["node"].removeprefix("v").split(".")[:2]
             data = {**self.report, "tasks": list(TASKS.values()), "case_names": self.case_names,
                     "mode": self.mode, "running": bool(self.worker and self.worker.is_alive()),
                     "current_check": self.current_check, "error": self.error,
                     "workspace": self.base, "fixture_path": str(self.package or ""),
                     "capture_available": bool(self.chrome and self.base),
                     "prerequisites": {"Pandoc": self.ready, "Chrome or Chromium": bool(self.chrome),
-                                      "websocket-client": self.report["configuration"]["python_packages"]["websocket-client"] != "unavailable"}}
+                                      "Browser test client": packages["websocket-client"] != "unavailable",
+                                      "Node.js": len(node_version) == 2 and all(part.isdecimal() for part in node_version)
+                                      and tuple(map(int, node_version)) >= (22, 12),
+                                      "Diagram packages": all(version != "unavailable" for version in config["diagram_packages"].values()),
+                                      "PDF support": all(packages[name] != "unavailable" for name in ("reportlab", "pypdf", "fonttools"))}}
             return json.dumps(data, ensure_ascii=False).encode("utf-8")
 
     def start(self, selected=""):

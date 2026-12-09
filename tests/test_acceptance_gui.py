@@ -64,6 +64,8 @@ class AcceptanceGUITest(unittest.TestCase):
             self.assertIsNone(report_zip.testzip())
             report = json.loads(report_zip.read("report.json"))
             self.assertEqual(report["assisted"][0]["status"], "PASS")
+            self.assertFalse(report["summary"]["acceptance_complete"])
+            self.assertEqual(report["summary"]["assisted_counts"], {"PASS": 1, "PENDING": 3})
             self.assertEqual(report["history"][0]["result"]["feedback"], "中文反馈")
             self.assertEqual(report_zip.read(first), raw)
             self.assertIn("artifacts/automated.log", report_zip.namelist())
