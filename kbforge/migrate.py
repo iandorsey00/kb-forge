@@ -1,9 +1,11 @@
 """Apply explicit, repeatable migrations to article source files."""
 
+from contextlib import ExitStack
 import json
-import os
 import re
 
+from .history import snapshot
+from .renumber import id_operation
 from .repository import atomic_text, read_mapping
 
 
@@ -54,16 +56,10 @@ def migrate_articles(repo, migration, value, *, force=False):
     if not force:
         return list(migration_plan(repo, transform))
 
-    lock = repo.path("registry", "allocate.lock")
-    try:
-        descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError as error:
-        raise ValueError(
-            "Another collection maintenance operation is active."
-        ) from error
-    try:
-        os.close(descriptor)
+    with id_operation(repo), ExitStack() as recovery:
         changes = migration_plan(repo, transform)
+        for article_id in sorted({path.parent.name for path in changes}):
+            recovery.enter_context(snapshot(repo, article_id, f"Before {migration} standards migration"))
         written = []
         try:
             for path, (original, updated) in changes.items():
@@ -76,5 +72,3 @@ def migrate_articles(repo, migration, value, *, force=False):
                 atomic_text(path, changes[path][0])
             raise
         return list(changes)
-    finally:
-        lock.unlink()

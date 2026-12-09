@@ -285,7 +285,7 @@ def push_site(repo, location, *, include_pdfs=True, include_api=False, apply=Fal
                     prepared = Path(staging) / "collection"
                     prepared.mkdir()
                     copy_files(incoming, prepared, fingerprints(incoming))
-                    prepared.rename(sources / release)
+                    return prepared.rename(sources / release)
 
             target, release, changes = publish_to(
                 Repository(incoming),

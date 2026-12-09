@@ -68,7 +68,7 @@ if (workspaceSearch && document.body.dataset.collection) {
 }
 
 if (catalogFilters) {
-    const fields = ["q", "language", "status", "group", "sort", "view"];
+    const fields = ["q", "language", "status", "owner", "review", "group", "sort", "view"];
     const navigation = new URL(location.href);
     if (navigation.searchParams.get("reset") === "1") {
         try {
@@ -801,4 +801,34 @@ if (importUpload) {
         };
         reader.readAsDataURL(file);
     });
+}
+
+
+const bulkSelection = document.querySelector("#bulk-selection");
+if (bulkSelection) {
+    const choices = [...document.querySelectorAll(".catalog-select")];
+    const button = bulkSelection.querySelector("button");
+    const refresh = () => { button.disabled = !choices.some(choice => choice.checked); };
+    document.querySelector(".catalog-results").addEventListener("change", (event) => {
+        if (!choices.includes(event.target)) return;
+        for (const choice of choices) {
+            if (choice.value === event.target.value) choice.checked = event.target.checked;
+        }
+        refresh();
+    });
+    bulkSelection.addEventListener("formdata", (event) => {
+        const selected = new Set(event.formData.getAll("edition"));
+        event.formData.delete("edition");
+        for (const edition of selected) event.formData.append("edition", edition);
+    });
+    refresh();
+}
+
+
+for (const publication of document.querySelectorAll("[data-publication-operation]")) {
+    const status = publication.querySelector("[role=status]");
+    if (status) {
+        publication.addEventListener("submit", () => { status.hidden = false; });
+        addEventListener("pageshow", () => { status.hidden = true; });
+    }
 }

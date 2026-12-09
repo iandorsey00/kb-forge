@@ -38,7 +38,7 @@ Trashing leaves incoming links and related-article references in other articles 
 
 Open **Trash** from the workspace home page to restore an article or permanently delete its trashed files. Confirm permanent deletion only after checking any backups you need to retain. The ID remains reserved. **Assign next article ID** previews the new ID and files whose internal links or related IDs will change. Applying the change retains the original reservation and preserves edition revisions and assets.
 
-Collection backups include Trash, import snapshots, and reservations. Restore a backup into a new directory and open that copy to verify the articles, assets, and Trash before switching collections. An incident involving an import update can be recovered by stopping the workspace, backing up the collection, and moving the active article folder outside the collection. Copy the complete pre-update snapshot into that article's original location. Keep the displaced folder until you have verified the recovery. Exported article ZIPs contain portable editions and their assets without trash, import snapshots, or the collection registry.
+Collection backups include Trash, import snapshots, and reservations. Restore a backup into a new directory and open that copy to verify the articles, assets, and Trash before switching collections. If workspace revision history is unavailable, an import update can be recovered by stopping the workspace, backing up the collection, and moving the active article folder outside the collection. Copy the snapshot’s Markdown editions and assets into the original article location. Keep the displaced folder until you have verified the recovery. Exported article ZIPs contain portable editions and their assets without trash, import snapshots, or the collection registry.
 
 ## Check diagram readiness
 
@@ -55,3 +55,37 @@ Create the displayed local `diagrams.json` file to persist paths for a particula
 ```
 
 Use `KBFORGE_DIAGRAM_CONFIG` to select another local configuration file. Use `KBFORGE_DIAGRAM_DEPS`, `KBFORGE_NODE`, or `KBFORGE_CHROME` to override individual values.
+
+## Review collection health
+
+On the workspace home page, open a **Maintenance** count to filter the catalog for overdue reviews, missing dates, reviews due within 30, 60, or 90 days, outdated translations, or missing required metadata. The three date windows include today and are cumulative. Language and maintenance totals count editions. Lifecycle and owner totals count distinct article IDs within each group. Validation totals open the matching severity view. The homepage also shows the latest recorded KB Forge backup and successful publication across configured destinations.
+
+Filter by **Owner** and **Maintenance**, open an edition, and choose **Manage article → Record review**. Record whether changes were unnecessary, completed, or still needed, and set the next review date. Save substantive changes in the editor first. A review record preserves the content revision. After a source edit, open **Outdated translations** and update **Source revision used** in each reconciled translation.
+
+## Compare and recover revisions
+
+Choose **Manage article → Revision history** on a saved edition to compare its old Markdown, metadata, and assets. Use **Revision note** in the editor to add an optional change summary and attribution. Restoring an edition saves the current version and assigns a new revision to the restored content. Other editions, the current lifecycle status, and the review record stay in place. If an image from history would overwrite a file another edition uses, copy it to a new filename and update the reference in the editor.
+
+Restore a collection backup into a new directory. Open the restored copy and verify **Validation**, **Revision history**, **Trash**, and representative articles, translations, and images before replacing the working collection. Back up the collection before external edits and keep complete copies of managed publication destinations separately.
+
+## Edit metadata in bulk
+
+Select up to 40 language editions in **Catalog** and choose **Edit selected metadata**. Select a field and preview the current and proposed values. Lists allow **Add**, **Remove**, and **Replace**. Single fields use **Replace**. Category aliases match their canonical categories. Use YYYY-MM-DD for dates, true or false for Boolean fields, and whole numbers for integers. Leave a replacement blank to clear an optional field. Confirm the displayed scope, and preview again if any selected article changed. Search and catalog settings are per browser and collection. Use **Reset filters and view** to clear them.
+
+## Publish and roll back releases
+
+Choose **Tools → Publication manager**, a configured destination, and any optional branded PDFs or published JSON API. HTML and search are included. Use **Run publication preflight** to review edition and translation changes and verify the selected artifacts can build. Correct blocking issues, review warnings, then confirm **Publish release**. If the build fails, the previous release stays active. Run preflight again after edits.
+
+Select a previous release and preview its rollback before confirmation. Rollback changes the site readers see while preserving source files, revisions, and Trash. To change the source, restore an edition or collection backup and publish a new release. See the [publication settings](standard.md#publication-governance).
+
+Installing a stable app update still requires restarting KB Forge with its existing launch command or service manager. Interactive launches and independently managed services have different restart and recovery requirements.
+
+### Recover an interrupted article update
+
+Bulk edits and revision restoration stage all replacements and keep original files until the write completes. If a write fails, KB Forge rolls it back. If the process stops mid-write or the filesystem also rejects rollback, KB Forge retains the recovery files and blocks workspace access, publication and backups until recovery. Keep `registry/.article-recovery` intact.
+
+1. Stop every KB Forge process that uses the collection. If a forced exit left `registry/allocate.lock`, move that stale lock outside the collection only after confirming every writer has stopped.
+2. Run `python -m kbforge /path/to/collection --recover-article-update` from the release-candidate checkout. On Windows, use the same Python interpreter that launched the workspace.
+3. Reopen the collection and check the affected editions. If recovery reports that an original is damaged or that a file was edited outside KB Forge, keep the recovery directory and consult the previous snapshots or a verified backup in a separate directory.
+
+A managed release is built and verified in staging before the active pointer is replaced. A failed build or activation leaves the previous release serving. Publication rollback switches a verified destination and preserves the source collection.

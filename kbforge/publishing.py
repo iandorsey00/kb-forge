@@ -375,6 +375,9 @@ def site_editions(repo, include_pdfs, *, strict=False):
                 ).encode("utf-8")
             ).hexdigest(),
         }
+        if isinstance(metadata.get("translation_of"), str):
+            record["translation_of"] = metadata["translation_of"]
+            record["source_revision"] = metadata.get("source_revision")
         if include_pdfs:
             record["pdf"] = f"{stem}.pdf"
         note = metadata.get("release_note")

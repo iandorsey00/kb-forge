@@ -373,6 +373,8 @@ class Management:
                              "<p>Republish managed sites or replace distributed exports to remove or apply source changes.</p>")
         effect = ("Applicable internal references will be updated. The original ID stays reserved."
                   if action == "reassign" else "Incoming references and published copies stay in place. The ID remains reserved.")
+        if action == "delete":
+            effect = "This removes the Trash entry. Earlier snapshots, backups, and published copies may still contain the article. The ID remains reserved."
         self.page(labels[action], f"""<div class="confirmation panel"><h1>{labels[action]}</h1>
 <p>Article ID <strong>{esc(article_id)}</strong></p>
 {alert(effect, 'warning' if risk else 'info')}

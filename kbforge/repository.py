@@ -31,6 +31,7 @@ BUILTIN_FIELDS = {
     "revision",
     "updated_on",
     "review_on",
+    "_kbforge_last_review",
     "description",
     "related",
     "translation_of",
@@ -135,13 +136,17 @@ def parse_article(text):
     return read_mapping(metadata), body
 
 
-def save_article(path, metadata, body, *, raw_body=False):
+def article_source(metadata, body, *, raw_body=False):
     front_matter = json.dumps(metadata, ensure_ascii=False, indent=2)
     if not raw_body:
         body = "\n" + body
         if not body.endswith("\n"):
             body += "\n"
-    atomic_text(path, f"---\n{front_matter}\n---\n{body}")
+    return f"---\n{front_matter}\n---\n{body}"
+
+
+def save_article(path, metadata, body, *, raw_body=False):
+    atomic_text(path, article_source(metadata, body, raw_body=raw_body))
 
 
 def template_body_hash(body):
@@ -441,7 +446,7 @@ class Repository:
                 continue
         raise ValueError("Too many images with that name.")
 
-    def validate(self, *, only_id=None, reservations_override=None, staged=None):
+    def validate(self, *, only_id=None, reservations_override=None, staged=None, publication=False):
         from collections import Counter
         from urllib.parse import unquote, urlsplit
 
@@ -495,7 +500,8 @@ class Repository:
             if metadata.get("status") != "retired"
         }
         for path, metadata, body, error in articles:
-            if error or (only_id is not None and path.parent.name != only_id):
+            if (error or (only_id is not None and path.parent.name != only_id)
+                    or (publication and metadata.get("status") != "published")):
                 continue
             article_id, language = metadata.get("id"), metadata.get("language")
             if (
@@ -579,6 +585,16 @@ class Repository:
                         )
                 except (TypeError, ValueError):
                     report("Error", path, f"Use YYYY-MM-DD for {field}.")
+            if "_kbforge_last_review" in metadata:
+                review = metadata["_kbforge_last_review"]
+                try:
+                    if (not isinstance(review, dict) or set(review) - {"at", "outcome", "by"}
+                            or review.get("outcome") not in ("unchanged", "updated", "follow-up")
+                            or date.fromisoformat(review["at"]).isoformat() != review["at"]
+                            or ("by" in review and (not isinstance(review["by"], str) or not review["by"].strip()))):
+                        raise ValueError
+                except (KeyError, ValueError, TypeError):
+                    report("Error", path, "Correct the review record or remove it and record a fresh review.")
             translation = metadata.get("translation_of")
             if "translation_of" in metadata:
                 source = (
@@ -717,6 +733,12 @@ class Repository:
                             sanitize_svg(read_svg(physical))
                         if not content[1]:
                             report("Warning", path, f"Add alternative text for {url}.")
+                    elif publication and (
+                        candidate.parent.parent != self.path("articles").resolve()
+                        or candidate.suffix != ".md"
+                        or by_location.get((candidate.parent.name, candidate.stem), {}).get("status") != "published"
+                    ):
+                        report("Error", path, f"Link to a published edition or remove this reference: {url}")
                     elif (
                         metadata.get("status") != "retired"
                         and candidate.parent.parent == self.path("articles").resolve()
@@ -727,6 +749,8 @@ class Repository:
                 except (ValueError, OSError) as failure:
                     report("Error", path, f"Invalid reference {url}: {failure}")
 
+        if publication:
+            return findings
         assets = (self.path("articles").glob("*/assets/*") if staged is None
                   else (article_folder / "assets" / path.name for path in staged.glob("assets/*")))
         for asset in assets:

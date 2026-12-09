@@ -1,6 +1,6 @@
 """Migrate document IDs while preserving their historical reservations."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import date
 import os
 from pathlib import Path
@@ -101,15 +101,28 @@ def plan_renumber(repo, old, new, *, remember_previous=True):
 
 
 @contextmanager
-def id_operation(repo):
-    repo.path("registry").mkdir(exist_ok=True)
-    lock = repo.path("registry", "allocate.lock")
+def id_operation(repo, *, allow_recovery=False):
+    registry = repo.path("registry")
+    registry.mkdir(exist_ok=True)
+    with collection_write_lock(registry, allow_recovery=allow_recovery):
+        yield
+
+
+@contextmanager
+def collection_write_lock(registry, *, allow_recovery=False):
+    from .article_changes import require_clean
+
+    if not allow_recovery:
+        require_clean(registry)
+    lock = registry / "allocate.lock"
     try:
         descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError as error:
-        raise ValueError("Another ID operation is active.") from error
+        raise ValueError("Another collection write is active. Retry after it finishes.") from error
     try:
         os.close(descriptor)
+        if not allow_recovery:
+            require_clean(registry)
         yield
     finally:
         lock.unlink()
@@ -166,7 +179,11 @@ def renumber(repo, old, new, *, force=False, remember_previous=True):
         source, destination, registry, reserved, changes = plan_renumber(
             repo, old, new, remember_previous=remember_previous
         )
-        apply_changes({source: destination}, registry, reserved, changes)
+        if remember_previous:
+            with renumber_recovery(repo, changes):
+                apply_changes({source: destination}, registry, reserved, changes)
+        else:
+            apply_changes({source: destination}, registry, reserved, changes)
         return list(changes)
 
 
@@ -211,6 +228,16 @@ def identifier_format(current, prefix, digits, separator):
     return updated
 
 
+@contextmanager
+def renumber_recovery(repo, changes):
+    from .history import snapshot
+
+    with ExitStack() as recovery:
+        for article_id in sorted({path.parent.name for path in changes}):
+            recovery.enter_context(snapshot(repo, article_id, "Before changing article identifiers or references"))
+        yield
+
+
 def renumber_all(repo, prefix, digits, *, separator=None, force=False):
     if not force:
         identifiers = identifier_format(repo.config["identifiers"], prefix, digits, separator)
@@ -228,8 +255,9 @@ def renumber_all(repo, prefix, digits, *, separator=None, force=False):
         config_path = config_file if identifiers != current else None
         config["identifiers"] = identifiers
         if moves or config_path is not None:
-            apply_changes(
-                moves, registry, reserved, changes, config_path=config_path, config=config
-            )
+            with renumber_recovery(repo, changes):
+                apply_changes(
+                    moves, registry, reserved, changes, config_path=config_path, config=config
+                )
         repo.config = config
         return renames

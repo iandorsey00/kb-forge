@@ -306,3 +306,32 @@ python3 -m kbforge work-collection --migrate author --author "Example Author" --
 ```
 
 重新导出 HTML 和 PDF，即可更新已发布的副本。
+
+## 修订历史与保留策略
+
+在执行受跟踪的更改前，KB Forge 会保存完整、可移植的文章目录副本。这些操作包括编辑器保存、受控导入更新、批量编辑、复审记录，以及受支持的编号更正和文档标准迁移。
+
+- `history/revisions/<id>/<时间戳>-<随机值>/article/` 保存操作前的全部语言版本和资源。同级的 `revision.json` 记录 UTC 时间、变更摘要和可选的修改人。
+- `history/imports/<id>/<时间戳>-<随机值>/` 保存兼容的导入前快照。没有清单的旧快照使用通用说明。历史可追溯重新分配编号前保留的旧编号。
+- 内部对象 `_kbforge_last_review` 包含日期 `at`、结果 `outcome`（`unchanged`、`updated` 或 `follow-up`）和可选的 `by`。记录复审时也会设置 `review_on`，并保留 `revision` 和 `updated_on`。
+- 恢复操作可将单个语言版本的 Markdown、适用元数据和引用图片保存为新修订，同时保留当前编号、生命周期、复审信息、其他语言版本和未引用资源。Markdown 差异显示有长度限制，检查大幅变更时请查看归档源文件。
+- 知识库 ZIP 备份包含历史和回收站。文章包包含当前版本、前置元数据和资源。发布输出及协作传输不包含历史快照与回收站。保存完整副本会增加磁盘和备份用量，历史没有自动过期机制。验证完整备份后，可在知识库外归档较早的历史。永久删除回收站条目后，历史、备份或发布站点中仍可能保留副本。请分别检查这些位置，并保留编号登记。
+
+## 发布治理
+
+在 `kbforge.yaml` 中添加命名目标及可选策略。请选择知识库以外的专用目录。相对路径以知识库目录为起点。
+
+```json
+{
+  "publication_destinations": {"staff-guide": "../staff-guide-site"},
+  "publication_policy": {
+    "missing_review_dates": "warn",
+    "overdue_reviews": "block",
+    "outdated_translations": "warn"
+  }
+}
+```
+
+各策略默认为 `warn`（警告），设为 `block` 时须先修正。缺少负责人、必填元数据或翻译关系无效、资源缺失或无效、链接损坏或指向未发布版本、必需内容渲染失败，均会阻止托管发布。发布前检查针对已发布版本，同时报告无法读取、不能确定生命周期的源文件。工作区发布和 `--publish-site --apply` 强制执行这些检查。静态导出和 `--push-site` 保持原有流程。
+
+回滚验证选定版本的输出文件，并切换当前发布指针。请通过修订历史或知识库备份恢复源内容。如需保留发布历史，请单独备份发布目标目录。

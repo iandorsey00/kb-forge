@@ -304,3 +304,32 @@ python3 -m kbforge work-collection --migrate author --author "Example Author" --
 ```
 
 Export HTML and PDFs again to reflect changes in published copies.
+
+## Revision history and retention
+
+KB Forge saves a portable copy of the complete article folder before tracked changes, including editor saves, controlled package updates, bulk edits, review records, and supported identifier and standards operations.
+
+- `history/revisions/<id>/<timestamp>-<random>/article/` contains the preceding editions and assets. Its sibling `revision.json` records a UTC timestamp, change summary, and optional attribution.
+- `history/imports/<id>/<timestamp>-<random>/` contains compatible pre-import snapshots. Older snapshots without a manifest use a generic label. History follows previous IDs retained at reassignment.
+- The internal `_kbforge_last_review` object stores an `at` date, an `outcome` of `unchanged`, `updated`, or `follow-up`, and optionally `by`. Recording a review also sets `review_on`, and preserves `revision` and `updated_on`.
+- Restoring an edition restores Markdown, eligible metadata, and referenced images as a new revision. It retains the current ID, lifecycle and review information, other editions, and unused assets. The Markdown comparison is bounded. Inspect the archived source when reviewing a very large change.
+- Collection ZIP backups include history and Trash. Article packages contain the current editions, front matter, and assets. Published releases and collaboration transfers omit snapshots and Trash. Full copies can increase disk and backup use, and history has no automatic expiration. Archive older history outside the collection after verifying a complete backup. Permanently deleting a Trash entry can leave copies in history, previous backups, or published sites. Review those locations separately and retain the ID reservation.
+
+## Publication governance
+
+Merge named destinations and optional policy settings into `kbforge.yaml`. Use a dedicated directory outside the collection. Relative paths start from the collection directory.
+
+```json
+{
+  "publication_destinations": {"staff-guide": "../staff-guide-site"},
+  "publication_policy": {
+    "missing_review_dates": "warn",
+    "overdue_reviews": "block",
+    "outdated_translations": "warn"
+  }
+}
+```
+
+Each policy defaults to `warn`. Set it to `block` to require correction. Missing owners, invalid required metadata and translations, missing or invalid assets, broken links, links to unpublished editions, and required rendering failures block managed publication. Preflight checks published editions and reports unreadable source files whose lifecycle cannot be identified. Workspace publication and `--publish-site --apply` enforce these checks. Static exports and `--push-site` keep their existing workflows.
+
+Rollback verifies the chosen release’s output files and switches the active publication pointer. Recover source content through revision history or collection backups. Back up the publication destination separately to retain release history.

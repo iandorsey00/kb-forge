@@ -4,7 +4,7 @@ import argparse
 import base64
 import hashlib
 import json
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from datetime import date
 from functools import partial
 from http.server import BaseHTTPRequestHandler
@@ -63,6 +63,10 @@ from .update import RELEASES_URL, stable_update, update_available, update_checko
 from .renumber import id_operation, renumber, renumber_all
 from .migrate import MIGRATIONS, migrate_articles
 from .management import Management
+from .governance_ui import Governance
+from .article_changes import require_clean, recover_article_update
+from .history import snapshot
+from .governance import OUTCOMES, REVIEWS, assess
 from .workspace_ui import action_menu, checkbox
 from .authoring_spec import authoring_spec
 from .diagrams import diagram_status
@@ -121,7 +125,7 @@ def catalog_rows(repo):
     return [(path, meta) for path, meta, _, error in repo.scan() if not error]
 
 
-class Handler(Management, BaseHTTPRequestHandler):
+class Handler(Governance, Management, BaseHTTPRequestHandler):
     def __init__(self, repo, token, *args):
         self.repo = repo
         self.token = token
@@ -208,12 +212,17 @@ class Handler(Management, BaseHTTPRequestHandler):
             self.send_error(403, "Open the form at the workspace address and try again.")
             return
         target = urlsplit(self.path)
+        try:
+            require_clean(self.repo.path("registry"))
+        except ValueError as error:
+            self.send_content(str(error), 503, PLAIN_TEXT)
+            return
         if method == "GET" and target.path == "/health":
             self.send_content(WORKSPACE_HEALTH, content_type=PLAIN_TEXT)
             return
         values = {}
         try:
-            params = parse_qs(target.query, max_num_fields=60)
+            params = parse_qs(target.query, keep_blank_values=True, max_num_fields=60)
             if method == "POST":
                 # Keep form mutations tied to this server process and bound upload size.
                 size = int(self.headers.get("Content-Length", "0"))
@@ -260,6 +269,8 @@ class Handler(Management, BaseHTTPRequestHandler):
                 )
                 return
             values = {key: items[0] for key, items in params.items()}
+            if target.path == "/bulk" and "edition" in params:
+                values["edition"] = ",".join(params["edition"])
             route = {
                 ("GET", "/"): self.dashboard,
                 ("GET", "/catalog"): self.catalog,
@@ -269,6 +280,14 @@ class Handler(Management, BaseHTTPRequestHandler):
                 ("POST", "/import"): self.import_progress,
                 ("GET", "/authoring-spec"): self.download_authoring_spec,
                 ("GET", "/trash"): self.trash_index,
+                ("GET", "/history"): self.revision_history,
+                ("POST", "/history"): self.confirm_restore,
+                ("GET", "/review"): self.review_form,
+                ("POST", "/review"): self.complete_review,
+                ("GET", "/publications"): lambda query: self.publication_manager({"destination": query.get("destination")}),
+                ("POST", "/publications"): self.publication_manager,
+                ("GET", "/bulk"): lambda query: self.bulk_editor({"edition": query.get("edition", "")}),
+                ("POST", "/bulk"): self.bulk_editor,
                 ("GET", "/manage"): self.manage_article,
                 ("POST", "/manage"): self.manage_confirm,
                 ("GET", "/diagnostics"): self.diagnostics,
@@ -322,6 +341,15 @@ class Handler(Management, BaseHTTPRequestHandler):
                     back = f'<p><a href="{edit_url}">Return to the editor</a></p>'
                 except ValueError:
                     pass
+            if target.path in ("/history", "/review") and values:
+                with suppress(ValueError):
+                    href = article_url(self.path_from(values))
+                    back = f'<p><a href="{esc(href)}">Return to the article</a></p>'
+            elif target.path == "/bulk":
+                back = '<p><a href="/catalog">Return to the catalog</a></p>'
+            elif target.path == "/publications":
+                href = "/publications?" + urlencode({"destination": values.get("destination", "")})
+                back = f'<p><a href="{esc(href)}">Return to the Publication manager</a></p>'
             self.page(
                 "Request could not be completed",
                 f"<h1>Request could not be completed</h1><p>{esc(error)}</p>{back}",
@@ -348,7 +376,7 @@ class Handler(Management, BaseHTTPRequestHandler):
             parts = urlsplit(value)
         except ValueError:
             return "/"
-        allowed = ("/", "/catalog", "/article", "/edit", "/create", "/publish", "/validate", "/trash", "/diagnostics")
+        allowed = ("/", "/catalog", "/article", "/edit", "/create", "/publish", "/validate", "/trash", "/diagnostics", "/history", "/review", "/publications")
         if parts.path not in allowed:
             return "/"
         return parts.path + ("?" + parts.query if parts.query else "")
@@ -430,25 +458,7 @@ class Handler(Management, BaseHTTPRequestHandler):
         self.update_page(return_to=return_to, release=release, error=error)
 
     def dashboard(self, _):
-        rows = catalog_rows(self.repo)
-        findings = self.repo.validate()
-        stats = (
-            (len({path.parent.name for path, _ in rows}), "Articles"),
-            (len(rows), "Language editions"),
-            (sum(level == "Error" for level, _, _ in findings), "Validation errors"),
-            (
-                sum(text.startswith("Review is overdue") for _, _, text in findings),
-                "Overdue reviews",
-            ),
-        )
-        cards = "".join(
-            f'<div class="card"><strong>{value}</strong>{label}</div>'
-            for value, label in stats
-        )
-        coverage = ", ".join(
-            f"{language} ({sum(meta.get('language') == language for _, meta in rows)})"
-            for language in self.repo.config["languages"]
-        )
+        cards = self.health_dashboard()
         spec_download = (
             '<form class="menu-form" method="get" action="/authoring-spec">'
             '<label for="spec-language">Authoring specification language</label>'
@@ -456,15 +466,14 @@ class Handler(Management, BaseHTTPRequestHandler):
             '<option value="zh-CN" lang="zh-CN">简体中文</option></select>'
             '<button type="submit" class="secondary">Download specification</button></form>'
         )
-        tools = action_menu("Tools", (("Trash", "/trash"), ("Diagram diagnostics", "/diagnostics")),
+        tools = action_menu("Tools", (("Publication manager", "/publications"), ("Trash", "/trash"), ("Diagram diagnostics", "/diagnostics")),
                             controls=spec_download)
         self.page(
             "Workspace",
             f"""<h1>Documentation workspace</h1>
-<p class="muted">{esc(self.repo.config["branding"]["name"])} · {esc(self.repo.root)}</p>
-<div class="grid">{cards}</div><p>Language coverage · {esc(coverage)}</p>
+<p class="muted collection-location">{esc(self.repo.config["branding"]["name"])} · {esc(self.repo.root)}</p>
 <div class="toolbar"><a class="button" href="/create">New article</a>
-<a class="button secondary" href="/catalog">Browse articles</a>{tools}</div>""",
+<a class="button secondary" href="/catalog">Browse articles</a>{tools}</div>{cards}""",
         )
 
     def catalog(self, values):
@@ -478,7 +487,13 @@ class Handler(Management, BaseHTTPRequestHandler):
             group = self.repo.default_group
         collection_key = hashlib.sha256(str(self.repo.root).encode("utf-8")).hexdigest()
         query = values.get("q", "").casefold().split()
-        for path, meta, body, error in self.repo.scan():
+        scanned = list(self.repo.scan())
+        owner_names = sorted({meta["owner"] for _, meta, _, error in scanned
+                              if not error and isinstance(meta.get("owner"), str) and meta["owner"].strip()},
+                             key=str.casefold)
+        review = values.get("review")
+        flags = assess(scanned) if review in REVIEWS else {}
+        for path, meta, body, error in scanned:
             if error:
                 continue
             searchable = " ".join(
@@ -505,6 +520,10 @@ class Handler(Management, BaseHTTPRequestHandler):
                 values.get(key) and values[key] != meta.get(key)
                 for key in ("language", "status")
             ):
+                continue
+            if values.get("owner") and meta.get("owner") != values["owner"]:
+                continue
+            if review in REVIEWS and review not in flags[path]:
                 continue
             rows.append((path, meta))
         sort_options = {
@@ -535,10 +554,15 @@ class Handler(Management, BaseHTTPRequestHandler):
 
         rows.sort(key=lambda row: row[0])
         rows.sort(key=sort_key, reverse=sort in ("title-desc", "number-desc", "updated", "review-desc"))
+        def bulk_check(path):
+            key = f"{path.parent.name}/{path.stem}"
+            return (f'<input class="catalog-select" type="checkbox" name="edition" value="{esc(key)}" '
+                    f'form="bulk-selection" aria-label="Select {esc(path.parent.name)} ({esc(path.stem)})">')
+
         headers = ["Article", "Language", "Type", "Owner", "Status", "Review date", "Updated"]
         rendered_rows = [
             [
-                f'<div class="catalog-article"><a href="{esc(article_url(path))}">{esc(meta.get("title", path.stem))}</a><br><small>{esc(path.parent.name)}</small></div>',
+                f'<div class="catalog-article">{bulk_check(path)} <a href="{esc(article_url(path))}">{esc(meta.get("title", path.stem))}</a><br><small>{esc(path.parent.name)}</small></div>',
                 *[
                     esc(meta.get(key, "")) if key == "owner"
                     else f'<span class="catalog-token">{esc(meta.get(key, ""))}</span>'
@@ -555,7 +579,7 @@ class Handler(Management, BaseHTTPRequestHandler):
             if view == "table":
                 return table(headers, [row for row, _, _ in items], scroll_label=label)
             cards = "".join(
-                f'<li class="card"><strong><a href="{esc(article_url(path))}">{esc(meta.get("title", path.stem))}</a></strong>'
+                f'<li class="card"><strong>{bulk_check(path)} <a href="{esc(article_url(path))}">{esc(meta.get("title", path.stem))}</a></strong>'
                 f'<p class="muted">{esc(path.parent.name)} · {esc(path.stem)} · {esc(meta.get("status", ""))}</p>'
                 '</li>' for _, path, meta in items
             )
@@ -596,15 +620,19 @@ class Handler(Management, BaseHTTPRequestHandler):
                 values.get("status"),
                 "All statuses",
             )
+            + select("owner", "Owner", [(name, name) for name in owner_names], values.get("owner"), "All owners")
+            + select("review", "Maintenance", REVIEWS.items(), review, "All articles")
             + select("group", "Group by", [("none", "None"), *group_fields.items()], group)
             + select("sort", "Sort by", sort_options.items(), sort)
             + select("view", "View", [("table", "Table"), ("compact", "Compact")], view)
         )
+        bulk_action = ('<form id="bulk-selection" class="toolbar" action="/bulk">'
+                       '<button class="secondary" type="submit">Edit selected metadata</button></form>' if items else '')
         self.page(
             "Article catalog",
             f"""<h1>Article catalog</h1><form id="catalog-filters" class="panel catalog-controls" data-collection="{collection_key}"><div class="grid">{filters}</div>
 <div class="actions"><button>Search</button><a class="button secondary" href="/catalog?reset=1" data-reset-catalog>Reset filters and view</a></div></form>
-<div class="catalog-results">{results}</div>""",
+{bulk_action}<div class="catalog-results">{results}</div>""",
         )
 
     def classification_suggestions(self, rows, *, article_id=None, language=None):
@@ -846,12 +874,18 @@ class Handler(Management, BaseHTTPRequestHandler):
             for other in sorted(path.parent.glob("*.md"))
             if other != path
         ]
+        metadata, body = load_article(path)
         target = f'/manage?{urlencode({"id": path.parent.name})}&action='
-        menu = action_menu(
-            "Manage article",
-            (("Retire article", target + "retire"), ("Assign next article ID", target + "reassign")),
-            (("Move to trash", target + "trash"),),
-        )
+        actions = [("Revision history", article_url(path, "history"))]
+        if metadata.get("status") != "retired":
+            actions.extend((("Record review", article_url(path, "review")), ("Retire article", target + "retire")))
+        actions.append(("Assign next article ID", target + "reassign"))
+        menu = action_menu("Manage article", actions, (("Move to trash", target + "trash"),))
+        review = metadata.get("_kbforge_last_review")
+        review_note = ""
+        if isinstance(review, dict) and isinstance(outcome := review.get("outcome"), str) and outcome in OUTCOMES:
+            review_note = (f'<p class="muted no-print">Last review {esc(review.get("at", ""))} · {esc(OUTCOMES[outcome])} '
+                           f'· Next review {esc(metadata.get("review_on") or "not set")}</p>')
         alternates = f'<div class="actions article-editions">{"".join(editions)}</div>' if editions else ""
         self.page(
             "Article",
@@ -859,7 +893,7 @@ class Handler(Management, BaseHTTPRequestHandler):
 <a class="button secondary" href="{esc(article_url(path, 'edit'))}">Edit</a>
 <a class="button" href="{esc(article_url(path, 'publish'))}">Publish</a>
 {menu}{alternates}</div>
-{branded_article(self.repo, path)}""",
+{review_note}{branded_article(self.repo, path, article=(metadata, body))}""",
             publication=True,
         )
 
@@ -999,6 +1033,9 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
 <footer class="editor-status" id="editor-line-count" hidden></footer>
 </section></form>
 <aside class="editor-sidebar" aria-label="Article settings and images">
+<details class="editor-card"><summary>Revision note</summary><div class="editor-fields">
+<label>Change summary <input name="change_summary" maxlength="240" form="article-editor"></label>
+<label>Changed by <input name="changed_by" maxlength="120" form="article-editor"></label></div></details>
 <details class="editor-card editor-details" open><summary>Article details</summary>
 <div class="editor-fields">{basics}{types}{status}{translation}</div></details>
 <details class="editor-card"><summary>Classification</summary>
@@ -1086,8 +1123,17 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
                     changed = True
                     metadata[name] = value
             if changed:
-                record_article_edit(metadata, body)
-                save_article(path, {**metadata, **updates}, new_body, raw_body=True)
+                first = initial_draft(metadata, body)
+                summary = values.get("change_summary", "").strip()[:240] or f"Edited {path.stem}"
+                attribution = values.get("changed_by", "").strip()[:120]
+                recovery = nullcontext() if first else snapshot(
+                    self.repo, path.parent.name, summary, attribution=attribution
+                )
+                with recovery:
+                    if path.read_bytes() != data:
+                        raise ValueError("The file changed while this edit was being saved. Reload the editor.")
+                    record_article_edit(metadata, body)
+                    save_article(path, {**metadata, **updates}, new_body, raw_body=True)
         location = article_url(path)
         if self.headers.get("Accept") == "text/plain":
             self.send_content(location, content_type=PLAIN_TEXT)
@@ -1113,23 +1159,24 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
             encoded = values.get("image", "")
             padding = "=" * (-len(encoded) % 4)
             image = base64.b64decode(encoded + padding, altchars=b"-_", validate=True)
-            relative = self.repo.store_image(
-                path.parent.name, values.get("filename", ""), image
-            )
-            markdown = f"![{alt}]({relative}){attributes}"
-            if values.get("insert") == "draft":
-                self.send_content(
-                    json.dumps({"markdown": markdown, "name": Path(relative).name}),
-                    content_type="application/json",
+            with snapshot(self.repo, path.parent.name, f"Attached an image to {path.stem}"):
+                relative = self.repo.store_image(
+                    path.parent.name, values.get("filename", ""), image
                 )
-                return
-            try:
-                record_article_edit(metadata, body)
-                separator = "" if body.endswith("\n\n") else "\n" if body.endswith("\n") else "\n\n"
-                save_article(path, metadata, body + separator + markdown + "\n", raw_body=True)
-            except (OSError, KeyError, TypeError):
-                (path.parent / relative).unlink(missing_ok=True)
-                raise
+                markdown = f"![{alt}]({relative}){attributes}"
+                if values.get("insert") == "draft":
+                    self.send_content(
+                        json.dumps({"markdown": markdown, "name": Path(relative).name}),
+                        content_type="application/json",
+                    )
+                    return
+                try:
+                    record_article_edit(metadata, body)
+                    separator = "" if body.endswith("\n\n") else "\n" if body.endswith("\n") else "\n\n"
+                    save_article(path, metadata, body + separator + markdown + "\n", raw_body=True)
+                except BaseException:
+                    (path.parent / relative).unlink(missing_ok=True)
+                    raise
         self.redirect(article_url(path, "edit"))
 
     def validation(self, values):
@@ -1216,6 +1263,7 @@ data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
             "Publish article",
             f'''<div class="actions">
 <a class="button secondary" href="{esc(article_url(path))}">Back to article</a>
+<a class="button secondary" href="/publications">Publication manager</a>
 {pdf_link}</div>
 <div class="actions">
 <a class="button secondary" href="{package}">Download Markdown package</a>
@@ -1250,6 +1298,10 @@ def main(argv=None):
     )
     actions.add_argument(
         "--validate", action="store_true", help="Validate the collection and exit"
+    )
+    actions.add_argument(
+        "--recover-article-update", action="store_true",
+        help="Roll back an interrupted revision restoration or bulk edit after stopping the workspace",
     )
     actions.add_argument("--export-pdf", nargs=2, metavar=("ID", "LANGUAGE"))
     actions.add_argument(
@@ -1437,6 +1489,7 @@ def main(argv=None):
         or args.export_theme
         or (package_export and not args.with_pdfs)
         or args.import_theme
+        or args.recover_article_update
         or args.renumber
         or args.renumber_all
         or args.migrate
@@ -1487,6 +1540,11 @@ def main(argv=None):
             print(f"Created {args.collection}")
             return 0
         repo = Repository(args.collection)
+        if args.recover_article_update:
+            recovered = recover_article_update(repo)
+            print("Interrupted article change rolled back." if recovered else "No article recovery is pending.")
+            return 0
+        require_clean(repo.path("registry"))
         if args.authoring_spec:
             print(authoring_spec(repo, args.spec_language), end="")
             return 0

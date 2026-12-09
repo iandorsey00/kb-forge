@@ -18,6 +18,7 @@ from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
 
 from .catalog import group_values
 from .renumber import LINKS, id_operation
+from .history import write_manifest
 from .repository import (
     ASSET, IMAGE_TYPES, INITIAL_BODY, LIST_FIELDS, TOKEN, atomic_text,
     load_article, markdown_nodes, pandoc, read_mapping, record_article_edit, save_article, write_json,
@@ -449,11 +450,15 @@ def inspect_import(repo, source, staged, *, mode="new", target="", corrections=N
             body = LINKS.sub(lambda m: m["destination"] + "../" + article_id if m["id"] == source_id else m[0], body)
         if mode == "update" and file.is_file():
             old, old_body = load_article(file)
-            for key in TRACKED:
+            for key in TRACKED | {"_kbforge_last_review"}:
                 if key in old:
                     metadata[key] = old[key]
                 else:
                     metadata.pop(key, None)
+            if "translation_of" in old:
+                metadata.setdefault("translation_of", old["translation_of"])
+            if "review_on" in old and "review_on" not in metadata:
+                metadata["review_on"] = old["review_on"]
             if ("source_revision" not in metadata and "source_revision" in old
                     and metadata.get("translation_of") == old.get("translation_of")):
                 metadata["source_revision"] = old["source_revision"]
@@ -539,6 +544,7 @@ def install_import(repo, source, *, expected=None, expected_destination=None, se
                 # exact directory we are replacing before installing the import.
                 if tree_fingerprint(snapshot) != plan.destination_fingerprint:
                     raise ValueError(STALE_ARTICLE)
+                write_manifest(snapshot / ".revision.json", plan.article_id, "Before package update")
             staged.rename(destination)
             if plan.mode != "update":
                 write_json(registry, {**reservations, plan.article_id: date.today().isoformat()})
@@ -559,6 +565,7 @@ def install_import(repo, source, *, expected=None, expected_destination=None, se
             if not staged.exists() and destination.exists():
                 destination.rename(staged)
             if snapshot and snapshot.exists():
+                (snapshot / ".revision.json").unlink(missing_ok=True)
                 snapshot.rename(destination)
             raise
         return plan

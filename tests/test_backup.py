@@ -34,6 +34,7 @@ class BackupTest(unittest.TestCase):
                 with ZipFile(path) as archive:
                     self.assertIsNone(archive.testzip())
                     self.assertIn("collection/kbforge.yaml", archive.namelist())
+                    self.assertNotIn("collection/registry/allocate.lock", archive.namelist())
 
     def test_archive_and_restore_multiple_collections(self):
         with TemporaryDirectory() as temporary:

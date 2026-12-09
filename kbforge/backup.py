@@ -1,6 +1,8 @@
-"""Archive complete collection folders without changing their contents."""
+"""Archive complete collection folders and record successful checks."""
 
+import json
 import os
+from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -21,7 +23,7 @@ def is_real_directory(path):
     )
 
 
-def backup_collections(source, destination, *, all_collections=False):
+def backup_collections(source, destination, *, all_collections=False, record=True):
     source = source.absolute()
     if not source.is_dir() or not is_real_directory(source):
         raise ValueError("Select a collection directory or a parent of collections.")
@@ -60,46 +62,77 @@ def backup_collections(source, destination, *, all_collections=False):
     def fail(error):
         raise error
 
-    # Exclusive creation protects older backups and makes cleanup safe on a failed run.
-    with destination.open("x+b") as stream:
-        try:
-            with ZipFile(
-                stream, "w", compression=ZIP_DEFLATED, strict_timestamps=False
-            ) as archive:
-                for root in roots:
-                    for folder, dirs, files in os.walk(root, onerror=fail):
-                        directory = Path(folder)
-                        for name in dirs:
-                            if not is_real_directory(directory / name):
-                                raise ValueError(
-                                    f"Cannot back up a linked directory: {directory / name}"
-                                )
-                        archive.write(
-                            directory, directory.relative_to(root.parent).as_posix()
-                        )
-                        for name in sorted(files):
-                            path = directory / name
-                            if not S_ISREG(path.lstat().st_mode):
-                                raise ValueError(
-                                    f"Cannot back up a symlink or special file: {path}"
-                                )
-                            archive.write(
-                                path, path.relative_to(root.parent).as_posix()
-                            )
-                        dirs.sort()
+    from .renumber import collection_write_lock
+
+    with ExitStack() as locks:
+        locks_held = set()
+        for root in roots:
+            registry = root / "registry"
+            if not registry.exists() or not is_real_directory(registry):
+                continue
             try:
-                with ZipFile(stream) as archive:
-                    if damaged := archive.testzip():
-                        raise ValueError(f"Backup verification failed for {damaged}.")
-            except BadZipFile as error:
-                raise ValueError(
-                    "The generated backup ZIP could not be verified."
-                ) from error
-        except BaseException:
-            stream.close()
-            destination.unlink()
-            raise
+                locks.enter_context(collection_write_lock(registry))
+            except PermissionError:
+                # A read-only source can still be archived. Check for any active writer.
+                if (registry / "allocate.lock").exists():
+                    raise ValueError("Finish collection writes before backing up.") from None
+            else:
+                locks_held.add(registry / "allocate.lock")
+        # Exclusive creation protects older backups and makes cleanup safe on a failed run.
+        with destination.open("x+b") as stream:
+            try:
+                with ZipFile(
+                    stream, "w", compression=ZIP_DEFLATED, strict_timestamps=False
+                ) as archive:
+                    for root in roots:
+                        for folder, dirs, files in os.walk(root, onerror=fail):
+                            directory = Path(folder)
+                            for name in dirs:
+                                if not is_real_directory(directory / name):
+                                    raise ValueError(
+                                        f"Cannot back up a linked directory: {directory / name}"
+                                    )
+                            archive.write(
+                                directory, directory.relative_to(root.parent).as_posix()
+                            )
+                            for name in sorted(files):
+                                path = directory / name
+                                if path in locks_held:
+                                    continue
+                                if not S_ISREG(path.lstat().st_mode):
+                                    raise ValueError(
+                                        f"Cannot back up a symlink or special file: {path}"
+                                    )
+                                archive.write(
+                                    path, path.relative_to(root.parent).as_posix()
+                                )
+                            dirs.sort()
+                try:
+                    with ZipFile(stream) as archive:
+                        if damaged := archive.testzip():
+                            raise ValueError(f"Backup verification failed for {damaged}.")
+                except BadZipFile as error:
+                    raise ValueError(
+                        "The generated backup ZIP could not be verified."
+                    ) from error
+            except BaseException:
+                stream.close()
+                destination.unlink()
+                raise
+        if record:
+            record_backup(roots)
     return len(roots)
+
+
+def record_backup(roots, *, now=None):
+    from .repository import atomic_text
+
+    completed = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
+    for root in roots:
+        marker = root / "registry" / "backup-status.json"
+        with suppress(OSError, ValueError):
+            if is_real_directory(marker.parent):
+                atomic_text(marker, json.dumps({"at": completed}) + "\n")
 
 
 def backup_schedule(repo):
@@ -151,8 +184,9 @@ def run_scheduled_backup(repo, schedule, *, now=None):
         output = target / f"{prefix}{now.strftime(stamp_format)}.zip"
         with TemporaryDirectory(dir=target, prefix=".backup-") as temporary:
             staged = Path(temporary) / output.name
-            backup_collections(repo.root, staged)
+            backup_collections(repo.root, staged, record=False)
             staged.rename(output)
+        record_backup([repo.root], now=now)
         return output
     finally:
         lock.rmdir()

@@ -479,6 +479,95 @@ class BrowserTest(unittest.TestCase):
             && document.querySelector('#catalog-filters [name=view]').value === 'table'"""), "reset to collection defaults")
         self.workspace("/catalog", "document.querySelector('#catalog-filters [name=group]')?.value === 'categories'")
 
+
+    def test_governance_dashboard_review_bulk_history_and_publication(self):
+        from datetime import date, timedelta
+        config = self.repo.config
+        config["publication_destinations"] = {"acceptance": "../publication"}
+        config["workspace"] = {"accent": "#594595", "navigation": "#262137", "background": "#f2edf8"}
+        write_json(self.repo.root / "kbforge.yaml", config)
+        self.cdp("Emulation.setDeviceMetricsOverride", width=420, height=900, deviceScaleFactor=1, mobile=False)
+        self.workspace("/", "!!document.querySelector('.metric')")
+        self.assertEqual(self.js("getComputedStyle(document.body).backgroundColor"), "rgb(242, 237, 248)")
+        self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
+        self.assertTrue(self.js("!!document.querySelector('.metric[href*=severity]')"))
+        self.click('.metric[href*="status=published"]')
+        self.wait(lambda: self.js("location.search.includes('status=published') && !!document.querySelector('.catalog-select')"),
+                  "the published catalog filter")
+
+        self.click('.catalog-select[value="FIELD-000001/en-US"]')
+        self.click('.catalog-select[value="FIELD-000002/en-US"]')
+        self.click("#bulk-selection button")
+        self.wait(lambda: self.js("location.pathname === '/bulk' && !!document.querySelector('select[name=field]')"),
+                  "the selected editions")
+        self.input("select[name=field]", "owner")
+        self.input("textarea[name=value]", "Fictional governance team")
+        self.click('button[value="preview"]')
+        self.wait(lambda: self.js("!!document.querySelector('#bulk-confirm')"), "the before-and-after bulk preview")
+        unauthorized = self.cdp("Runtime.evaluate", expression="""(async () => {
+            const form = document.getElementById('bulk-confirm').form;
+            const params = new URLSearchParams(new FormData(form));
+            params.set('action', 'apply');
+            params.set('confirm', 'yes');
+            params.delete('_token');
+            const response = await fetch(form.action + '?' + params);
+            return (await response.text()).includes('Bulk edit complete');
+        })()""", awaitPromise=True, returnByValue=True)["result"]["value"]
+        self.assertFalse(unauthorized)
+        self.click('label[for="bulk-confirm"]')
+        self.assertTrue(self.js("document.querySelector('#bulk-confirm').checked"))
+        self.click('button[value="apply"]')
+        self.wait(lambda: self.js("document.querySelector('h1')?.textContent === 'Bulk edit complete'"),
+                  "the bulk edit result")
+
+        query = "?id=FIELD-000001&language=en-US"
+        self.workspace("/article" + query, "!!document.querySelector('.action-menu summary')")
+        self.click(".action-menu summary")
+        self.click('a[href^="/review?"]')
+        self.wait(lambda: self.js("location.pathname === '/review' && !!document.querySelector('[name=outcome]')"),
+                  "the review form")
+        today = date.today()
+        self.input('select[name="outcome"]', "unchanged")
+        self.input('input[name="review_on"]', (today + timedelta(days=21)).isoformat())
+        self.click('form[action="/review"] button')
+        self.wait(lambda: self.js("location.pathname === '/article' && !!document.querySelector('.action-menu summary')"),
+                  "the reviewed article")
+        path = self.repo.article_path("FIELD-000001", "en-US")
+        self.assertEqual(load_article(path)[0]["_kbforge_last_review"]["outcome"], "unchanged")
+
+        self.click(".action-menu summary")
+        self.click('a[href^="/history?"]')
+        self.wait(lambda: self.js("!!document.querySelector('.trash-items a')"), "the revision history")
+        entries = self.js("Array.from(document.querySelectorAll('.trash-items a'), link => link.textContent)")
+        self.assertTrue(any("Before bulk edit" in entry for entry in entries))
+        self.js("Array.from(document.querySelectorAll('.trash-items a')).find(link => link.textContent.includes('Before bulk edit')).click()")
+        self.wait(lambda: self.js("!!document.querySelector('#restore-edition')"), "the revision comparison")
+        self.click('label[for="restore-edition"]')
+        self.click('form[action="/history"] button')
+        self.wait(lambda: self.js("location.pathname === '/article' && !!document.querySelector('article.publication')"),
+                  "the restored article")
+
+        self.workspace("/publications", "!!document.querySelector('button[value=preview]')")
+        self.click('label:has(input[name="api"])')
+        self.click('button[value="preview"]')
+        self.wait(lambda: self.js("!!document.querySelector('#publish-confirm')"), "publication preflight")
+        self.assertTrue(self.js("document.body.textContent.includes('Translation')"))
+        unauthorized = self.cdp("Runtime.evaluate", expression="""(async () => {
+            const form = document.getElementById('publish-confirm').form;
+            const params = new URLSearchParams(new FormData(form));
+            params.set('action', 'publish');
+            params.set('confirm', 'yes');
+            params.delete('_token');
+            const response = await fetch(form.action + '?' + params);
+            return (await response.text()).includes('The new release is active.');
+        })()""", awaitPromise=True, returnByValue=True)["result"]["value"]
+        self.assertFalse(unauthorized)
+        self.click('label[for="publish-confirm"]')
+        self.click('button[value="publish"]')
+        self.wait(lambda: self.js("document.querySelector('[role=status]')?.textContent.includes('new release is active')"),
+                  "the active release")
+        self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
+
     def test_theme_applies_to_workspace_catalog_and_publication(self):
         from kbforge.palette import contrast
         self.repo.config["workspace"] = {"accent": "#9fc0df", "navigation": "#e9f0f7", "background": "#171d25"}

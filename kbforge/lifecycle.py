@@ -1,6 +1,6 @@
 """Portable retirement, trash, recovery, and sequential ID correction."""
 
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 import json
@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urlsplit
 
 from .importing import digest, tree_fingerprint
+from .history import snapshot
 from .renumber import apply_changes, id_operation, plan_renumber
 from .repository import TOKEN, load_article, markdown_nodes, pandoc, record_article_edit, write_json
 from .site_release import active_release, load_release
@@ -120,7 +121,10 @@ def apply_lifecycle(repo, article_id, action, expected):
         registry = repo.path("registry", "ids.yaml")
         if action == "reassign":
             source, destination, registry, entries, edits = plan_renumber(repo, article_id, plan["new_id"])
-            apply_changes({source: destination}, registry, entries, edits)
+            with ExitStack() as undo:
+                for affected in sorted({file.parent.name for file in edits}):
+                    undo.enter_context(snapshot(repo, affected, f"Before reassigning {article_id} to {destination.name}"))
+                apply_changes({source: destination}, registry, entries, edits)
             return destination.name
         if action == "retire":
             updates = {}
@@ -130,7 +134,9 @@ def apply_lifecycle(repo, article_id, action, expected):
                     record_article_edit(metadata, body)
                     metadata["status"] = "retired"
                     updates[file] = metadata, body
-            apply_changes({}, registry, entries, updates)
+            if updates:
+                with snapshot(repo, article_id, "Before retiring the article"):
+                    apply_changes({}, registry, entries, updates)
         elif action == "trash":
             trash.parent.mkdir(exist_ok=True)
             trash.mkdir()
@@ -162,5 +168,9 @@ def list_trash(repo):
             continue
         editions = sorted((path / "article").glob("*.md"))
         if editions:
-            metadata, _ = load_article(editions[0])
-            yield path.name, metadata.get("title", ""), len(editions)
+            try:
+                metadata, _ = load_article(editions[0])
+                title = metadata.get("title") or path.name
+            except (OSError, ValueError):
+                title = path.name
+            yield path.name, title, len(editions)

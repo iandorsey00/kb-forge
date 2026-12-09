@@ -2,6 +2,24 @@
 
 ## Unreleased · 尚未发布
 
+## v0.17.0-rc.1
+
+- Open linked maintenance counts for lifecycle, owners, language coverage, review dates, outdated translations, and validation. Record reviews separately from substantive revisions.
+- Compare Markdown, metadata, and assets in revision history and restore editions as new revisions. Complete backups carry history and Trash.
+- Preview and confirm scoped bulk metadata edits in the catalog. Reject stale previews.
+- Preflight and activate verified HTML, optional PDF and API releases. Configure review policies and roll back to a complete release.
+- Roll back interrupted bulk edits and revision restorations with a collection-local recovery record.
+- Stable application updates continue to require a manual restart. See the [Windows and Linux acceptance guide](docs/acceptance-v0.17.md).
+
+### 简体中文
+
+- 从维护主页按生命周期、负责人、语言覆盖率、复审日期、过时译文及校验结果打开筛选视图。复审记录与实质性修订分开处理。
+- 比较历史 Markdown、元数据和资源，将恢复的版本保存为新修订。完整备份包含历史和回收站。
+- 从目录预览并确认指定范围的批量元数据编辑。拒绝过期预览。
+- 检查并启用验证通过的 HTML、可选 PDF 和 API 发布。可配置复审策略，并回滚至完整的发布版本。
+- 使用知识库内的恢复记录回滚中断的批量编辑或修订恢复。
+- 应用在安装稳定版更新后仍需手动重启。参见 [Windows 和 Linux 验收指南](docs/acceptance-v0.17.zh-CN.md)。
+
 ## v0.16.0
 
 - Preview and validate Markdown and ZIP imports before reserving an ID. Update existing articles with stale-preview protection and recoverable snapshots.

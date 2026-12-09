@@ -127,10 +127,15 @@ def switch_release(target, staging, release_id):
 
 def publish_site(repo, name, *, include_pdfs=True, include_api=False, apply=False):
     target = destination_for(repo, name)
-    return publish_to(repo, target, include_pdfs=include_pdfs, include_api=include_api, apply=apply)
+    if not apply:
+        return publish_to(repo, target, include_pdfs=include_pdfs, include_api=include_api)
+    from .renumber import id_operation
+
+    with id_operation(repo):
+        return publish_to(repo, target, include_pdfs=include_pdfs, include_api=include_api, apply=True)
 
 
-def publish_to(repo, target, *, include_pdfs=True, include_api=False, apply=False, save_source=None):
+def publish_to(repo, target, *, include_pdfs=True, include_api=False, apply=False, save_source=None, verify=None):
     current = active_release(target)
     previous = load_release(target, current)[1] if current else {}
     editions = site_editions(repo, include_pdfs, strict=True)
@@ -138,6 +143,10 @@ def publish_to(repo, target, *, include_pdfs=True, include_api=False, apply=Fals
     if not apply:
         return target, None, changes
 
+    from .publication import readiness, require_ready
+
+    if save_source is None:
+        require_ready(readiness(repo))
     target.mkdir(exist_ok=True)
     lock = target / ".publish.lock"
     lock.mkdir()
@@ -146,6 +155,8 @@ def publish_to(repo, target, *, include_pdfs=True, include_api=False, apply=Fals
             raise ValueError(
                 "The active release changed. Preview again before publishing."
             )
+        if verify:
+            verify(current, editions)
         releases = target / "releases"
         releases.mkdir(exist_ok=True)
         now = datetime.now(timezone.utc)
@@ -176,7 +187,7 @@ def publish_to(repo, target, *, include_pdfs=True, include_api=False, apply=Fals
             "published_at": now.isoformat(timespec="seconds"),
             "recent_changes": recent[:10],
         }
-        with TemporaryDirectory(dir=releases, prefix=".stage-") as temporary:
+        with TemporaryDirectory(dir=releases, prefix=".stage-", ignore_cleanup_errors=True) as temporary:
             staging = Path(temporary)
             site = staging / "site"
             export_html(
@@ -191,27 +202,72 @@ def publish_to(repo, target, *, include_pdfs=True, include_api=False, apply=Fals
                 raise ValueError(
                     "Article sources changed during export. Publish again after editing."
                 )
-            site.rename(releases / release_id)
-            if save_source:
-                save_source(release_id)
-            switch_release(target, staging, release_id)
+            verify_release_files(site)
+            if verify:
+                verify(current, editions)
+            release = releases / release_id
+            site.rename(release)
+            source_release = None
+            try:
+                if save_source:
+                    source_release = save_source(release_id)
+                switch_release(target, staging, release_id)
+            except BaseException:
+                if active_release(target) != release_id:
+                    shutil.rmtree(release)
+                    if source_release is not None:
+                        shutil.rmtree(source_release)
+                raise
     finally:
         lock.rmdir()
     return target, release_id, changes
 
 
-def rollback_site(repo, name, *, release_id=None, apply=False):
+def verify_release_files(folder, manifest=None):
+    from .reader import publication_files, published_file
+
+    manifest = manifest if manifest is not None else read_mapping((folder / "manifest.json").read_text(encoding="utf-8"))
+    folder = folder.resolve()
+    for name in sorted(publication_files(manifest)):
+        try:
+            path = published_file(folder, name)
+            if not path.stat().st_size:
+                raise FileNotFoundError(name)
+        except FileNotFoundError:
+            raise ValueError(f"Release is incomplete. Restore or rebuild the missing output: {name}.") from None
+
+
+def release_history(target):
+    active = active_release(target)
+    releases = target / "releases"
+    result = []
+    if releases.is_dir():
+        for path in sorted(releases.iterdir(), reverse=True):
+            if RELEASE_ID.fullmatch(path.name):
+                try:
+                    folder, manifest = load_release(target, path.name)
+                    verify_release_files(folder, manifest)
+                    result.append(manifest)
+                except (OSError, ValueError):
+                    continue
+    return active, result
+
+
+def rollback_site(repo, name, *, release_id=None, apply=False, expected_current=None):
     target = destination_for(repo, name)
     current = active_release(target)
+    if expected_current is not None and current != expected_current:
+        raise ValueError("The active release changed. Preview again before rolling back.")
     if current is None:
         raise ValueError("There is no active release at this destination.")
     _, previous = load_release(target, current)
     chosen = release_id if release_id is not None else previous.get("previous_release")
     if chosen is None:
         raise ValueError("There is no previous release at this destination.")
-    folder, _ = load_release(target, chosen)
+    folder, manifest = load_release(target, chosen)
     if not (folder / "index.html").is_file() or (folder / "index.html").is_symlink():
         raise ValueError(f"Release {chosen} has no readable homepage.")
+    verify_release_files(folder, manifest)
     if apply and chosen != current:
         lock = target / ".publish.lock"
         lock.mkdir()
@@ -220,8 +276,9 @@ def rollback_site(repo, name, *, release_id=None, apply=False):
                 raise ValueError(
                     "The active release changed. Preview again before rolling back."
                 )
+            verify_release_files(folder, manifest)
             with TemporaryDirectory(
-                dir=target / "releases", prefix=".stage-"
+                dir=target / "releases", prefix=".stage-", ignore_cleanup_errors=True
             ) as temporary:
                 switch_release(target, Path(temporary), chosen)
         finally:
