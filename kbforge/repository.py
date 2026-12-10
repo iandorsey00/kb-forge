@@ -459,7 +459,8 @@ class Repository:
                 continue
         raise ValueError("Too many images with that name.")
 
-    def validate(self, *, only_id=None, reservations_override=None, staged=None, publication=False):
+    def validate(self, *, only_id=None, reservations_override=None, staged=None, publication=False,
+                 render_diagrams=True):
         from collections import Counter
         from urllib.parse import unquote, urlsplit
 
@@ -684,6 +685,8 @@ class Repository:
             for node in markdown_nodes(ast):
                 kind, content = node["t"], node["c"]
                 if is_mermaid(node):
+                    if not render_diagrams:
+                        continue
                     try:
                         render_mermaid(content[1])
                     except DiagramUnavailable as failure:

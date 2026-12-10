@@ -88,10 +88,11 @@ STANDARDS_FILES = {"kbforge/migrate.py", "kbforge/repository.py",
                    "docs/standard.md", "docs/standard.zh-CN.md"}
 
 
-def stable_update(root=SOURCE_ROOT, *, background=False):
+def stable_update(root=SOURCE_ROOT, *, background=False, installed=None):
     """Find stable tags published by the configured remote on its upstream branch."""
     branch, remote, upstream = upstream_branch(root)
-    before = git(root, "rev-parse", "HEAD")
+    checkout = git(root, "rev-parse", "HEAD")
+    before = installed or checkout
     remote_branch = git(root, "config", "--get", f"branch.{branch}.merge")
     if not remote_branch.startswith("refs/heads/"):
         raise ValueError("Configure an upstream Git branch before checking for stable releases.")
@@ -103,7 +104,7 @@ def stable_update(root=SOURCE_ROOT, *, background=False):
             timeout=10 if background else 45, background=background)
     except ValueError as error:
         raise ValueError(f"Could not check for stable releases. Check the Git connection and credentials. {error}") from error
-    if git(root, "rev-parse", "HEAD") != before or git(root, "branch", "--show-current") != branch:
+    if git(root, "rev-parse", "HEAD") != checkout or git(root, "branch", "--show-current") != branch:
         raise ValueError("The checkout changed while fetching. Review the changes and retry.")
     filters = git(root, "for-each-ref", f"--merged={upstream}", "--format=%(refname)", namespace)
     releases = []

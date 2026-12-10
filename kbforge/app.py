@@ -3,7 +3,9 @@
 import argparse
 import base64
 import hashlib
+import hmac
 import json
+import os
 from contextlib import nullcontext, suppress
 from datetime import date
 from functools import partial
@@ -17,8 +19,12 @@ import sys
 from tempfile import TemporaryDirectory, TemporaryFile
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
+from . import release_version
 from .backup import backup_collections, backup_schedule, run_scheduled_backup
 from .catalog import PUBLIC_GROUPS, WORKSPACE_GROUPS, category_search_text, clean_category, group_values
+from .collection_manager import CollectionWorkspaces
+from .collection_settings import config_fingerprint, suggested_review_date
+from .collection_ui import CollectionPages
 from .package import export_packages, import_package, write_packages
 from .network import (
     AddressHTTPServer,
@@ -61,6 +67,7 @@ from .repository import (
 )
 
 from .update import RELEASES_URL, stable_update, update_available, update_checkout
+from .supervisor import ChildSession, identity, launcher_cli
 from .renumber import id_operation, renumber, renumber_all
 from .migrate import MIGRATIONS, migrate_articles
 from .management import Management, hidden
@@ -126,7 +133,7 @@ def catalog_rows(repo):
     return [(path, meta) for path, meta, _, error in repo.scan() if not error]
 
 
-class Handler(Governance, Management, BaseHTTPRequestHandler):
+class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
     def __init__(self, repo, token, *args):
         self.repo = repo
         self.token = token
@@ -160,11 +167,12 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
         return "'none'"
 
     def page(self, title, body, status=200, *, publication=False, editor=False):
-        brand = self.repo.config.get("workspace", {})
-        publishing_brand = self.repo.config["branding"]
-        name = esc(brand.get("name", "KB Forge"))
+        manager = getattr(self.server, "collection_manager", None)
+        brand = self.repo.config.get("workspace", {}) if self.repo else {}
+        publishing_brand = self.repo.config["branding"] if self.repo else {}
+        name = esc(brand.get("name") or (publishing_brand.get("name") if manager else None) or "KB Forge")
         css = workspace_palette(brand, publishing_brand)
-        collection_key = hashlib.sha256(str(self.repo.root).encode("utf-8")).hexdigest()
+        collection_key = hashlib.sha256(str(self.repo.root).encode("utf-8")).hexdigest() if self.repo else ""
         logo = ""
         if brand.get("logo"):
             try:
@@ -181,17 +189,25 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
 <form class="workspace-search" action="/catalog" role="search">
 <input type="search" name="q" aria-label="Search articles" placeholder="Search articles">
 <button>Search</button></form>"""
+        links = f'''<a href="/catalog">Catalog</a><a href="/create">New article</a><a href="/import">Import article</a><a href="/validate">Validation</a>
+<a href="/updates" id="updates-link" aria-live="polite"{available}>{update_label}</a>''' if self.repo else ""
+        if manager:
+            links += '<a href="/collections">Collections</a>'
+        if not self.repo:
+            search = ""
+        active = (f'<p class="workspace-collection"><span>Collection</span> {esc(self.repo.config["branding"]["name"])} '
+                  f'<code>{esc(self.repo.root)}</code></p>') if manager and self.repo else ""
         self.send_content(
             f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(title)} | {name}</title><link rel="stylesheet" href="/style.css">{fonts}
-<body data-collection="{collection_key}" style="{esc(css)}">
+<body data-collection="{collection_key}"{' data-supervised="yes"' if manager and manager.supervisor else ''} style="{esc(css)}">
 <nav class="site" aria-label="Workspace"><strong class="workspace-brand"><a href="/">{logo}<span class="workspace-title" title="{name}">{name}</span></a></strong>
-<div class="workspace-links">
-<a href="/catalog">Catalog</a><a href="/create">New article</a><a href="/import">Import article</a><a href="/validate">Validation</a>
-<a href="/updates" id="updates-link" aria-live="polite"{available}>{update_label}</a></div>
-{search}</nav>
-<main{layout}>{body}</main>{recovery_script}<script src="/app.js" defer></script></body></html>""",
+<div class="workspace-links">{links}</div>
+{search}</nav>{active}
+<main{layout}>{body}</main><footer class="workspace-footer"><span>KB Forge {esc(release_version())}</span>
+<a href="{RELEASES_URL.removesuffix('/releases')}" rel="noreferrer">GitHub</a></footer>
+{recovery_script}<script src="/app.js" defer></script></body></html>""",
             status,
         )
 
@@ -199,6 +215,11 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
         return f'<input type="hidden" name="_token" value="{self.token}">'
 
     def dispatch(self, method):
+        manager = getattr(self.server, "collection_manager", None)
+        with manager.write_lock if manager and method == "POST" else nullcontext():
+            self.dispatch_request(method, manager)
+
+    def dispatch_request(self, method, manager):
         # Only the numeric address bound by the workspace is an accepted Host.
         ip = ip_address(self.server.server_address[0])
         port = self.server.server_port
@@ -211,6 +232,9 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
         if not self.path.startswith("/") or self.path.startswith("//"):
             self.send_error(400, "Invalid request target.")
             return
+        if manager and manager.closing and method == "POST":
+            self.send_error(503, "KB Forge is shutting down. Try again after reopening the workspace.")
+            return
         origins = self.headers.get_all("Origin", [])
         if (
             method == "POST"
@@ -220,13 +244,35 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
             self.send_error(403, "Open the form at the workspace address and try again.")
             return
         target = urlsplit(self.path)
+        supervisor = manager.supervisor if manager else None
+        if method == "GET" and target.path == "/restart-status" and supervisor:
+            result = supervisor.outcome(target.query.removeprefix("ticket=")) or {"status": "waiting"}
+            self.send_content(json.dumps(result), content_type="application/json")
+            return
         try:
-            require_clean(self.repo.path("registry"))
+            if self.repo:
+                if manager:
+                    self.repo = Repository(self.repo.root)
+                    manager.check_output_paths(self.repo)
+                    signature = config_fingerprint(self.repo.config)
+                    self.token = hmac.digest(self.token.encode(), signature.encode(), "sha256").hex()
+                require_clean(self.repo.path("registry"))
         except ValueError as error:
             self.send_content(str(error), 503, PLAIN_TEXT)
             return
         if method == "GET" and target.path == "/health":
-            self.send_content(WORKSPACE_HEALTH, content_type=PLAIN_TEXT)
+            if supervisor and secrets.compare_digest(self.headers.get("X-KB-Supervisor", "").encode(),
+                                                      supervisor.proof.encode()):
+                proof = {"generation": supervisor.generation, "revision": supervisor.revision,
+                         "identity": identity(self.server.collection_root)}
+                self.send_content(json.dumps(proof), content_type="application/json")
+            elif supervisor and (not supervisor.enabled() or manager.restart_required):
+                self.send_content("KB Forge update or startup in progress.", 503, PLAIN_TEXT)
+            else:
+                self.send_content(WORKSPACE_HEALTH, content_type=PLAIN_TEXT)
+            return
+        if supervisor and method == "POST" and (not supervisor.enabled() or manager.restart_required):
+            self.send_content("KB Forge is restarting. Reopen this form when the workspace is ready.", 503, PLAIN_TEXT)
             return
         values = {}
         try:
@@ -245,9 +291,9 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
                 form = parse_qs(
                     self.rfile.read(size).decode("utf-8"),
                     keep_blank_values=True,
-                    max_num_fields=((14 + len(self.repo.custom_fields)) * 24 if target.path == "/import" else 0) + 60 + (
+                    max_num_fields=((14 + len(self.repo.custom_fields)) * 24 if self.repo and target.path == "/import" else 0) + 60 + (
                         len(self.repo.custom_fields)
-                        if target.path in ("/create", "/edit")
+                        if self.repo and target.path in ("/create", "/edit")
                         else 0
                     ),
                 )
@@ -260,7 +306,7 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
                         return
                     self.page(
                         "Forbidden",
-                        "<h1>Forbidden</h1><p>Reload the form and try again.</p>",
+                        "<h1>Forbidden</h1><p>Reload the form and try again. The workspace or collection settings may have changed.</p>",
                         403,
                     )
                     return
@@ -306,6 +352,7 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
                     self.update_label(), content_type="text/plain; charset=utf-8"
                 ),
                 ("POST", "/updates"): self.apply_update,
+                ("POST", "/editor-activity"): self.editor_activity,
                 ("GET", "/article"): self.article,
                 ("GET", "/edit"): self.edit_form,
                 ("POST", "/edit"): self.edit,
@@ -328,6 +375,12 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
                     content_type="text/javascript",
                 ),
             }.get((method, target.path))
+            if not self.repo:
+                if method == "GET" and target.path == "/":
+                    route = self.collections
+                elif target.path not in ("/style.css", "/app.js"):
+                    route = None
+            route = self.collection_routes().get((method, target.path), route)
             if route is None:
                 self.page("Page unavailable", "<h1>Page unavailable</h1>", 404)
             else:
@@ -358,6 +411,8 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
             elif target.path == "/publications":
                 href = "/publications?" + urlencode({"destination": values.get("destination", "")})
                 back = f'<p><a href="{esc(href)}">Return to the Publication manager</a></p>'
+            elif target.path.startswith("/collection"):
+                back = f'<p><a href="{esc(target.path)}">Return to the collection tool</a></p>'
             self.page(
                 "Request could not be completed",
                 f"<h1>Request could not be completed</h1><p>{esc(error)}</p>{back}",
@@ -384,7 +439,7 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
             parts = urlsplit(value)
         except ValueError:
             return "/"
-        allowed = ("/", "/catalog", "/article", "/edit", "/create", "/publish", "/validate", "/trash", "/diagnostics", "/history", "/review", "/publications")
+        allowed = ("/", "/catalog", "/article", "/edit", "/create", "/publish", "/validate", "/trash", "/diagnostics", "/history", "/review", "/publications", "/collections", "/collection-settings", "/collection-backups")
         if parts.path not in allowed:
             return "/"
         return parts.path + ("?" + parts.query if parts.query else "")
@@ -393,9 +448,28 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
         return_to = self.update_return(self.headers.get("Referer", ""))
         self.update_page(return_to=return_to)
 
+    def editor_activity(self, values):
+        manager = getattr(self.server, "collection_manager", None)
+        draft = values.get("draft", "")
+        if not manager or not manager.supervisor or not re.fullmatch(r"[a-f0-9]{32}", draft):
+            raise ValueError("This editor activity report is unavailable.")
+        manager.draft_activity(self.repo.root, draft, values.get("dirty") == "yes")
+        self.send_content("", content_type=PLAIN_TEXT)
+
+    def update_progress(self, ticket, return_to):
+        self.page("Restarting KB Forge", f"""<h1>Updating KB Forge</h1>
+<p role="status" data-restart-ticket="{esc(ticket)}" data-return="{esc(return_to)}">Preparing the replacement. This page will reconnect after the workspace is verified.</p>
+<p>Keep the launcher running. If reconnection fails, use its terminal output and the update recovery instructions.</p>
+<p><a href="{esc(return_to)}">Return to the workspace</a> · <a href="{RELEASES_URL}">Previous versions</a></p>""")
+
     def update_page(self, *, return_to="/", release=None, error=""):
+        manager = getattr(self.server, "collection_manager", None)
+        supervisor = manager.supervisor if manager else None
         back = f'<p><a href="{esc(return_to)}">Return to the workspace page</a></p>'
         if getattr(self.server, "restart_required", False):
+            if supervisor and supervisor.pending:
+                self.update_progress(supervisor.pending, return_to)
+                return
             self.page("Restart required", "<h1>Update installed</h1>"
                       "<p>Restart KB Forge using the same launch command or scheduled task. "
                       "Keep its collection path, port, network address and environment settings.</p>"
@@ -415,11 +489,16 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
         staged = getattr(self.server, "import_sessions", {})
         if any(session.sources for session in staged.values()):
             detail += "<p>An article import is staged. Confirm it or save its source before restarting.</p>"
-        action = "install" if release else "check"
+        allowed = bool(release and not (supervisor and release.dependencies))
+        if supervisor and release and release.dependencies:
+            detail += "<p>Use the manual upgrade procedure for this release so you can prepare its dependencies first.</p>"
+        if supervisor:
+            detail += "<p>The launcher keeps the previous version and reconnects this tab after checking all open workspaces.</p>"
+        action = "install" if allowed else "check"
         target = release.target if release else ""
         confirm = (checkbox("confirm", "I saved my work and am ready to restart after installation.",
-                            control_id="update-confirm") if release else "")
-        button = "Install stable update" if release else "Check for stable updates"
+                            control_id="update-confirm") if allowed else "")
+        button = "Install stable update" if allowed else "Check for stable updates"
         notice = f'<p role="alert">{esc(error)}</p>' if error else ""
         self.page("Updates", f"""<h1>Update KB Forge</h1>{notice}{detail}
 <p>Save open edits on connected devices and let imports and backups finish. This browser can check only its local recovery copies.</p>
@@ -433,11 +512,14 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
     def update_label(self):
         if getattr(self.server, "restart_required", False):
             return "Restart app"
-        if getattr(self.server, "update_available", False):
+        owner = getattr(self.server, "collection_manager", self.server)
+        if getattr(owner, "update_available", False):
             return "Update app…"
         return "Updates"
 
     def apply_update(self, values):
+        manager = getattr(self.server, "collection_manager", None)
+        supervisor = manager.supervisor if manager else None
         return_to = self.update_return(values.get("return_to", ""))
         action = values.get("action", "")
         if action == "install" and (values.get("confirm") != "yes"
@@ -450,15 +532,35 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
             if not getattr(self.server, "restart_required", False):
                 try:
                     if action == "check":
-                        release = stable_update()
+                        release = supervisor.check() if supervisor else stable_update()
                         self.server.update_available = release is not None
+                        if manager := getattr(self.server, "collection_manager", None):
+                            manager.update_available = self.server.update_available
                         if release is None:
                             error = "No newer stable release is available on this upstream."
                     elif action == "install":
                         with self.server.write_lock:
+                            if manager and (pending := manager.pending_work()):
+                                raise ValueError(pending)
+                            if supervisor:
+                                release = supervisor.check()
+                                if not release or release.target != values["target"]:
+                                    raise ValueError("The stable release changed. Check for updates and confirm again.")
+                                if release.dependencies:
+                                    raise ValueError("Prepare a manual upgrade when dependency requirements change.")
+                                ticket = secrets.token_hex(16)
+                                try:
+                                    supervisor.request(ticket, release.target, manager.addresses())
+                                except OSError as failure:
+                                    raise ValueError("The launcher could not stage the request. The workspace is still running.") from failure
+                                manager.mark_restart()
+                                self.update_progress(ticket, return_to)
+                                return
                             result = update_checkout(expected=values["target"])
                             self.server.update_available = False
                             self.server.restart_required = bool(result)
+                            if result and (manager := getattr(self.server, "collection_manager", None)):
+                                manager.mark_restart()
                     else:
                         error = "Choose Check for stable updates to review the next release."
                 except ValueError as failure:
@@ -793,7 +895,7 @@ class Handler(Governance, Management, BaseHTTPRequestHandler):
         suggestions = self.classification_suggestions(rows, language=self.repo.config["languages"][0])
         details = self.standard_metadata_fields({}, ("title", "owner"), suggestions=suggestions)
         optional = self.standard_metadata_fields(
-            {}, ("description", "review_on", *CLASSIFICATION_FIELDS), suggestions=suggestions,
+            {"review_on": suggested_review_date(self.repo)}, ("description", "review_on", *CLASSIFICATION_FIELDS), suggestions=suggestions,
         )
         custom = self.custom_metadata_fields({}, creating=True)
         custom_section = (
@@ -1264,6 +1366,8 @@ def main(argv=None):
     import threading
 
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] in (["--supervised"], ["--supervised-rollback"]):
+        return launcher_cli(argv[1:], rollback=argv[0] == "--supervised-rollback")
     if argv[:1] == ["network"] and argv[1:2] in (["serve"], ["status"], ["--help"], ["-h"]):
         from .network import main as network_main
 
@@ -1277,6 +1381,7 @@ def main(argv=None):
     )
     parser.add_argument("--port", type=int, default=8765)
     actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--collections", action="store_true", help="Open the local collection manager")
     actions.add_argument(
         "--allow-anonymous-workspace", metavar="LAN_IP",
         help="Serve the full workspace on this assigned IP over HTTP without sign-in",
@@ -1461,7 +1566,7 @@ def main(argv=None):
     if args.update or args.clone_site or args.diagram_status:
         if args.collection is not None:
             parser.error("--update, --clone-site, and --diagram-status take no collection path.")
-    elif args.collection is None:
+    elif args.collection is None and not args.collections:
         parser.error(
             "Provide a collection directory (or a parent for --backup-all-collections)."
         )
@@ -1524,12 +1629,13 @@ def main(argv=None):
             )
             print(f"Created {args.collection}")
             return 0
-        repo = Repository(args.collection)
+        repo = Repository(args.collection) if args.collection is not None else None
         if args.recover_article_update:
             recovered = recover_article_update(repo)
             print("Interrupted article change rolled back." if recovered else "No article recovery is pending.")
             return 0
-        require_clean(repo.path("registry"))
+        if repo:
+            require_clean(repo.path("registry"))
         if args.authoring_spec:
             print(authoring_spec(repo, args.spec_language), end="")
             return 0
@@ -1692,7 +1798,6 @@ def main(argv=None):
             print(f"Exported {count} {unit} to {args.output}")
             return 0
         if args.export_pdf:
-            import os
             import tempfile
 
             data = export_pdf(repo, repo.article_path(*args.export_pdf))
@@ -1713,7 +1818,7 @@ def main(argv=None):
             for severity, path, message in findings:
                 print(f"{severity}\t{path}\t{message}")
             return int(any(severity == "Error" for severity, _, _ in findings))
-        schedule = backup_schedule(repo)
+        schedule = backup_schedule(repo) if repo else None
         workspace_ip = ip_address("127.0.0.1")
         interfaces = []
         if args.allow_anonymous_workspace is not None:
@@ -1729,8 +1834,20 @@ def main(argv=None):
             require_assigned_address(workspace_ip, interfaces)
         if not 0 <= args.port <= 65535:
             raise ValueError("--port must be between 0 and 65535.")
+        manager = CollectionWorkspaces(Handler, scope=os.environ.get("KBFORGE_COLLECTION_SCOPE")) if workspace_ip.is_loopback else None
+        supervisor = ChildSession.current()
+        if supervisor and not manager:
+            raise ValueError("Supervised restarts are supported only for a local workspace.")
+        workspaces = supervisor.launch.get("workspaces") if supervisor else None
+        if workspaces:
+            primary = str(repo.root) if repo else None
+            if primary != workspaces[0]["root"]:
+                raise ValueError("The replacement would change the primary collection.")
+            args.port = workspaces[0]["port"]
+        if manager:
+            manager.supervisor = supervisor
         try:
-            server = AddressHTTPServer(
+            server = manager.bind(repo, args.port) if manager else AddressHTTPServer(
                 workspace_ip, args.port, partial(Handler, repo, secrets.token_hex(32))
             )
         except OSError as error:
@@ -1739,34 +1856,54 @@ def main(argv=None):
                 "Check the selected IP address, or choose another port with --port."
             ) from error
         with server:
-            server.write_lock = threading.Lock()
-            server.update_lock = threading.Lock()
+            if not manager:
+                server.write_lock = threading.Lock()
+                server.update_lock = threading.Lock()
+            elif repo:
+                manager.remember(repo)
             stop = threading.Event()
 
             def update_worker():
                 while not stop.is_set():
                     with server.update_lock:
                         if getattr(server, "restart_required", False):
-                            return
-                        server.update_available = update_available()
-                    stop.wait(15 * 60)
+                            continue_after = 1
+                        else:
+                            continue_after = 15 * 60
+                            if supervisor:
+                                with suppress(OSError, ValueError):
+                                    server.update_available = supervisor.check(background=True) is not None
+                            else:
+                                server.update_available = update_available()
+                        if manager:
+                            manager.update_available = getattr(server, "update_available", False)
+                    stop.wait(continue_after)
 
             def backup_worker():
                 while not stop.is_set():
-                    try:
-                        with server.write_lock:
-                            output = run_scheduled_backup(repo, schedule)
-                        if output:
-                            print(f"Scheduled backup: {output}", flush=True)
-                    except (ValueError, OSError) as error:
-                        print(
-                            f"KB Forge scheduled backup: {error}",
-                            file=sys.stderr,
-                            flush=True,
-                        )
+                    if supervisor and (not supervisor.enabled() or manager.restart_required):
+                        stop.wait(.5)
+                        continue
+                    with server.write_lock:
+                        if getattr(server, "restart_required", False):
+                            if not supervisor:
+                                return
+                            continue
+                        roots = [root for root in manager.servers if root is not None] if manager else [repo.root]
+                        for root in roots:
+                            try:
+                                collection = Repository(root)
+                                if manager:
+                                    manager.check_output_paths(collection)
+                                assigned = backup_schedule(collection)
+                                output = run_scheduled_backup(collection, assigned) if assigned else None
+                                if output:
+                                    print(f"Scheduled backup: {output}", flush=True)
+                            except (ValueError, OSError) as error:
+                                print(f"KB Forge scheduled backup: {error}", file=sys.stderr, flush=True)
                     stop.wait(60)
 
-            worker = threading.Thread(target=backup_worker) if schedule else None
+            worker = threading.Thread(target=backup_worker) if schedule or manager else None
             print("Deployment mode: LOCAL" if workspace_ip.is_loopback else "Deployment mode: LAN WORKSPACE")
             print(f"Listening address: {workspace_ip}")
             print(f"Port: {server.server_port}")
@@ -1783,11 +1920,34 @@ def main(argv=None):
                 worker.start()
             threading.Thread(target=update_worker, daemon=True).start()
             try:
+                if workspaces:
+                    for retained in workspaces[1:]:
+                        other = Repository(retained["root"])
+                        require_clean(other.path("registry"))
+                        backup_schedule(other)
+                        manager.start_collection(other, retained["port"])
+                if supervisor:
+                    def watch_supervisor():
+                        while not stop.wait(.2):
+                            if supervisor.stopping():
+                                with manager.write_lock:
+                                    manager.closing = True
+                                server.shutdown()
+                                return
+                            if supervisor.pending and supervisor.outcome(supervisor.pending):
+                                with manager.write_lock:
+                                    supervisor.pending = ""
+                                    manager.mark_restart(False)
+
+                    supervisor.ready(manager.addresses())
+                    threading.Thread(target=watch_supervisor, daemon=True).start()
                 server.serve_forever()
             finally:
                 stop.set()
                 if worker:
                     worker.join()
+                if manager:
+                    manager.close()
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"KB Forge: {error}", file=sys.stderr)
         return 1

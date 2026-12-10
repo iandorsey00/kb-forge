@@ -31,7 +31,8 @@ def destination_for(repo, name):
         and (path.parent / "source" / release / "kbforge.yaml").is_file()
     ):
         raise ValueError("Use --push-site with the parent collaboration directory.")
-    if path.is_relative_to(repo.root) or repo.root.is_relative_to(path):
+    if (path.is_relative_to(repo.root) or repo.root.is_relative_to(path)
+            or any((parent / "kbforge.yaml").is_file() for parent in (path, *path.parents))):
         raise ValueError(
             "Choose a publishing destination separate from the collection."
         )

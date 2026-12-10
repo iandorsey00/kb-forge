@@ -15,13 +15,14 @@ import webbrowser
 from kbforge.diagrams import DiagramUnavailable, chrome_path
 from kbforge.svg import RASTER_TYPES
 from run_acceptance import (WALKTHROUGHS, acceptance_cases, archive_report, assisted_workspace,
-                            automate, now, record_result, save_report)
+                            automate, now, record_result, save_report, update_rehearsal)
 
 ASSETS = Path(__file__).with_name("acceptance_gui")
 TASKS = {key: {"id": key, "name": title, "route": route, "instructions": instructions, "expected": expected}
          for key, title, route, instructions, expected in WALKTHROUGHS}
 RATINGS = ("PASS", "NEEDS IMPROVEMENT", "FAIL", "SKIP")
 MAX_IMAGE = 16 * 1024 * 1024
+CAPTURE_TIMEOUT = 45
 IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 
 
@@ -38,6 +39,10 @@ class Runner:
         self.preparation_error = ""
         self.package = None
         self.worker = None
+        self.rehearsal_worker = None
+        self.rehearsal = ""
+        self.rehearsal_status = "not_prepared"
+        self.rehearsal_error = ""
         self.current_check = ""
         self.error = ""
         self.pausing = False
@@ -62,6 +67,8 @@ class Runner:
                     "current_check": self.current_check, "error": self.error,
                     "preparation": self.preparation, "preparation_error": self.preparation_error,
                     "workspace": self.base, "fixture_path": str(self.package or ""),
+                    "rehearsal": self.rehearsal, "rehearsal_status": self.rehearsal_status,
+                    "rehearsal_error": self.rehearsal_error,
                     "capture_available": bool(self.chrome and self.base),
                     "prerequisites": {"Pandoc": self.ready, "Chrome or Chromium": bool(self.chrome),
                                       "Browser test client": packages["websocket-client"] != "unavailable",
@@ -159,6 +166,25 @@ class Runner:
         return next((row for row in self.report["assisted"] if row["id"] == key),
                     {**TASKS[key], "status": "", "feedback": "", "artifacts": []})
 
+    def start_rehearsal(self):
+        if not self.base or self.mode == "auto":
+            raise ValueError("Prepare the assisted workspace before starting an update rehearsal.")
+        if self.rehearsal_status in ("preparing", "ready"):
+            return
+        self.rehearsal_status, self.rehearsal_error = "preparing", ""
+        self.rehearsal_worker = Thread(target=self.prepare_rehearsal, daemon=True)
+        self.rehearsal_worker.start()
+
+    def prepare_rehearsal(self):
+        try:
+            base = self.lifetime.enter_context(update_rehearsal(self.output))
+        except (OSError, ValueError, AssertionError) as error:
+            with self.lock:
+                self.rehearsal_status, self.rehearsal_error = "failed", str(error)
+        else:
+            with self.lock:
+                self.rehearsal, self.rehearsal_status = base, "ready"
+
     def write_task(self, row, *, retest=False):
         record_result(self.report, "assisted", row, supersede=retest)
         self.save()
@@ -211,16 +237,19 @@ class Runner:
     def capture(self, key):
         with self.lock:
             route = self.task(key)["route"]
-            base, chrome = self.base, self.chrome
+            base, chrome = (self.rehearsal if key == "update" else self.base), self.chrome
         if not chrome or not base or not route:
             raise ValueError("Capture requires Chrome and a prepared test application page.")
         with TemporaryDirectory(prefix="kbforge-capture-") as directory:
             path = Path(directory) / "test-page.png"
-            subprocess.run([chrome, "--headless", f"--user-data-dir={directory}/profile",
-                            "--no-first-run", "--disable-background-networking", "--disable-extensions",
-                            "--disable-sync", "--no-proxy-server", "--window-size=1200,900",
-                            f"--screenshot={path}", base + route],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=20)
+            try:
+                subprocess.run([chrome, "--headless", f"--user-data-dir={directory}/profile",
+                                "--no-first-run", "--disable-background-networking", "--disable-extensions",
+                                "--disable-sync", "--disable-component-update", "--no-proxy-server", "--window-size=1200,900",
+                                f"--screenshot={path}", base + route], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, check=True, timeout=CAPTURE_TIMEOUT)
+            except subprocess.TimeoutExpired as error:
+                raise ValueError("Chrome timed out capturing the isolated page. Paste an image or choose a screenshot file.") from error
             with self.lock:
                 return self.attach(key, path.read_bytes())
 
@@ -244,6 +273,8 @@ class Runner:
             self.pausing = True
         if self.worker:
             self.worker.join()
+        if self.rehearsal_worker:
+            self.rehearsal_worker.join()
         self.lifetime.close()
 
 
@@ -310,7 +341,7 @@ class BrowserHandler(BaseHTTPRequestHandler):
             self.send(package.read_bytes(), "application/zip", name=package.name)
         elif path == "/api/fixture" and self.runner.package:
             file = self.runner.package
-            self.send(file.read_bytes(), "application/zip", name="fictional-display.zip")
+            self.send(file.read_bytes(), "application/zip", name=file.name)
         elif path == "/api/artifact":
             file = self.runner.artifact(args["file"])
             kind = next((mime for mime, ext in IMAGE_TYPES.items() if file.suffix == "." + ext), "text/plain; charset=utf-8")
@@ -349,6 +380,8 @@ class BrowserHandler(BaseHTTPRequestHandler):
                 runner.start(payload.get("check", ""))
             elif path == "/api/prepare":
                 runner.start_preparation()
+            elif path == "/api/rehearsal":
+                runner.start_rehearsal()
             elif path == "/api/layout":
                 percent, layout = payload["app_percent"], payload["layout"]
                 if type(percent) is not int or not 40 <= percent <= 82 or layout not in ("split", "separate"):

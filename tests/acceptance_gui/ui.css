@@ -22,7 +22,7 @@ main > section { background: var(--surface); padding: clamp(.85rem, 3vw, 1.5rem)
 #follow-state { color: var(--muted); font-size: .9rem }
 #workspace-tools { margin-block-end: .85rem }
 #task-pane { min-width: 0; overflow-wrap: anywhere }
-.task-step { margin-block: .35rem .85rem }
+.task-footer { position: sticky; bottom: 0; z-index: 1; justify-content: space-between; background: var(--surface); border-top: 1px solid var(--border); padding: .65rem .2rem calc(.65rem + env(safe-area-inset-bottom)); margin-top: 1rem }
 main:has(#assisted[data-layout="split"]:not([hidden])) { max-width: none; margin-block: .7rem }
 #assisted[data-layout="split"] { padding: .65rem; --app-width: 75% }
 #assisted[data-layout="split"] .workspace-split {
@@ -63,7 +63,7 @@ details p { white-space: pre-wrap }
 [data-tone="pass"] { background: #e5f4ea; color: #155331 }
 [data-tone="fail"], #notice { background: #fff0eb; color: #7c3929 }
 #notice { padding: .7rem; border-radius: .4rem }
-.task-navigation { justify-content: flex-start; border-top: 1px solid var(--border); padding-top: .65rem }
+.task-navigation { justify-content: flex-start; padding-top: .65rem }
 #save-state, #task-progress, #completion { color: var(--muted) }
 dt { font-weight: 650 }
 dd { margin: 0 0 .4rem; overflow-wrap: anywhere }

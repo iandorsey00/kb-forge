@@ -11,6 +11,7 @@ import subprocess
 import sys
 from threading import BoundedSemaphore
 
+from .local_settings import user_config_directory
 from .svg import VectorImage, read_svg, sanitize_svg
 
 ROOT = Path(__file__).resolve().parent
@@ -30,15 +31,7 @@ def settings_path():
     try:
         if override := os.environ.get("KBFORGE_DIAGRAM_CONFIG"):
             return Path(override).expanduser()
-        if sys.platform == "win32":
-            local = os.environ.get("LOCALAPPDATA")
-            base = (Path(local) if local else Path.home() / "AppData" / "Local") / "KBForge"
-        elif sys.platform == "darwin":
-            base = Path.home() / "Library" / "Application Support" / "KBForge"
-        else:
-            local = os.environ.get("XDG_CONFIG_HOME")
-            base = (Path(local) if local else Path.home() / ".config") / "kbforge"
-        return base / "diagrams.json"
+        return user_config_directory() / "diagrams.json"
     except RuntimeError as error:
         raise DiagramUnavailable("Cannot resolve the diagram settings directory. Set KBFORGE_DIAGRAM_CONFIG to an absolute path.") from error
 

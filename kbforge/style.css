@@ -530,3 +530,15 @@ nav.site:not(:has(.workspace-search)) {grid-template-columns:minmax(0,1fr) max-c
 @media (max-width:720px) {
   nav.site:not(:has(.workspace-search)) {grid-template-columns:minmax(0,1fr);grid-template-areas:"brand" "links"}
 }
+
+.workspace-collection, .workspace-footer {color:var(--muted);overflow-wrap:anywhere}
+.workspace-collection {margin:.45rem auto 0;max-width:1440px;padding-inline:clamp(1rem,3.5vw,3.25rem);font-size:.83rem}
+.workspace-collection span {font-weight:650}
+.workspace-collection code {margin-inline-start:.45rem}
+.workspace-footer {display:flex;flex-wrap:wrap;gap:.25rem .85rem;max-width:1440px;margin:2rem auto 1rem;padding-inline:clamp(1rem,3.5vw,3.25rem);font-size:.85rem}
+.collection-path {overflow-wrap:anywhere}
+.collection-recents {padding:0;list-style:none}
+.collection-recents form {display:flex;flex-wrap:wrap;align-items:center;gap:.45rem .7rem}
+.collection-description {min-height:5rem;font:inherit}
+.collection-settings-layout {max-width:52rem}
+.collection-identifiers {grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr))}

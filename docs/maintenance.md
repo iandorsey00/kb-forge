@@ -1,5 +1,9 @@
 # Maintain a KB Forge collection
 
+## Manage collections and backups
+
+In a local workspace, open **Collections** to switch collections, preview settings, verify a backup, or restore to a new folder. Keep old browser tabs open to finish work in the original collection. The optional supervised launcher adds verified application restart and recovery on updates with compatible dependencies. See the [collection management and update guide](phase-3.md#milestone-a--collection-management-and-operations).
+
 ## Inspect and import an article
 
 Open **Import article** in the workspace. Choose a standalone Markdown file, a ZIP of one article directory, or a KB Forge export ZIP. In a multi-article export, select one article per confirmation. To bring back a whole collection with cross-article links, restore its collection backup instead.

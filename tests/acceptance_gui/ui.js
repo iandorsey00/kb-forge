@@ -186,15 +186,17 @@ function showPreparation() {
 
 function showWorkspace(task) {
     const section = get("assisted");
-    const route = state.workspace && task.route ? state.workspace + task.route : "";
-    const split = Boolean(route && desktop.matches && preference.layout === "split");
+    const rehearsal = task.id === "update";
+    const base = rehearsal ? state.rehearsal : state.workspace;
+    const route = base && task.route ? base + task.route : "";
+    const split = Boolean(!rehearsal && route && desktop.matches && preference.layout === "split");
     const iframe = get("application");
     section.dataset.layout = split ? "split" : "separate";
     section.toggleAttribute("data-collapsed", split && collapsed);
     section.style.setProperty("--app-width", preference.app_percent + "%");
     get("workspace-tools").hidden = !route;
     get("open-workspace").href = route;
-    get("toggle-layout").hidden = !desktop.matches;
+    get("toggle-layout").hidden = rehearsal || !desktop.matches;
     get("toggle-layout").textContent = split ? "Separate window mode" : "Split view";
     get("toggle-pane").hidden = !split;
     get("toggle-pane").textContent = collapsed ? "Show feedback pane" : "Hide feedback pane";
@@ -206,6 +208,17 @@ function showWorkspace(task) {
     divider.setAttribute("aria-valuetext", preference.app_percent + "% application width");
     iframe.hidden = !split;
     if (split && iframe.getAttribute("src") !== route) iframe.src = route;
+}
+
+function showRehearsal() {
+    get("rehearsal").hidden = current !== "update";
+    const preparing = state.rehearsal_status === "preparing";
+    const ready = state.rehearsal_status === "ready";
+    get("prepare-rehearsal").disabled = preparing;
+    get("prepare-rehearsal").hidden = ready;
+    get("rehearsal-status").textContent = ready ? "Fictional stable update is ready to rehearse."
+        : preparing ? "Preparing a disposable Git checkout and two fictional workspaces…"
+        : state.rehearsal_error || "The rehearsal uses a separate local Git repository.";
 }
 
 function showTask(focus = false) {
@@ -226,10 +239,10 @@ function showTask(focus = false) {
         return option;
     }));
     showWorkspace(task);
-    get("view-report").hidden = task.id !== "runner";
-    get("fixture").hidden = task.id !== "runner" || !state.fixture_path;
+    showRehearsal();
+    get("fixture").hidden = task.id !== "settings" || !state.fixture_path;
     get("fixture-path").value = state.fixture_path;
-    get("capture").hidden = !task.route || !state.capture_available;
+    get("capture").hidden = !task.route || !state.capture_available || task.id === "update" && !state.rehearsal;
     get("back").disabled = index === 0;
     get("next").textContent = index === state.tasks.length - 1 ? "Review results" : "Next task";
     get("task-retest").hidden = !saved.status;
@@ -313,6 +326,13 @@ async function refresh() {
     if (!before || state.running || before.running || before.automated.length !== state.automated.length) showAuto();
     showPreparation();
     if (view === "assisted" && before?.workspace !== state.workspace) showTask();
+    if (view === "assisted" && current === "update") {
+        showRehearsal();
+        if (before?.rehearsal !== state.rehearsal) {
+            updateWorkspace();
+            get("capture").hidden = !state.rehearsal || !state.capture_available;
+        }
+    }
     if (view === "automated" && before && !before.workspace && state.workspace && state.assisted_cursor) show("assisted");
     if (view === "results" && (state.running || before?.running)) showResults();
 }
@@ -442,7 +462,6 @@ click("next", async () => {
     if (next) await move(next.id);
     else { await flush(); show("results"); }
 });
-click("view-report", async () => { await flush(); show("results"); });
 click("pause-task", async () => {
     await flush();
     await request("/api/pause", {});
@@ -457,8 +476,13 @@ click("task-retest", async () => {
 });
 click("run-checks", async () => { await request("/api/run", {}); await refresh(); });
 click("pause-checks", async () => { await request("/api/pause", {}); await refresh(); });
+click("prepare-rehearsal", async () => {
+    get("prepare-rehearsal").disabled = true;
+    await request("/api/rehearsal", {});
+    await refresh();
+});
 click("copy-fixture", () => navigator.clipboard.writeText(state.fixture_path));
-click("download-fixture", () => download("/api/fixture", "fictional-display.zip"));
+click("download-fixture", () => download("/api/fixture", "fictional-collection-backup.zip"));
 
 async function upload(screenshots) {
     await flush();

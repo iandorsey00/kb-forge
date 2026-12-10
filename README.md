@@ -113,6 +113,10 @@ After installation, stop and relaunch KB Forge using the same collection path, p
 
 If the app is stopped, run `python -m kbforge --update` from the Git checkout to apply a stable update. For an archive installation, extract the [new release](https://github.com/iandorsey00/kb-forge/releases) beside the old app folder and launch it against a verified collection backup or test copy before switching production.
 
+### Manage local collections
+
+Run `python -m kbforge --collections` to create or open a collection from a browser. From a workspace already open on this computer, select **Collections** for its settings, backups, and recent collections. Opening another collection keeps existing tabs pointed at their original collection. See the [collection manager guide and Phase 3 plan](docs/phase-3.md).
+
 ### Create a blank collection
 
 Run this from the checkout with a new destination directory:

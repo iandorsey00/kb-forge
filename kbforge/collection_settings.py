@@ -1,0 +1,155 @@
+"""Preview and save frequently used settings in the canonical collection file."""
+
+from copy import copy, deepcopy
+from hashlib import sha256
+import json
+from pathlib import Path
+from datetime import date, timedelta
+
+from .backup import backup_directory
+from .repository import read_mapping, validate_identifiers, write_json
+from .renumber import id_operation
+
+ADVANCED_FIELDS = ("languages", "templates", "metadata_fields", "publication_destinations",
+                   "default_review_days", "missing_review_dates", "overdue_reviews", "outdated_translations",
+                   "workspace_name", "accent", "navigation", "background", "brand_color", "workspace_logo")
+
+
+def suggested_review_date(repo):
+    days = repo.config.get("default_review_days")
+    return (date.today() + timedelta(days=days)).isoformat() if type(days) is int and 1 <= days <= 3650 else ""
+
+
+def review_interval(raw):
+    if not raw:
+        return None
+    if not raw.isascii() or not raw.isdecimal() or len(raw) > 4 or not 1 <= int(raw) <= 3650:
+        raise ValueError("Use a review interval from 1 to 3,650 days.")
+    return int(raw)
+
+
+def advanced_settings(repo, config, values):
+    from .palette import HEX
+    from .pdf import IMAGE_SUFFIXES, theme_asset
+    from .publication import POLICY, publication_policy
+    from .site_release import destination_for
+
+    config["languages"] = [value.strip() for value in values["languages"].split(",") if value.strip()]
+    if len(set(lang.casefold() for lang in config["languages"])) != len(config["languages"]):
+        raise ValueError("Use each language tag once.")
+    for key, label in (("templates", "Document types"), ("metadata_fields", "Custom metadata"),
+                       ("publication_destinations", "Publication destinations")):
+        try:
+            mapping = read_mapping(values[key])
+        except ValueError as error:
+            raise ValueError(f"{label}: enter a valid JSON object. {error}") from error
+        if key == "templates" and mapping != config.get(key) and (not mapping or any(
+            not isinstance(template, dict) or "label" in template and
+            (not isinstance(template["label"], str) or not template["label"].strip())
+            or not isinstance(template.get("sections"), list)
+            or any(not isinstance(heading, str) or not heading.strip() for heading in template["sections"])
+            for template in mapping.values()
+        )):
+            raise ValueError("Configure at least one document type with a label and a list of required headings.")
+        if mapping or key in config:
+            config[key] = mapping
+    if interval := review_interval(values["default_review_days"].strip()):
+        config["default_review_days"] = interval
+    else:
+        config.pop("default_review_days", None)
+    policy = {key: values[key] for key in POLICY if values[key]}
+    if policy or "publication_policy" in config:
+        config["publication_policy"] = policy
+    publication_policy(config)
+    sections = {"workspace": {"name": "workspace_name", "accent": "accent", "navigation": "navigation",
+                              "background": "background", "logo": "workspace_logo"},
+                "branding": {"color": "brand_color"}}
+    for section, fields in sections.items():
+        current = dict(config.get(section, {}))
+        for key, field in fields.items():
+            value = values[field].strip()
+            if value and value != current.get(key) and key in ("accent", "navigation", "background", "color") and not HEX.fullmatch(value):
+                raise ValueError(f"Use a six-digit hex color for {field.replace('_', ' ')}.")
+            if value and value != current.get(key) and key == "logo":
+                theme_asset(repo, value, IMAGE_SUFFIXES)
+            if len(value) > 120:
+                raise ValueError("Use up to 120 characters for workspace branding values.")
+            if value:
+                current[key] = value
+            else:
+                current.pop(key, None)
+        if current or section in config:
+            config[section] = current
+    candidate = copy(repo)
+    candidate.config = config
+    candidate.validate_config()
+    paths = set()
+    if config.get("publication_destinations") == repo.config.get("publication_destinations"):
+        return
+    for name in config.get("publication_destinations", {}):
+        path = destination_for(candidate, name)
+        if any(path.is_relative_to(other) or other.is_relative_to(path) for other in paths):
+            raise ValueError("Use separate folders for publication destinations.")
+        paths.add(path)
+
+
+def settings_findings(repo, config):
+    if all(repo.config.get(key) == config.get(key) for key in ("languages", "templates", "metadata_fields")):
+        return []
+    candidate = copy(repo)
+    candidate.config = config
+    candidate.validate_config()
+    prior = set(repo.validate(render_diagrams=False))
+    return [row for row in candidate.validate(render_diagrams=False) if row not in prior]
+
+
+def config_fingerprint(config):
+    return sha256(json.dumps(config, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def collection_settings(repo, values):
+    config = deepcopy(repo.config)
+    name, description = values.get("name", "").strip(), values.get("description", "").strip()
+    if not name or len(name) > 120 or len(description) > 1000:
+        raise ValueError("Use a collection name up to 120 characters and a description up to 1,000 characters.")
+    config["branding"]["name"] = name
+    if description:
+        config["description"] = description
+    else:
+        config.pop("description", None)
+    try:
+        identifiers = {**config["identifiers"], "prefix": values.get("prefix", "").strip(),
+                       "separator": values.get("separator", ""),
+                       "digits": int(values.get("digits", "")), "start": int(values.get("start", ""))}
+        validate_identifiers(identifiers)
+    except (TypeError, ValueError):
+        raise ValueError("Set a valid prefix, separator, digit count, and starting number.") from None
+    config["identifiers"] = identifiers
+    directory, hours = values.get("directory", "").strip(), values.get("hours", "").strip()
+    if directory:
+        if not hours.isascii() or not hours.isdecimal() or len(hours) > 7 or int(hours) < 1:
+            raise ValueError("Set a positive backup interval in hours.")
+        backup_directory(repo.root / Path(directory).expanduser())
+        config["scheduled_backup"] = {**config.get("scheduled_backup", {}), "directory": directory, "interval_hours": int(hours)}
+    else:
+        config.pop("scheduled_backup", None)
+    if values.get("advanced") == "yes":
+        advanced_settings(repo, config, values)
+    return config
+
+
+def apply_settings(repo, values, expected_config, expected_plan):
+    from .repository import Repository
+
+    with id_operation(repo):
+        latest = Repository(repo.root)
+        if config_fingerprint(latest.config) != expected_config:
+            raise ValueError("Collection settings changed after preview. No changes were applied. Reopen the settings.")
+        config = collection_settings(latest, values)
+        if config_fingerprint(config) != expected_plan:
+            raise ValueError("Preview these settings before applying them.")
+        if any(level == "Error" for level, _, _ in settings_findings(latest, config)):
+            raise ValueError("These settings would introduce article validation errors. Preview settings again.")
+        if config != latest.config:
+            write_json(latest.path("kbforge.yaml"), config)
+        return config

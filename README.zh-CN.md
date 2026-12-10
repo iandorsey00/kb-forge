@@ -113,6 +113,10 @@ python3 -m kbforge ../collections --backup-all-collections --output ../collectio
 
 服务停止后，也可以在 Git 检出目录执行 `python -m kbforge --update` 安装稳定版。使用压缩包安装时，将[新版程序](https://github.com/iandorsey00/kb-forge/releases)解压到与旧版并列的目录，并先在已验证的知识库备份或测试副本上启动，再切换生产环境。
 
+### 管理本机知识库
+
+运行 `python -m kbforge --collections` 可从浏览器创建或打开知识库。已打开本机工作区时，选择 **Collections**（知识库）可查看设置、备份和最近列表。打开其他知识库后，原标签页仍对应原知识库。参阅[知识库管理指南和第三阶段计划](docs/phase-3.zh-CN.md)。
+
 ### 创建空白知识库
 
 在项目目录中运行以下命令，指定一个尚不存在的目录：

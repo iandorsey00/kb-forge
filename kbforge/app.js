@@ -1,3 +1,41 @@
+const selectedCollection = document.querySelector("[data-open-collection]");
+if (selectedCollection) window.location.replace(selectedCollection.href);
+
+const restart = document.querySelector("[data-restart-ticket]");
+if (restart) {
+    const deadline = Date.now() + 180000;
+    async function reconnect() {
+        try {
+            const response = await fetch("/restart-status?" + new URLSearchParams({ticket: restart.dataset.restartTicket}),
+                {signal: AbortSignal.timeout(4000)});
+            const outcome = await response.json();
+            if (outcome.status !== "waiting") {
+                restart.textContent = outcome.message;
+                if (outcome.status === "ready" || outcome.status === "restored") {
+                    try { sessionStorage.setItem("kbforge-restart-outcome", outcome.message); } catch { /* Optional. */ }
+                    window.location.replace(restart.dataset.return);
+                }
+                return;
+            }
+        } catch { /* Expect a short outage when the listener changes processes. */ }
+        if (Date.now() < deadline) setTimeout(reconnect, 750);
+        else restart.textContent = "Reconnection timed out. Check the launcher’s terminal output before reloading.";
+    }
+    reconnect();
+} else {
+    try {
+        const message = sessionStorage.getItem("kbforge-restart-outcome");
+        if (message) {
+            sessionStorage.removeItem("kbforge-restart-outcome");
+            const notice = document.createElement("p");
+            notice.setAttribute("role", "status");
+            notice.className = "panel";
+            notice.textContent = message;
+            document.querySelector("main").prepend(notice);
+        }
+    } catch { /* Optional. */ }
+}
+
 const updatesLink = document.querySelector("#updates-link");
 if (updatesLink) {
     async function refreshUpdateLabel() {
@@ -441,6 +479,14 @@ if (editor) {
     const lineCount = document.querySelector("#editor-line-count");
     const recovery = setupDraftRecovery(editor);
     let dirty = false;
+    const activity = document.body.dataset.supervised && Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        value => value.toString(16).padStart(2, "0")).join("");
+    function reportActivity() {
+        if (!activity) return;
+        const body = new URLSearchParams({_token: editor.elements._token.value, draft: activity, dirty: dirty ? "yes" : "no"});
+        fetch("/editor-activity", {method: "POST", body, keepalive: true}).catch(() => {});
+    }
+    if (activity) setInterval(() => { if (dirty) reportActivity(); }, 20000);
     let timer;
     let pending;
 
@@ -561,6 +607,7 @@ if (editor) {
         if (!dirty) {
             dirty = true;
             saveState.textContent = "Unsaved changes";
+            reportActivity();
         }
         if (event.target === body) {
             showLineCount();
@@ -606,6 +653,7 @@ if (editor) {
                 return;
             }
             dirty = false;
+            reportActivity();
             recovery.saved();
             window.location.assign(message);
         } catch {

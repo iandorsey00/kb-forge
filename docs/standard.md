@@ -16,6 +16,8 @@ This specification defines a collection that can be edited and read using ordina
 
 Use UTF-8. Configuration, the registry, and front matter use JSON object syntax, which is valid YAML 1.2. KB Forge accepts this subset. Keep the two front matter delimiters as standalone `---` lines. The body uses GitHub-flavored Markdown, including headings, lists, tables, code, and relative links. The branded viewer strips raw HTML and renders supported local images. See [a complete English article](../example/articles/FIELD-000001/en-US.md) and [its Chinese edition](../example/articles/FIELD-000001/zh-CN.md).
 
+Use the workspace’s collection settings to preview changes to `kbforge.yaml`. The optional `default_review_days` accepts an integer from 1 to 3,650. It suggests a next review date when creating a draft or recording a review. Existing deadlines remain as stored. See [collection settings and recovery](phase-3.md#use-the-collection-manager).
+
 ## Article metadata
 
 | Field | Requirement |

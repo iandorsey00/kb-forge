@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from . import bulk, publication
+from .collection_settings import suggested_review_date
 from .governance import OUTCOMES, REVIEWS, assess, record_review
 from .repository import LIST_FIELDS, Repository, STATUSES, load_article, parse_article
 from .renumber import id_operation
@@ -167,7 +168,7 @@ Other language editions and the current lifecycle status stay in place.</p>
             summary = f'<p>Last review {esc(previous.get("at", ""))} · {esc(OUTCOMES[outcome])}</p>'
         options = "".join(f'<option value="{key}">{esc(label)}</option>' for key, label in OUTCOMES.items())
         today = date.today().isoformat()
-        suggested = meta.get("review_on", "")
+        suggested = suggested_review_date(self.repo) or meta.get("review_on", "")
         if not isinstance(suggested, str) or suggested < today:
             suggested = ""
         back = article_url(path)

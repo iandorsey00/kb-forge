@@ -613,7 +613,13 @@ class BrowserTest(unittest.TestCase):
         if pdf_available():
             self.click('label:has(input[name="pdf"])')
         self.click('button[value="preview"]')
-        self.wait(lambda: self.js("!!document.querySelector('#publish-confirm')"), "publication preflight", timeout=45)
+        def ready_preflight():
+            state = self.js("""({ready: !!document.querySelector('#publish-confirm'),
+                error: document.querySelector('[role=alert]')?.textContent || ''})""")
+            self.assertFalse(state["error"], state["error"])
+            return state["ready"]
+
+        self.wait(ready_preflight, "publication preflight", timeout=120)
         self.capture_artifact("publication-preflight")
         self.assertTrue(self.js("document.body.textContent.includes('Translation')"))
         unauthorized = self.cdp("Runtime.evaluate", expression="""(async () => {
@@ -629,7 +635,7 @@ class BrowserTest(unittest.TestCase):
         self.click('label[for="publish-confirm"]')
         self.click('button[value="publish"]')
         self.wait(lambda: self.js("document.querySelector('[role=status]')?.textContent.includes('new release is active')"),
-                  "the active release")
+                  "the active release", timeout=120)
         self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
 
         from hashlib import sha256
@@ -843,14 +849,14 @@ class BrowserTest(unittest.TestCase):
         self.click("#prepare")
         self.wait(lambda: self.js("!document.querySelector('#start-assisted').hidden"), "test workspace ready", timeout=35)
         self.click("#start-assisted")
-        self.wait(lambda: self.js("document.querySelector('#task-title')?.textContent.includes('Save an article revision')"), "first task")
+        self.wait(lambda: self.js("document.querySelector('#task-title')?.textContent.includes('Switch between collections')"), "first task")
 
         def frame_loaded(path):
             tree = self.cdp("Page.getFrameTree")["frameTree"]
             return any(frame["frame"]["url"].startswith(runner.base + path)
                        and not frame["frame"].get("unreachableUrl") for frame in tree.get("childFrames", []))
 
-        self.wait(lambda: frame_loaded("/edit?"), "isolated embedded editor")
+        self.wait(lambda: frame_loaded("/collections"), "isolated embedded collections")
         self.js("document.querySelector('#divider').dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowLeft'}))")
         self.wait(lambda: runner.report.get("ui_preferences", {}).get("app_percent") == 73, "persisted divider adjustment")
         self.click("#toggle-pane")
@@ -858,7 +864,7 @@ class BrowserTest(unittest.TestCase):
         self.click("#toggle-pane")
         self.click("#toggle-layout")
         self.assertTrue(self.js("document.querySelector('#application').hidden"))
-        self.assertTrue(self.js("document.querySelector('#open-workspace').href.includes('/edit?')"))
+        self.assertTrue(self.js("document.querySelector('#open-workspace').href.includes('/collections')"))
         self.click("#toggle-layout")
         self.click('[name=rating][value="NEEDS IMPROVEMENT"]')
         self.assertEqual(self.js("document.activeElement.id"), "feedback")
@@ -869,21 +875,42 @@ class BrowserTest(unittest.TestCase):
                  files=[str(EXAMPLE / "articles/FIELD-000001/assets/input-selector.png")])
         self.wait(lambda: self.js("document.querySelector('#screenshots img')?.naturalWidth > 0"), "attachment preview")
         self.click("#next")
-        self.wait(lambda: frame_loaded("/import"), "the next task's embedded import page")
+        self.wait(lambda: frame_loaded("/collection-settings"), "the next task's embedded settings page")
         self.assertTrue(self.js("!document.querySelector('#fixture').hidden && document.querySelector('#fixture-path').value.endsWith('.zip')"))
         self.click("#back")
         self.wait(lambda: self.js("document.querySelector('#feedback').value.includes('中文')"), "saved task draft")
         self.visit(base, "document.querySelector('#feedback')?.value.includes('中文')")
         self.assertEqual(self.js("document.querySelector('[name=rating]:checked').value"), "NEEDS IMPROVEMENT")
         self.assertEqual(self.js("document.querySelector('#divider').getAttribute('aria-valuenow')"), "73")
-        self.wait(lambda: frame_loaded("/edit?"), "embedded editor after reload")
+        self.wait(lambda: frame_loaded("/collections"), "embedded collections after reload")
+        self.assertTrue(self.js("""(() => {
+            const pane = document.querySelector('#task-pane');
+            const footer = pane.querySelector('footer');
+            return footer.contains(document.querySelector('#next')) &&
+                footer.getBoundingClientRect().bottom <= pane.getBoundingClientRect().bottom + 1;
+        })()"""))
         self.capture_artifact("assisted-desktop")
         self.cdp("Emulation.setDeviceMetricsOverride", width=420, height=860, deviceScaleFactor=1, mobile=True)
         self.wait(lambda: self.js("document.querySelector('#application').hidden"), "separate layout on a narrow screen")
         self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
         self.capture_artifact("assisted-mobile")
 
-        attachment = runner.task("author")["artifacts"][0]
+        if shutil.which("git"):
+            self.click("#next")
+            self.wait(lambda: self.js("!document.querySelector('#fixture').hidden"), "settings task")
+            self.click("#next")
+            self.wait(lambda: self.js("!document.querySelector('#rehearsal').hidden"), "update rehearsal task")
+            self.click("#prepare-rehearsal")
+            self.wait(lambda: self.js("document.querySelector('#rehearsal-status').textContent.includes('ready to rehearse')"),
+                      "isolated update rehearsal ready", timeout=65)
+            self.assertTrue(self.js(f"document.querySelector('#open-workspace').href.startsWith({json.dumps(runner.rehearsal)})"))
+            self.assertNotEqual(runner.rehearsal, runner.base)
+            self.click("#back")
+            self.wait(lambda: self.js("!document.querySelector('#fixture').hidden"), "settings task after rehearsal")
+            self.click("#back")
+            self.wait(lambda: self.js("document.querySelector('#feedback').value.includes('中文')"), "feedback after update rehearsal preparation")
+
+        attachment = runner.task("collections")["artifacts"][0]
         self.js(f"""void (async () => {{
             const image = await (await fetch('/api/artifact?' + new URLSearchParams({{file: {json.dumps(attachment)}}}),
                 {{headers: {{'X-KB-Acceptance': {json.dumps(token)}}}}})).blob();
@@ -892,8 +919,16 @@ class BrowserTest(unittest.TestCase):
             document.dispatchEvent(new ClipboardEvent('paste', {{clipboardData: files}}));
         }})()""")
         self.wait(lambda: self.js("document.querySelectorAll('#screenshots img').length === 2"), "pasted screenshot")
+        from acceptance_gui import CAPTURE_TIMEOUT
+
+        def captured():
+            state = self.js("""({count: document.querySelectorAll('#screenshots img').length,
+                error: document.querySelector('#notice').hidden ? '' : document.querySelector('#notice').textContent})""")
+            self.assertFalse(state["error"], state["error"])
+            return state["count"] == 3
+
         self.click("#capture")
-        self.wait(lambda: self.js("document.querySelectorAll('#screenshots img').length === 3"), "isolated page capture", timeout=25)
+        self.wait(captured, "isolated page capture", timeout=CAPTURE_TIMEOUT + 15)
         self.click("#pause-task")
         self.wait(lambda: self.js("document.querySelector('#export-status').textContent.includes('Progress saved')"), "pause")
         self.click("#export")
@@ -927,6 +962,135 @@ class BrowserTest(unittest.TestCase):
         record(32, len(runner.case_names))
         self.wait(lambda: self.js("document.querySelector('#auto-summary').textContent.includes('0 pending')"), "final live summary")
         self.assertGreater(self.js(position), 60)
+
+    def test_supervised_update_reconnects_to_the_same_collection_page(self):
+        from test_supervisor import SupervisedFixture, request
+
+        directory = self.root / "rehearsal"
+        directory.mkdir()
+        fixture = SupervisedFixture(directory)
+        self.addCleanup(fixture.close)
+        base = fixture.start()
+        second = fixture.open_second()
+        fixture.release()
+        catalog = base + "/catalog"
+        self.visit(catalog, "!!document.querySelector('#updates-link')")
+        self.click("#updates-link")
+        self.wait(lambda: self.js("!!document.querySelector('button[value=check]')"), "update check")
+        self.click('button[value="check"]')
+        self.wait(lambda: self.js("!!document.querySelector('#update-confirm')"), "stable release confirmation")
+        self.click('label[for="update-confirm"]')
+        self.click('button[value="install"]')
+        self.wait(lambda: self.js("""location.pathname === '/catalog' &&
+            [...document.querySelectorAll('[role=status]')].some(row => row.textContent.includes('all open workspaces are healthy'))"""),
+            "browser reconnect after verified restart", timeout=60)
+        self.assertEqual(self.js("location.href"), catalog)
+        self.assertIn("Fictional second", request(second, "/"))
+        self.capture_artifact("verified-update-reconnect")
+
+    def test_graphical_collection_manager_keeps_workspaces_separate(self):
+        from urllib.error import HTTPError
+        from urllib.parse import urlencode
+        from urllib.request import Request
+        from kbforge.collection_manager import CollectionWorkspaces
+
+        recent = self.root / "recent.json"
+        self.enterContext(patch.dict(os.environ, {"KBFORGE_RECENT_COLLECTIONS": str(recent)}))
+        manager = CollectionWorkspaces(QuietHandler)
+        self.addCleanup(manager.close)
+        launcher = self.enterContext(manager.bind(None, 0))
+        Thread(target=launcher.serve_forever, daemon=True).start()
+        self.addCleanup(launcher.shutdown)
+        self.visit(f"http://127.0.0.1:{launcher.server_port}/", "!!document.querySelector('button[value=open]')")
+        self.assertTrue(self.js("""document.querySelector('.workspace-footer').textContent.includes('KB Forge v') &&
+            document.querySelector('.workspace-footer a').href.includes('github.com/')"""))
+        self.capture_artifact("collection-launcher")
+        self.input('form:has(button[value="open"]) [name=path]', str(self.repo.root))
+        self.click('button[value="open"]')
+        self.wait(lambda: self.js("document.querySelector('.workspace-collection')?.textContent.includes('Northshore')"), "first collection")
+        first = self.js("location.origin")
+        self.visit(first + "/edit?id=FIELD-000001&language=en-US", "!!document.querySelector('#article-editor')")
+        old_form = self.js("Object.fromEntries(new FormData(document.querySelector('#article-editor')))")
+        article = self.repo.article_path("FIELD-000001", "en-US")
+        original = article.read_bytes()
+
+        self.visit(first + "/collections", "!!document.querySelector('button[value=create]')")
+        second_root = self.root / "Another collection"
+        self.input('form:has(button[value="create"]) [name=path]', str(second_root))
+        self.input('form:has(button[value="create"]) [name=name]', "Fictional portable help")
+        self.click('button[value="create"]')
+        self.wait(lambda: self.js("document.querySelector('.workspace-collection')?.textContent.includes('Fictional portable help')"), "second collection")
+        second = self.js("location.origin")
+        self.assertNotEqual(first, second)
+        with self.assertRaises(HTTPError) as denied:
+            urlopen(Request(second + "/edit", data=urlencode(old_form).encode(), headers={"Origin": second}), timeout=5)
+        self.assertEqual(denied.exception.code, 403)
+        denied.exception.close()
+        self.assertEqual(article.read_bytes(), original)
+        reopened = CollectionWorkspaces(QuietHandler).recent()
+        self.assertEqual(reopened[0]["path"], str(second_root.resolve()))
+        with self.assertRaises(HTTPError) as unavailable:
+            urlopen(self.base + "/collections", timeout=5)
+        self.assertEqual(unavailable.exception.code, 404)
+        unavailable.exception.close()
+
+        self.visit(second + "/collection-settings", "!!document.querySelector('button[value=preview]')")
+        self.input('[name="prefix"]', "HELP")
+        self.click(".collection-advanced summary")
+        self.input('[name="languages"]', "en-US, zh-CN")
+        self.input('[name="default_review_days"]', "90")
+        self.input('[name="accent"]', "#515151")
+        self.js("""document.querySelector('select[name="overdue_reviews"]').value = 'block'""")
+        self.click('button[value="preview"]')
+        self.wait(lambda: self.js("!!document.querySelector('#settings-confirm')"), "settings preview")
+        self.capture_artifact("collection-settings-preview")
+        self.click('label[for="settings-confirm"]')
+        self.click('button[value="apply"]')
+        self.wait(lambda: self.js("location.search === '?saved=1' && !!document.querySelector('[role=status]')"), "settings applied")
+        self.assertEqual(Repository(second_root).next_id(), "HELP-00001")
+        config = Repository(second_root).config
+        self.assertEqual(config["languages"], ["en-US", "zh-CN"])
+        self.assertEqual(config["default_review_days"], 90)
+        self.assertEqual(config["workspace"]["accent"], "#515151")
+        self.assertEqual(config["publication_policy"], {"overdue_reviews": "block"})
+        self.capture_artifact("collection-settings")
+        self.cdp("Emulation.setDeviceMetricsOverride", width=420, height=860, deviceScaleFactor=1, mobile=True)
+        self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
+        self.capture_artifact("collection-settings-mobile")
+
+        self.visit(second + "/collection-backups", "!!document.querySelector('button[value=backup]')")
+        query = urlencode({"action": "backup", "directory": str(self.root)})
+        with urlopen(second + "/collection-backups?" + query, timeout=5):
+            self.assertFalse(list(self.root.glob("kbforge-*-manual-*.zip")))
+        self.input('[name="directory"]', str(self.root))
+        self.click('button[value="backup"]')
+        self.wait(lambda: self.js("document.querySelector('[role=status]')?.textContent.includes('Backup created')"), "verified manual backup")
+        archive = next(self.root.glob("kbforge-*-manual-*.zip"))
+        self.visit(second + "/collection-restore", "!!document.querySelector('button[value=preview]')")
+        restored = self.root / "Recovered copy"
+        self.input('[name="archive"]', str(archive))
+        self.input('[name="destination"]', str(restored))
+        self.click('button[value="preview"]')
+        self.wait(lambda: self.js("!!document.querySelector('#restore-collection-confirm')"), "restore preview")
+        self.assertFalse(restored.exists())
+        self.click('label[for="restore-collection-confirm"]')
+        self.click('button[value="apply"]')
+        self.wait(lambda: self.js("document.querySelector('h1')?.textContent === 'Collection restored'"), "separate restored collection")
+        self.assertEqual(Repository(restored).next_id(), "HELP-00001")
+        self.visit(first + "/article?id=FIELD-000001&language=en-US", "!!document.querySelector('article.publication')")
+        self.assertEqual(article.read_bytes(), original)
+        self.visit(first + "/edit?id=FIELD-000001&language=en-US", "!!document.querySelector('#article-editor')")
+        self.input('#article-editor [name="body"]', "Unsaved fictional changes stay in the original collection tab.")
+        other_tab = self.cdp("Target.createTarget", url=second + "/catalog")["targetId"]
+        try:
+            self.wait(lambda: any(row["targetId"] == other_tab and row["url"] == second + "/catalog"
+                                  for row in self.cdp("Target.getTargets")["targetInfos"]), "other collection opens in a second tab")
+            self.assertEqual(self.js("location.origin"), first)
+            self.assertIn("Unsaved fictional changes", self.js("document.querySelector('#article-editor').elements.body.value"))
+            self.assertEqual(article.read_bytes(), original)
+            self.assertEqual(list(Repository(second_root).scan()), [])
+        finally:
+            self.cdp("Target.closeTarget", targetId=other_tab)
 
     def test_long_workspace_title_keeps_search_in_header_row(self):
         self.repo.config["workspace"] = {"name": "Northshore Technical Support and Field Services Knowledge Base"}

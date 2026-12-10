@@ -4,12 +4,11 @@ Use an output directory outside the Git checkout. See docs/acceptance-v0.17-rc4.
 """
 from argparse import ArgumentParser
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from functools import partial
 from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
-from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
@@ -20,7 +19,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Lock, Thread
+from threading import Thread
 import traceback
 from urllib.parse import urlsplit
 from urllib.request import urlopen
@@ -31,10 +30,12 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from kbforge import release_version
 from kbforge.app import Handler
+from kbforge.backup import backup_collections
+from kbforge.collection_manager import CollectionWorkspaces
 from kbforge.diagrams import DiagramUnavailable, chrome_path, diagram_prefix, node_path
 from kbforge.history import snapshot
-from kbforge.network import AddressHTTPServer
 from kbforge.renumber import id_operation
 from kbforge.repository import Repository, load_article, record_article_edit, save_article, write_json
 from kbforge.site_release import publish_site
@@ -46,9 +47,11 @@ if not os.environ.get("KBFORGE_CHROME"):
         pass
 
 from test_browser import BrowserTest
+from test_collection_manager import CollectionManagerTest
 from test_governance import GovernanceTest
 from test_import_lifecycle import ImportLifecycleTest
 from test_site_release import SiteReleaseTest
+from test_supervisor import SupervisedFixture, SupervisorTest
 
 BROWSER_CHECKS = (
     "test_revision_preview_related_chips_and_translation",
@@ -67,15 +70,20 @@ BROWSER_CHECKS = (
     "test_editor_revision_panel_retains_unsaved_details",
     "test_graphical_acceptance_workflow",
     "test_graphical_auto_log_follows_without_displacing_the_reader",
+    "test_graphical_collection_manager_keeps_workspaces_separate",
+    "test_supervised_update_reconnects_to_the_same_collection_page",
 )
 
 WALKTHROUGHS = (
-    ("author", "Save an article revision", "/edit?id=FIELD-000001&language=en-US",
-     "Open Revision details in the sidebar. Enter a note and attribution, close the section, then reopen it.",
-     "Save changes stays easy to find, the note has room to read and edit, and collapsing the section keeps your draft."),
-    ("runner", "Use the graphical runner", "/import",
-     "Resize or hide the feedback pane, then try Separate window. Check the fictional fixture link, attach an image, and export the report from Results.",
-     "The correct test page opens, feedback and images persist, and the ZIP has a recognizable filename."),
+    ("collections", "Switch between collections", "/collections",
+     "Open Collections in a second tab, then select the other fictional collection there. Identify the collection in each tab.",
+     "The collection name and location are clear, and opening another workspace leaves the original tab in place."),
+    ("settings", "Preview settings and recovery", "/collection-settings",
+     "Open Advanced settings, change the review interval, and preview. Then use Backups to find restore preview. Use the folder containing the fictional ZIP for disposable output.",
+     "Consequences and confirmation are clear. A restore asks for a new collection folder."),
+    ("update", "Rehearse an update", "/updates",
+     "Prepare the update rehearsal, open it in a separate window, then check for and confirm the fictional stable update.",
+     "The page explains the restart and reconnects only after the replacement is healthy."),
 )
 
 def command_version(name, *args):
@@ -105,8 +113,7 @@ def configuration():
                 dependencies[package] = manifest["version"]
             except (OSError, ValueError, KeyError):
                 pass
-    candidate = next((line.split()[1] for line in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
-                      if line.startswith("## v")), "")
+    candidate = release_version()
     return {"candidate": candidate, "platform": platform.system(), "platform_release": platform.release(), "architecture": platform.machine(),
             "python": platform.python_version(), "commit": command_version("git", "rev-parse", "HEAD"),
             "application": command_version("git", "describe", "--tags", "--always", "--dirty"),
@@ -321,7 +328,7 @@ class AcceptanceResult(unittest.TextTestResult):
 
 def acceptance_cases():
     loader = unittest.TestLoader()
-    return [test for case in (ImportLifecycleTest, GovernanceTest, SiteReleaseTest)
+    return [test for case in (ImportLifecycleTest, GovernanceTest, SiteReleaseTest, CollectionManagerTest, SupervisorTest)
             for test in loader.loadTestsFromTestCase(case)] + [BrowserTest(name) for name in BROWSER_CHECKS]
 
 
@@ -341,9 +348,8 @@ def prepare_assisted_collection(output, report):
         if any(path.is_symlink() for path in fixture.rglob("*")):
             raise ValueError("Prepared fixtures cannot contain symbolic links.")
         repo = Repository(fixture / "collection")
-        if repo.config.get("publication_destinations") != {"example": "../assisted-site"}:
-            raise ValueError("The prepared fixture must publish to its isolated destination.")
-        return repo, fixture / "fictional-display.zip"
+        CollectionWorkspaces(Handler, scope=fixture).check_output_paths(repo)
+        return repo, fixture / "fictional-collection-backup.zip"
     with TemporaryDirectory(prefix=".fixture-", dir=output) as temporary:
         staged = Path(temporary) / "fixture"
         collection = staged / "collection"
@@ -360,14 +366,10 @@ def prepare_assisted_collection(output, report):
             record_article_edit(metadata, body)
             save_article(path, metadata, body + "\nRecord the result in the service log.\n", raw_body=True)
         publish_site(repo, "example", include_pdfs=False, include_api=True, apply=True)
-        with ZipFile(staged / "fictional-display.zip", "w") as archive:
-            origin = ROOT / "example" / "articles" / article_id
-            for path in sorted(origin.rglob("*")):
-                if path.is_file():
-                    archive.write(path, path.relative_to(origin).as_posix())
+        backup_collections(collection, staged / "fictional-collection-backup.zip", record=False)
         write_json(staged / "fixture.json", {"id": report["fixture_id"]})
         staged.rename(fixture)
-    return Repository(fixture / "collection"), fixture / "fictional-display.zip"
+    return Repository(fixture / "collection"), fixture / "fictional-collection-backup.zip"
 
 
 @contextmanager
@@ -378,7 +380,7 @@ def assisted_workspace(output, report, *, frame_origin=""):
             raise ValueError("The acceptance workspace can only be embedded by its loopback runner.")
     repo, package = prepare_assisted_collection(output, report)
     if package.is_symlink() or package.resolve() != package or not package.is_file():
-        raise ValueError("The prepared fictional import package is unavailable.")
+        raise ValueError("The prepared fictional collection backup is unavailable.")
     class LoggedHandler(Handler):
         def frame_ancestors(self):
             return frame_origin or super().frame_ancestors()
@@ -393,33 +395,64 @@ def assisted_workspace(output, report, *, frame_origin=""):
         def apply_update(self, _):
             self.send_error(405, "Application updates are disabled in the acceptance workspace.")
 
-    with AddressHTTPServer(ip_address("127.0.0.1"), 0, partial(LoggedHandler, repo, secrets.token_hex(32))) as server:
-        server.write_lock, server.update_lock = Lock(), Lock()
-        thread = Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+    manager = CollectionWorkspaces(LoggedHandler, scope=output / "fixture")
+    sibling = output / "fixture" / "second-collection"
+    if not sibling.exists():
+        from kbforge.repository import initialize_collection
+
+        initialize_collection(sibling, "Fictional second collection", "DEMO", 5, "en-US")
+    try:
+        manager.open(str(sibling))
+        manager.remember(repo)
+        with manager.bind(repo, 0) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                with urlopen(base + "/health", timeout=5) as response:
+                    if response.status != 200:
+                        raise RuntimeError("The assisted workspace failed its health check.")
+                yield base, package
+            finally:
+                server.shutdown()
+                thread.join()
+    finally:
+        manager.close()
+
+
+@contextmanager
+def update_rehearsal(output):
+    if not shutil.which("git"):
+        raise ValueError("Install Git to prepare the isolated update rehearsal.")
+    with TemporaryDirectory(prefix=".update-rehearsal-", dir=output) as temporary:
+        fixture = SupervisedFixture(Path(temporary))
         try:
-            base = f"http://127.0.0.1:{server.server_port}"
-            with urlopen(base + "/health", timeout=5) as response:
-                if response.status != 200:
-                    raise RuntimeError("The assisted workspace failed its health check.")
-            yield base, package
+            base = fixture.start()
+            fixture.open_second()
+            fixture.release()
+            yield base
         finally:
-            server.shutdown()
-            thread.join()
+            fixture.close()
 
 
 def assisted(output, report, open_browser):
     try:
-        with assisted_workspace(output, report) as (base, package):
+        with ExitStack() as lifetime:
+            base, package = lifetime.enter_context(assisted_workspace(output, report))
             print("Use these short tasks to judge visual quality and ease of use. Mark a task and move on once you have an impression.")
-            print(f"Fictional import package: {package}")
+            print(f"Fictional collection backup: {package}")
             finished = {item["id"] for item in report["assisted"] if item.get("status")}
             for key, name, route, instructions, expected in WALKTHROUGHS:
                 if key in finished:
                     continue
-                print(f"\n{name}\n{base + route if route else output}\n{instructions}\nExpected: {expected}")
-                if open_browser and route:
-                    webbrowser.open(base + route)
+                try:
+                    workspace = lifetime.enter_context(update_rehearsal(output)) if key == "update" else base
+                except (OSError, ValueError, AssertionError) as error:
+                    print(f"Update rehearsal unavailable: {error}")
+                    workspace = ""
+                print(f"\n{name}\n{workspace + route if workspace else output}\n{instructions}\nExpected: {expected}")
+                if open_browser and workspace:
+                    webbrowser.open(workspace + route)
                 labels = {"p": "PASS", "f": "FAIL", "s": "SKIP", "n": "NEEDS IMPROVEMENT"}
                 choice = ""
                 while choice not in labels:
@@ -457,7 +490,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.output is None and not args.gui:
         parser.error("Supply an output directory outside the checkout.")
-    output = (args.output or ROOT.parent / "kbforge-rc4-acceptance").resolve()
+    candidate = re.sub(r"[^a-zA-Z0-9.-]", "-", release_version())
+    output = (args.output or ROOT.parent / f"kb-forge-{candidate}-acceptance").resolve()
     if output.is_relative_to(ROOT) or ROOT.is_relative_to(output):
         parser.error("Use a dedicated report directory outside the Git checkout.")
     try:

@@ -53,16 +53,18 @@
         aria-controls="task-pane" aria-valuemin="40" aria-valuemax="82" aria-valuenow="75" hidden></div>
       <div id="task-pane">
         <p id="task-progress"></p>
-        <div class="controls task-step"><button id="back">Previous</button><button id="next" class="primary">Next task</button></div>
         <h1 id="task-title" tabindex="-1"></h1>
         <p id="task-instructions"></p>
         <p><strong>Expected outcome</strong> <span id="task-expected"></span></p>
+        <div id="rehearsal" class="fixture" hidden>
+          <p id="rehearsal-status" role="status"></p>
+          <button id="prepare-rehearsal">Prepare update rehearsal</button>
+        </div>
         <div class="controls">
-          <button id="view-report" hidden>Review results</button>
           <button id="task-retest" hidden>Retest this task</button>
         </div>
         <div id="fixture" class="fixture" hidden>
-          <label for="fixture-path">Fictional import ZIP</label>
+          <label for="fixture-path">Fictional collection backup</label>
           <input id="fixture-path" readonly>
           <div class="controls"><button id="copy-fixture">Copy path</button><button id="download-fixture">Download ZIP</button></div>
         </div>
@@ -88,6 +90,9 @@
           <label>Jump to task <select id="task-select"></select></label>
           <button id="pause-task">Pause</button>
         </div>
+        <footer class="controls task-footer" aria-label="Task navigation">
+          <button id="back">Previous</button><button id="next" class="primary">Next task</button>
+        </footer>
       </div>
     </div>
   </section>

@@ -14,6 +14,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from acceptance_gui import BrowserHandler, Runner
+from kbforge.collection_restore import preview_restore
 from run_acceptance import ROOT, assisted_workspace, load_report, record_result, report_session
 
 
@@ -44,21 +45,21 @@ class AcceptanceGUITest(unittest.TestCase):
 
     def test_progress_attachments_restart_and_combined_report(self):
         self.assertEqual(self.call("/api/state")["configuration"]["commit"], self.runner.report["identity"]["commit"])
-        self.call("/api/navigate", {"task": "author"})
-        self.call("/api/task", {"task": "author", "status": "NEEDS IMPROVEMENT", "feedback": "中文反馈"})
+        self.call("/api/navigate", {"task": "collections"})
+        self.call("/api/task", {"task": "collections", "status": "NEEDS IMPROVEMENT", "feedback": "中文反馈"})
         raw = (ROOT / "example/articles/FIELD-000001/assets/input-selector.png").read_bytes()
-        first = self.call("/api/attach?task=author", raw)["artifact"]
-        second = self.call("/api/attach?task=author", raw)["artifact"]
+        first = self.call("/api/attach?task=collections", raw)["artifact"]
+        second = self.call("/api/attach?task=collections", raw)["artifact"]
         self.assertNotEqual(first, second)
         self.assertEqual(self.call("/api/artifact?file=" + first), raw)
-        self.call("/api/remove", {"task": "author", "file": second})
+        self.call("/api/remove", {"task": "collections", "file": second})
         self.assertFalse((self.output / second).exists())
         self.call("/api/pause", {})
         resumed = load_report(self.output)
-        self.assertEqual(resumed["assisted_cursor"], "author")
+        self.assertEqual(resumed["assisted_cursor"], "collections")
         self.assertEqual(resumed["assisted"][0]["feedback"], "中文反馈")
-        self.call("/api/retest", {"task": "author"})
-        self.call("/api/task", {"task": "author", "status": "PASS", "feedback": "Retested the save panel."})
+        self.call("/api/retest", {"task": "collections"})
+        self.call("/api/task", {"task": "collections", "status": "PASS", "feedback": "Retested the save panel."})
         record_result(self.runner.report, "automated", {"name": "fictional.example", "status": "PASS", "artifacts": []})
         with (self.output / "artifacts/automated.log").open("w", encoding="utf-8") as log:
             log.write("Synthetic diagnostic\n")
@@ -67,7 +68,7 @@ class AcceptanceGUITest(unittest.TestCase):
             report = json.loads(report_zip.read("report.json"))
             self.assertEqual(report["assisted"][0]["status"], "PASS")
             self.assertFalse(report["summary"]["acceptance_complete"])
-            self.assertEqual(report["summary"]["assisted_counts"], {"PASS": 1, "PENDING": 1})
+            self.assertEqual(report["summary"]["assisted_counts"], {"PASS": 1, "PENDING": 2})
             self.assertEqual(report["history"][0]["result"]["feedback"], "中文反馈")
             self.assertEqual(report_zip.read(first), raw)
             self.assertIn("artifacts/automated.log", report_zip.namelist())
@@ -84,9 +85,9 @@ class AcceptanceGUITest(unittest.TestCase):
         for route, data, kwargs, expected in [
             ("/api/state", None, {"token": False}, 403),
             ("/api/state", None, {"host": "example.invalid"}, 403),
-            ("/api/navigate", {"task": "author"}, {"origin": "http://example.invalid"}, 403),
+            ("/api/navigate", {"task": "collections"}, {"origin": "http://example.invalid"}, 403),
             ("/api/artifact?file=../private.txt", None, {}, 400),
-            ("/api/attach?task=author", b"<svg/onload=alert(1)>", {}, 400),
+            ("/api/attach?task=collections", b"<svg/onload=alert(1)>", {}, 400),
             ("/api/navigate", {"task": "../outside"}, {}, 400),
         ]:
             with self.subTest(route=route, kwargs=kwargs), self.assertRaises(HTTPError) as error:
@@ -116,7 +117,10 @@ class AcceptanceGUITest(unittest.TestCase):
         with assisted_workspace(self.output, self.runner.report) as (base, package):
             self.assertTrue(package.is_relative_to(self.output / "fixture"))
             with ZipFile(package) as archive:
-                self.assertIn("en-US.md", archive.namelist())
+                self.assertIn("collection/kbforge.yaml", archive.namelist())
+                self.assertIn("collection/articles/FIELD-000001/zh-CN.md", archive.namelist())
+            self.assertEqual(preview_restore(package, package.with_name("Restored fictional collection")).name,
+                             "Northshore Field Services")
             with urlopen(base + "/health", timeout=5) as response:
                 self.assertEqual(response.status, 200)
                 self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
@@ -126,6 +130,8 @@ class AcceptanceGUITest(unittest.TestCase):
             error.exception.close()
         with assisted_workspace(self.output, load_report(self.output), frame_origin=self.base) as (base, same_package):
             self.assertEqual(same_package, package)
+            self.runner.package = package
+            self.assertEqual(self.call("/api/fixture"), package.read_bytes())
             with urlopen(base + "/health", timeout=5) as response:
                 self.assertTrue(response.headers["Content-Security-Policy"].endswith("frame-ancestors " + self.base))
         with self.assertRaisesRegex(ValueError, "loopback runner"):

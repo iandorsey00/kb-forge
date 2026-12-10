@@ -135,6 +135,24 @@ def record_backup(roots, *, now=None):
                 atomic_text(marker, json.dumps({"at": completed}) + "\n")
 
 
+def last_backup(repo):
+    with suppress(OSError, ValueError, KeyError, TypeError):
+        return json.loads(repo.path("registry", "backup-status.json").read_text(encoding="utf-8"))["at"]
+    return ""
+
+
+def backup_prefix(root):
+    identity = sha256(os.fsencode(os.path.normcase(root))).hexdigest()[:16]
+    return f"kbforge-{identity}-"
+
+
+def backup_directory(path):
+    path = path.resolve()
+    if any((folder / "kbforge.yaml").is_file() for folder in (path, *path.parents)):
+        raise ValueError("Choose a backup directory outside existing collections.")
+    return path
+
+
 def backup_schedule(repo):
     """Read an optional per-collection schedule and resolve its archive directory."""
     if "scheduled_backup" not in repo.config:
@@ -153,18 +171,14 @@ def backup_schedule(repo):
         raise ValueError(
             "Set scheduled_backup.directory and a positive integer interval_hours."
         )
-    target = (repo.root / Path(directory).expanduser()).resolve()
-    if target.is_relative_to(repo.root):
-        raise ValueError("Save scheduled backups outside the collection.")
-    return target, hours
+    return backup_directory(repo.root / Path(directory).expanduser()), hours
 
 
 def run_scheduled_backup(repo, schedule, *, now=None):
     target, hours = schedule
     now = now or datetime.now(timezone.utc)
     # A source-specific prefix lets schedules share the same archive directory.
-    identity = sha256(os.fsencode(os.path.normcase(repo.root))).hexdigest()[:16]
-    prefix = f"kbforge-{identity}-"
+    prefix = backup_prefix(repo.root)
     stamp_format = "%Y%m%dT%H%M%SZ"
     target.mkdir(exist_ok=True)
     lock = target / f".{prefix}lock"
