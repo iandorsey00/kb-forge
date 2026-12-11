@@ -16,10 +16,12 @@ import unittest
 from unittest.mock import patch
 
 from kbforge.app import Handler
+from kbforge.diagrams import RENDER_PROCESS_TIMEOUT, RENDER_QUEUE_TIMEOUT
 from kbforge.network import AddressHTTPServer
 from kbforge.publishing import export_html
 from kbforge.repository import INITIAL_BODY, Repository, load_article, save_article, write_json
 from kbforge.update import StableUpdate
+from browser_evidence import BrowserEvidence
 from test_diagrams import DIAGRAMS_AVAILABLE, FIXTURES
 
 try:
@@ -46,6 +48,7 @@ class BrowserNavigating(Exception):
                      "Set KBFORGE_CHROME and install Pandoc and websocket-client.")
 class BrowserTest(unittest.TestCase):
     def setUp(self):
+        self.evidence = BrowserEvidence.install(self)
         workspace = TemporaryDirectory()
         self.addCleanup(self.clean_workspace, workspace)
         self.root = Path(workspace.name)
@@ -56,8 +59,23 @@ class BrowserTest(unittest.TestCase):
         write_json(collection / "kbforge.yaml", config)
         self.repo = Repository(collection)
         artifacts = getattr(self, "artifact_dir", None)
+        evidence = self.evidence
 
         class BrowserHandler(QuietHandler):
+            def do_POST(self):
+                route = self.path.partition("?")[0]
+                if evidence and route in ("/publications", "/preview"):
+                    self.diagnostic_route = route
+                    with evidence.request(route):
+                        super().do_POST()
+                else:
+                    super().do_POST()
+
+            def send_response(self, code, message=None):
+                if route := getattr(self, "diagnostic_route", ""):
+                    evidence.event("http.response", route=route, status=code)
+                super().send_response(code, message)
+
             def log_message(self, format, *args):
                 if artifacts:
                     with (artifacts / "http.log").open("a", encoding="utf-8") as log:
@@ -75,6 +93,7 @@ class BrowserTest(unittest.TestCase):
         self.base = f"http://127.0.0.1:{server.server_port}"
         profile = self.root / "browser"
         startup_log = self.root / "chrome-startup.log"
+        self.record("browser.launch")
         with startup_log.open("wb") as log:
             chrome = subprocess.Popen([
                 CHROME, "--headless", "--remote-debugging-port=0", f"--user-data-dir={profile}",
@@ -100,20 +119,48 @@ class BrowserTest(unittest.TestCase):
         try:
             page = self.wait(devtools_page, "Chrome to expose a DevTools page", timeout=30)
         except AssertionError as error:
+            self.record("browser.startup-failed", chrome_exit=chrome.poll(), port_file=port_file.is_file())
             self.stop(chrome)
-            startup = startup_log.read_text(encoding="utf-8", errors="replace")
             if artifacts:
+                startup = startup_log.read_text(encoding="utf-8", errors="replace")
                 (artifacts / startup_log.name).write_text(startup, encoding="utf-8")
-            self.fail(f"{error}\n{startup[-2000:]}")
+            self.fail(str(error))
+        self.record("browser.devtools-ready")
         self.socket = create_connection(page["webSocketDebuggerUrl"], timeout=10, suppress_origin=True)
         self.addCleanup(self.socket.close)
         self.message_id = 0
         self.addCleanup(self.close_browser, chrome)
+        self.record("browser.connected")
+        if evidence:
+            self.addCleanup(evidence.finish)
+            self.record("browser.version", product=self.cdp("Browser.getVersion")["product"])
         if artifacts:
             self.cdp("Emulation.setDeviceMetricsOverride", width=1200, height=900, deviceScaleFactor=1, mobile=False)
             version = self.cdp("Browser.getVersion")
             write_json(artifacts / "browser.json", {"product": version["product"], "protocol": version["protocolVersion"]})
             self.addCleanup(self.capture_artifact, "final")
+
+    def record(self, stage, **fields):
+        if self.evidence:
+            self.evidence.event(stage, **fields)
+
+    def wait_for_browser_result(self, expression, stage, *, timeout):
+        previous = None
+
+        def ready():
+            nonlocal previous
+            state = self.js(expression)
+            if state != previous:
+                self.record(stage + ".state", **state)
+                previous = state
+            self.assertFalse(state["failed"], f"The application reported a failure during {stage}: {state}")
+            return state["ready"]
+
+        try:
+            self.wait(ready, stage, timeout=timeout)
+        except AssertionError:
+            self.record(stage + ".assertion", last_state=previous)
+            raise
 
     def capture_artifact(self, label):
         if folder := getattr(self, "artifact_dir", None):
@@ -321,12 +368,20 @@ class BrowserTest(unittest.TestCase):
         self.wait(lambda: self.js("field.value.includes('assets/cabinet.svg')"), "the uploaded SVG reference")
         self.assertEqual((article.parent / "assets/cabinet.svg").read_bytes(), source)
         self.assertEqual(article.read_bytes(), original)
+        # Let the renderer report its own queue or process failure before the browser deadline.
+        preview_deadline = RENDER_QUEUE_TIMEOUT + RENDER_PROCESS_TIMEOUT + 5
         for mode in ("split", "preview"):
+            self.record("preview.submit", mode=mode)
             self.click(f'[data-mode="{mode}"]')
-            self.wait(lambda: self.js("""(() => {
-                const images = [...document.querySelectorAll('#editor-preview-content img[src^="data:image/svg+xml"]')];
-                return images.length === 2 && images.every(image => image.complete && image.naturalWidth > 0);
-            })()"""), f"two rendered diagrams in {mode}")
+            self.wait_for_browser_result("""(() => {
+                const panel = document.querySelector('#editor-preview-content');
+                const status = document.querySelector('#editor-preview-status').textContent;
+                const images = [...panel.querySelectorAll('img[src^="data:image/svg+xml"]')];
+                const loaded = images.filter(image => image.complete && image.naturalWidth > 0).length;
+                return {ready: !status && images.length === 2 && loaded === 2,
+                    failed: status.includes('You can continue editing.') || (!status && panel.textContent.includes('Mermaid diagram:')),
+                    rendering: status.startsWith('Rendering'), images: images.length, loaded};
+            })()""", f"preview.{mode}", timeout=preview_deadline)
         self.assertTrue(self.js("""(() => {
             const svg = document.querySelector('#editor-preview-content img[alt="Fictional cabinet routes"]');
             const {width,height} = svg.getBoundingClientRect();
@@ -610,16 +665,18 @@ class BrowserTest(unittest.TestCase):
         self.workspace("/publications", "!!document.querySelector('button[value=preview]')")
         self.click('label:has(input[name="api"])')
         from kbforge.pdf import pdf_available
-        if pdf_available():
+        include_pdf = pdf_available()
+        if include_pdf:
             self.click('label:has(input[name="pdf"])')
+        self.record("publication.submit", pdf=include_pdf)
         self.click('button[value="preview"]')
-        def ready_preflight():
-            state = self.js("""({ready: !!document.querySelector('#publish-confirm'),
-                error: document.querySelector('[role=alert]')?.textContent || ''})""")
-            self.assertFalse(state["error"], state["error"])
-            return state["ready"]
-
-        self.wait(ready_preflight, "publication preflight", timeout=120)
+        self.wait_for_browser_result("""(() => {
+            const ready = !!document.querySelector('#publish-confirm');
+            const summary = !!document.querySelector('.preflight-summary');
+            return {ready, summary, failed: !ready && (summary || !!document.querySelector('[role=alert]')),
+                pending: !!document.querySelector('[data-publication-operation] [role=status]:not([hidden])'),
+                document_ready: document.readyState};
+        })()""", "publication.preflight", timeout=120)
         self.capture_artifact("publication-preflight")
         self.assertTrue(self.js("document.body.textContent.includes('Translation')"))
         unauthorized = self.cdp("Runtime.evaluate", expression="""(async () => {

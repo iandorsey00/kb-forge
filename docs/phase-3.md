@@ -44,11 +44,18 @@ Updates with dependency changes require manual preparation. Ordinary CLI launche
 
 Browser tests cover switching, settings, backup, restore, stale forms, and browser reconnection. For a single assisted session, use the [Milestone A acceptance guide](acceptance-v0.18-rc1.md). The optional runner keeps its HTTP UI and evidence export separate from KB Forge-specific test selection and fixture preparation in `tests/run_acceptance.py`.
 
-The alternate Intel macOS run timed out waiting for a PDF-enabled publication preflight and a browser screenshot. The same release passed on hosted ARM macOS, Windows, and Ubuntu. Phase 3 gives those operations separate bounded waits and reports screenshot startup or rendering failures directly. Recheck the two workflows on a hosted Intel machine before claiming Intel verification. Keep the primary platform matrix.
+The Intel macOS verification of the first Milestone A commit timed out in the PDF-enabled publication preflight and the Mermaid/SVG split preview. Standalone rendering and browser reconnection passed. The hosted matrix now runs acceptance even when regression tests fail. Trusted branch runs retain the structured reports and timing diagnostics for seven days. The diagnostics distinguish Chrome startup, the browser response, publication validation and export, PDF font and layout work, and the separate diagram renderer. They omit request contents, session values, collection paths, and raw browser logs.
 
 ## Milestones B and C
 
-Milestone B will route Word documents through controlled Pandoc conversion and the existing preview-and-confirm import. Verify Unicode content, assets, revision safety, and malformed inputs. Improve authoring and published search separately, using only published fields in reader indexes.
+### Milestone B · Document migration and discovery
+
+- **DOCX and PDF import.** Use controlled Pandoc conversion for Word and evaluate local PDF text extraction before optional offline OCR for scanned pages. Cover English and Simplified Chinese. Report page-level conversion problems such as uncertain reading order, weak OCR confidence, and elements requiring manual reconstruction. Preserve provenance so reviewers can locate the original document and page.
+- **Bulk migration.** Stage batches from approved local sources, with progress, duplicate detection, and resumable review. Keep per-document conversion results and diagnostics so a single failure can be retried without repeating a batch. Let reviewers inspect and correct Markdown, metadata, document type, and assets before confirming a new draft or an update.
+- **Import safeguards.** Reuse the existing validation, ID reservations, stale-preview detection, revision snapshots, and explicit confirmation. Maintain a clear boundary between draft imports and publication. Keep source documents, OCR intermediates, and diagnostic output local, and use synthetic fixtures for testing.
+- **Knowledge discovery.** Improve authoring and published search separately, using only published fields in reader indexes.
+
+Milestone B starts after Milestone A acceptance and separate authorization.
 
 Milestone C will add shared interface translations, setup diagnostics, and first-run launch paths. Keep interface language separate from article language. Evaluate distribution options after confirming which dependencies are required in ordinary authoring and which are optional.
 

@@ -25,7 +25,8 @@ jobs:
           - os: macos-15-intel
             python: '3.13'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # Both suites run after a regression failure. Intel regression alone took over 12 minutes.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -37,6 +38,7 @@ jobs:
         with:
           node-version: '24'
       - name: Install test dependencies
+        id: dependencies
         shell: bash
         run: |
           python -m pip install -r requirements-import.txt -r requirements-network.txt -r requirements-pdf.txt websocket-client
@@ -72,12 +74,16 @@ jobs:
           printf 'KBFORGE_CHROME=%s\n' "$chrome" >> "$GITHUB_ENV"
       - name: Run full regression suite
         shell: bash
-        run: python -B -m unittest discover -s tests -v
+        run: |
+          KBFORGE_BROWSER_EVIDENCE="$RUNNER_TEMP/kbforge-verification/regression" \
+            python -B -m unittest discover -s tests -v
       - name: Run automated acceptance and verify its report
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         shell: bash
         run: |
-          output="$RUNNER_TEMP/kbforge-acceptance"
-          python -B tests/run_acceptance.py --mode auto --output "$output"
+          output="$RUNNER_TEMP/kbforge-verification/acceptance"
+          result=0
+          python -B tests/run_acceptance.py --mode auto --output "$output" || result=$?
           python -B - "$output" <<'PY'
           import json
           import sys
@@ -89,8 +95,23 @@ jobs:
           with ZipFile(packages[0]) as archive:
               assert archive.testzip() is None
               report = json.loads(archive.read("report.json"))
-              assert report["automated"]
+              expected = report["expected"]["automated"]
+              names = [row["name"] for row in report["automated"]]
+              assert expected and sorted(names) == sorted(expected), (expected, names)
               incomplete = [(row["name"], row["status"]) for row in report["automated"] if row["status"] != "PASS"]
               assert not incomplete, incomplete
               print(f"{len(report['automated'])} automated acceptance checks passed.")
           PY
+          exit "$result"
+      - name: Retain synthetic verification evidence
+        if: ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kb-forge-verification-${{ matrix.os }}-py${{ matrix.python }}-attempt${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/kbforge-verification/regression/**/browser-diagnostics.jsonl
+            ${{ runner.temp }}/kbforge-verification/acceptance/report.json
+            ${{ runner.temp }}/kbforge-verification/acceptance/report.md
+            ${{ runner.temp }}/kbforge-verification/acceptance/artifacts/**/browser-diagnostics.jsonl

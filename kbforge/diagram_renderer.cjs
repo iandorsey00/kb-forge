@@ -5,15 +5,22 @@ const {dirname, join, resolve} = require("node:path");
 
 async function render() {
     const input = JSON.parse(readFileSync(0, "utf8"));
+    const started = performance.now();
+    function stage(name) {
+        if (input.timing) process.stderr.write(`kbforge-render-stage ${name} ${Math.round(performance.now() - started)}\n`);
+    }
     const prefix = process.env.KBFORGE_DIAGRAM_DEPS || join(__dirname, "..");
+    stage("dependencies-start");
     const local = createRequire(resolve(prefix, "package.json"));
     const puppeteer = local("puppeteer-core").default;
+    stage("chrome-launch");
     const browser = await puppeteer.launch({
         executablePath: input.browser, headless: true, pipe: true, timeout: 12000,
         args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND",
             "--disable-background-networking", "--disable-component-update"],
     });
     try {
+        stage("chrome-ready");
         const page = await browser.newPage();
         await page.setRequestInterception(true);
         page.on("request", request => {
@@ -25,9 +32,11 @@ async function render() {
             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; ' +
             'style-src \'unsafe-inline\'; img-src data:; font-src data:; base-uri \'none\'; form-action \'none\'">' +
             "<style>html,body {margin:0;padding:0;} img {display:block;}</style>");
+        stage("page-ready");
         if (input.kind === "mermaid") {
             const bundle = join(dirname(local.resolve("mermaid")), "mermaid.min.js");
             await page.evaluate(readFileSync(bundle, "utf8"));
+            stage("mermaid-ready");
             return await page.evaluate(async ({source, fontCss, fontFamily}) => {
                 if (fontCss) {
                     const font = document.createElement("style");
@@ -66,7 +75,9 @@ async function render() {
         }, input);
         return await page.screenshot({type: "png", encoding: "base64", omitBackground: true});
     } finally {
+        stage("chrome-close");
         await browser.close();
+        stage("chrome-closed");
     }
 }
 

@@ -3,6 +3,7 @@
 import base64
 from functools import lru_cache
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from threading import BoundedSemaphore
+from time import monotonic
 
 from .local_settings import user_config_directory
 from .svg import VectorImage, read_svg, sanitize_svg
@@ -21,6 +23,11 @@ _FONT_FACE = re.compile(r"@font-face\s*\{([^{}]*)\}")
 _FONT_FILE = re.compile(r"url\((?:['\"])?\./files/([a-z0-9-]+\.woff2)(?:['\"])?\)")
 _FONT_RANGE = re.compile(r"U\+([0-9a-f]+)(?:-([0-9a-f]+))?", re.I)
 _WORKERS = BoundedSemaphore(2)
+RENDER_QUEUE_TIMEOUT = 15
+RENDER_PROCESS_TIMEOUT = 30
+TIMING = logging.getLogger(__name__ + ".timing")
+_STAGE = re.compile(r"kbforge-render-stage (dependencies-start|chrome-launch|chrome-ready|page-ready|"
+                    r"mermaid-ready|chrome-close|chrome-closed) (\d{1,8})")
 
 
 class DiagramUnavailable(ValueError):
@@ -116,6 +123,14 @@ def diagram_font(text):
     return "".join(rules), notice if rules else ""
 
 
+def renderer_timings(kind, stderr):
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", errors="replace")
+    for line in (stderr or "").splitlines():
+        if match := _STAGE.fullmatch(line):
+            TIMING.debug("renderer.%s.%s +%sms", kind, *match.groups())
+
+
 def browser_render(kind, **payload):
     node, browser = node_path(), chrome_path()
     if not node or not browser:
@@ -124,19 +139,30 @@ def browser_render(kind, **payload):
     packages = ("puppeteer-core", "mermaid") if kind == "mermaid" else ("puppeteer-core",)
     if any(not (modules / name / "package.json").is_file() for name in packages):
         raise DiagramUnavailable("Install the locked diagram packages with npm ci and set KBFORGE_DIAGRAM_DEPS.")
-    if not _WORKERS.acquire(timeout=15):
+    started = monotonic()
+    if not _WORKERS.acquire(timeout=RENDER_QUEUE_TIMEOUT):
+        TIMING.debug("renderer.%s.queue-timeout", kind)
         raise ValueError("The diagram renderer is busy. Try rendering again.")
+    tracing = TIMING.isEnabledFor(logging.DEBUG)
+    if tracing:
+        TIMING.debug("renderer.%s.process-start queue=%dms", kind, (monotonic() - started) * 1000)
     try:
         process = subprocess.run(
             [node, str(ROOT / "diagram_renderer.cjs")],
-            input=json.dumps({"kind": kind, "browser": browser, **payload}),
-            encoding="utf-8", capture_output=True, timeout=30,
+            input=json.dumps({"kind": kind, "browser": browser, "timing": tracing, **payload}),
+            encoding="utf-8", capture_output=True, timeout=RENDER_PROCESS_TIMEOUT,
             env={**os.environ, "KBFORGE_DIAGRAM_DEPS": str(diagram_prefix())},
         )
     except (OSError, subprocess.TimeoutExpired) as error:
+        if tracing:
+            renderer_timings(kind, getattr(error, "stderr", None))
+            TIMING.debug("renderer.%s.process-error %s", kind, type(error).__name__)
         raise ValueError("Diagram rendering did not finish. Simplify the diagram or check the local browser.") from error
     finally:
         _WORKERS.release()
+    if tracing:
+        renderer_timings(kind, process.stderr)
+        TIMING.debug("renderer.%s.process-exit status=%d", kind, process.returncode)
     try:
         response = json.loads(process.stdout)
         if process.returncode:

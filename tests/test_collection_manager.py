@@ -96,7 +96,12 @@ class CollectionManagerTest(unittest.TestCase):
                 with ZipFile(archive, "w") as package:
                     package.writestr("example/kbforge.yaml", config)
                     package.writestr("example/Art/control.txt", "safe")
-                    package.writestr(unsafe, "unsafe")
+                    entry = ZipInfo(unsafe)
+                    # ZipInfo normalizes backslashes on Windows. Restore the literal fixture name on disk.
+                    entry.filename = unsafe
+                    package.writestr(entry, "unsafe")
+                with ZipFile(archive) as package:
+                    self.assertEqual(package.infolist()[-1].orig_filename, unsafe)
                 with self.assertRaisesRegex(ValueError, "unsafe|conflicting"):
                     preview_restore(archive, root)
         with ZipFile(archive, "w") as package:
