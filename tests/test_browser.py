@@ -773,8 +773,10 @@ class BrowserTest(unittest.TestCase):
         self.capture_artifact("catalog-mobile")
         self.js("""const field = document.querySelector('#catalog-filters select[name=view]');
                     field.value = 'table'; field.dispatchEvent(new Event('change'));""")
-        self.wait(lambda: self.js("location.search.includes('view=table') && !!document.querySelector('[data-catalog-column]')"),
-                  "table and configurable columns")
+        # The table is visible before deferred app.js attaches the column handlers.
+        self.wait(lambda: self.js("document.readyState === 'complete' && location.search.includes('view=table')"
+                                  " && !!document.querySelector('[data-catalog-column][value=owner]:checked')"),
+                  "table and ready column controls")
         self.click("details.toolbar-disclosure:has([data-catalog-column]) summary")
         self.click('[data-catalog-column][value="owner"]')
         self.wait(lambda: self.js("!Array.from(document.querySelectorAll('.catalog-results th')).some(th=>th.textContent==='Owner')"),
