@@ -61,7 +61,19 @@ jobs:
               ;;
             macOS)
               chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-              if ! command -v pandoc; then brew install pandoc; fi
+              if [[ "$RUNNER_ARCH" == X64 ]]; then
+                # Homebrew can fall back to building Pandoc from source on Intel.
+                pandoc_archive="$work/pandoc-3.14-x86_64-macOS.zip"
+                pandoc_bin="$work/pandoc-3.14-x86_64/bin"
+                curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 --max-time 120 \
+                  https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-x86_64-macOS.zip -o "$pandoc_archive"
+                printf '%s  %s\n' 891708579061e7b1c1a6ce0df30ebb3cb2b6d0ca045ed3c8554ab830c1e0c270 "$pandoc_archive" | shasum -a 256 -c -
+                unzip -q "$pandoc_archive" -d "$work"
+                test -x "$pandoc_bin/pandoc"
+                printf '%s\n' "$pandoc_bin" >> "$GITHUB_PATH"
+              elif ! command -v pandoc; then
+                brew install pandoc
+              fi
               ;;
             Linux)
               chrome="$(command -v google-chrome)"
