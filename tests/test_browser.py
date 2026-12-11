@@ -9,6 +9,7 @@ import base64
 from contextlib import suppress
 import json
 import os
+import platform
 import shutil
 import subprocess
 import time
@@ -668,7 +669,11 @@ class BrowserTest(unittest.TestCase):
         include_pdf = pdf_available()
         if include_pdf:
             self.click('label:has(input[name="pdf"])')
-        self.record("publication.submit", pdf=include_pdf)
+        preflight_timeout = 120
+        if include_pdf and platform.system() == "Darwin" and platform.machine() == "x86_64":
+            # Hosted cold CJK font registration took 172 seconds. Later builds reuse those faces.
+            preflight_timeout = 240
+        self.record("publication.submit", pdf=include_pdf, timeout_seconds=preflight_timeout)
         self.click('button[value="preview"]')
         self.wait_for_browser_result("""(() => {
             const ready = !!document.querySelector('#publish-confirm');
@@ -676,7 +681,7 @@ class BrowserTest(unittest.TestCase):
             return {ready, summary, failed: !ready && (summary || !!document.querySelector('[role=alert]')),
                 pending: !!document.querySelector('[data-publication-operation] [role=status]:not([hidden])'),
                 document_ready: document.readyState};
-        })()""", "publication.preflight", timeout=120)
+        })()""", "publication.preflight", timeout=preflight_timeout)
         self.capture_artifact("publication-preflight")
         self.assertTrue(self.js("document.body.textContent.includes('Translation')"))
         unauthorized = self.cdp("Runtime.evaluate", expression="""(async () => {
