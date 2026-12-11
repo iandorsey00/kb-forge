@@ -1,6 +1,6 @@
 # Changelog · 更新日志
 
-## Unreleased · 尚未发布
+## v0.18.0-rc.1 · 候选版
 
 - Added a local collection manager for creating, opening, and switching collections, reviewing settings, and backing up or restoring a collection. The workspace footer shows the app version and links to GitHub.
 - Advanced collection settings preview their effect on existing articles before applying changes to languages, templates, metadata, review defaults, publication destinations and policy, and branding.
@@ -8,12 +8,17 @@
 - Moved Previous, Next, and Review results into the assisted acceptance panel’s persistent footer.
 - Added targeted assisted checks for switching collections, reviewing settings and backups, and rehearsing an isolated application update.
 - Made the unsafe ZIP fixture portable and added browser timing evidence for publication preflight and diagram preview. Hosted verification retains synthetic reports even when regressions fail.
+- The first PDF-enabled publication preflight can be slow while variable fonts are registered. In the hosted Intel macOS check, two registrations accounted for about 106 seconds of a 108-second cold preflight. The warm preflight took about 2.4 seconds. Reducing the first-use font cost remains an optimization opportunity.
+
+### 简体中文
+
 - 新增本机知识库管理器，可创建、打开和切换知识库，预览设置，以及备份或恢复知识库。工作区页脚显示版本并链接至 GitHub。
 - 高级设置支持语言、模板、元数据、复审默认值、发布目标和策略及品牌样式，并在应用前预览对现有文章的影响。
 - 可选本机启动器支持安装稳定版更新，在原地址逐一验证打开的知识库，通过后重连浏览器，并在启动失败时恢复上一应用版本。
 - 将辅助验收面板中的上一项、下一项和查看结果移至固定页脚。
 - 新增知识库切换、设置与备份以及隔离更新演练的定向辅助验收任务。
 - 修正不安全 ZIP 测试样本的跨平台行为，并为发布前检查和图表预览增加浏览器计时诊断。即使回归测试失败，托管验证也会保留虚构数据测试报告。
+- 启用 PDF 后，首次发布前检查可能因注册可变字体而较慢。Intel macOS 托管检查中，首次检查约耗时 108 秒，其中两次字体注册约占 106 秒。字体已注册后的检查约耗时 2.4 秒。后续可优化首次使用字体的开销。
 
 ## v0.17.0 · 稳定版
 

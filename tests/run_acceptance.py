@@ -1,6 +1,6 @@
 """Run and record isolated KB Forge acceptance checks.
 
-Use an output directory outside the Git checkout. See docs/acceptance-v0.17-rc4.md.
+Use an output directory outside the Git checkout. See docs/acceptance-v0.18-rc1.md.
 """
 from argparse import ArgumentParser
 from collections import Counter
@@ -76,14 +76,14 @@ BROWSER_CHECKS = (
 
 WALKTHROUGHS = (
     ("collections", "Switch between collections", "/collections",
-     "Open Collections in a second tab, then select the other fictional collection there. Identify the collection in each tab.",
-     "The collection name and location are clear, and opening another workspace leaves the original tab in place."),
+     "Open Collections in a second tab and select the other fictional collection. Judge how easily you can tell the two tabs apart and return to the original collection.",
+     "The tab titles, collection names, and paths make it clear which collection you are using."),
     ("settings", "Preview settings and recovery", "/collection-settings",
-     "Open Advanced settings, change the review interval, and preview. Then use Backups to find restore preview. Use the folder containing the fictional ZIP for disposable output.",
-     "Consequences and confirmation are clear. A restore asks for a new collection folder."),
-    ("update", "Rehearse an update", "/updates",
-     "Prepare the update rehearsal, open it in a separate window, then check for and confirm the fictional stable update.",
-     "The page explains the restart and reconnects only after the replacement is healthy."),
+     "Preview a review interval change in Advanced settings. Under Collections → Backups, try a restore preview with the prepared ZIP and a new folder next to it. Judge how clearly each preview explains the next action.",
+     "The previews make the proposed change and its confirmation easy to understand."),
+    ("update", "Rehearse an update", "/catalog",
+     "Prepare the update rehearsal and open it in a separate window. From the catalog, follow Updates and confirm the fictional release. Judge the clarity of confirmation, restart progress, and the return to the catalog.",
+     "You can tell what you are confirming, when the workspace is ready again, and which version is running."),
 )
 
 def command_version(name, *args):

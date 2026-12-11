@@ -46,7 +46,9 @@ Browser tests cover switching, settings, backup, restore, stale forms, and brows
 
 The Intel macOS verification of the first Milestone A commit timed out in the PDF-enabled publication preflight and the Mermaid/SVG split preview. Standalone rendering and browser reconnection passed. The hosted matrix now runs acceptance even when regression tests fail. Trusted branch runs retain the structured reports and timing diagnostics for seven days. The diagnostics distinguish Chrome startup, the browser response, publication validation and export, PDF font and layout work, and the separate diagram renderer. They omit request contents, session values, collection paths, and raw browser logs.
 
-## Milestones B and C
+The next Intel macOS run passed both checks. Cold PDF-enabled preflight took 108.3 seconds, including 105.6 seconds registering two variable font faces. Warm preflight took 2.4 seconds. The cold registration cost is a known optimization opportunity. Track cold and warm timings separately and preserve bilingual font coverage and PDF fidelity when evaluating changes.
+
+## Future milestones
 
 ### Milestone B · Document migration and discovery
 
@@ -57,6 +59,18 @@ The Intel macOS verification of the first Milestone A commit timed out in the PD
 
 Milestone B starts after Milestone A acceptance and separate authorization.
 
-Milestone C will add shared interface translations, setup diagnostics, and first-run launch paths. Keep interface language separate from article language. Evaluate distribution options after confirming which dependencies are required in ordinary authoring and which are optional.
+### Milestone C · Localization and installation
+
+Add shared interface translations, setup diagnostics, and first-run launch paths. Keep interface language separate from article language. Evaluate distribution options after confirming which dependencies are required in ordinary authoring and which are optional.
+
+### Milestone D · Optional identity and shared editing
+
+- **Optional Microsoft Entra ID sign-in.** Evaluate OpenID Connect for managed deployments and make it an explicit deployment choice. Keep standalone reading, authoring, validation, publishing, and backups available offline without an identity provider. A managed deployment must preserve its sign-in requirements during an identity-provider outage.
+- **Role-based authorization.** Enforce collection-level permissions on the server for readers, editors, publishers, and administrators. Validate direct requests as well as the workspace UI, with clear handling of access removal and service operations.
+- **Attribution and audit.** Record a stable actor identifier, timestamp, collection, operation, and outcome for material changes and privileged actions. Restrict access to audit records, protect them from unauthorized changes, define retention, and omit tokens and article bodies. Preserve portable Markdown, revision history, and the distinction between a person and an automated operation.
+- **Concurrent editing.** Build on revision checks and recovery snapshots. Detect conflicting saves, previews, and metadata or asset changes. Preserve unsaved work and provide a way to compare or recover changes before retrying. Verify that simultaneous writers cannot silently overwrite work or leave partial updates.
+- **Deployment privacy.** Store tenant identifiers, role mappings, redirect URLs, credentials, and audit records in deployment-controlled locations outside the public repository. Use fictional identities and synthetic collections in fixtures and examples.
+
+Milestone D requires separate authorization. Its acceptance should cover offline standalone operation, role boundaries, attributable and auditable changes, and two-editor conflict recovery.
 
 Evaluate production readiness separately after those milestones. Include installation and upgrades, rollback, indexing performance, offline use, accessibility, English and Simplified Chinese, and dependency and license review.

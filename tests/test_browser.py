@@ -960,7 +960,7 @@ class BrowserTest(unittest.TestCase):
             self.click("#prepare-rehearsal")
             self.wait(lambda: self.js("document.querySelector('#rehearsal-status').textContent.includes('ready to rehearse')"),
                       "isolated update rehearsal ready", timeout=65)
-            self.assertTrue(self.js(f"document.querySelector('#open-workspace').href.startsWith({json.dumps(runner.rehearsal)})"))
+            self.assertEqual(self.js("document.querySelector('#open-workspace').href"), runner.rehearsal + "/catalog")
             self.assertNotEqual(runner.rehearsal, runner.base)
             self.click("#back")
             self.wait(lambda: self.js("!document.querySelector('#fixture').hidden"), "settings task after rehearsal")

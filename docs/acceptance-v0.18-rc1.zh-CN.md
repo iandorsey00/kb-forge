@@ -1,29 +1,44 @@
-# 里程碑 A 验收
+# KB Forge v0.18.0-rc.1 验收
 
 [English](acceptance-v0.18-rc1.md) · 简体中文
 
-使用候选版的独立工作副本，在其中运行命令。请准备 Git、Python 3.11 或更高版本与 Pandoc。可复用上一版本的测试环境，也可安装现有的 [PDF 和浏览器测试依赖](../README.zh-CN.md)及[离线图表工具](standard.zh-CN.md)。验收工具会列出缺少的依赖，在本机回环地址创建虚构知识库，并把证据保存在代码目录之外。
+验收工具在本机回环地址创建虚构知识库，把证据保存在候选版的独立工作副本之外。工具会复用现有测试依赖并报告缺少的依赖。首次设置请参阅 [Windows 测试环境](acceptance-v0.17-rc2.zh-CN.md)。
 
-Windows PowerShell
+## Windows PowerShell
+
+RC1 标签可用后，运行以下命令以复用 `kb-forge-rc` 工作副本、现有 Python 环境和已安装的图表依赖。
 
 ```powershell
-$report = Join-Path $env:TEMP ('kb-forge-a-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-py -3.13 -B tests/run_acceptance.py --mode both --gui --output $report
+$tag = 'v0.18.0-rc.1'
+Set-Location -LiteralPath (Join-Path $env:USERPROFILE 'dev\kb-forge-rc') -ErrorAction Stop
+$changes = git status --porcelain
+if ($LASTEXITCODE -ne 0 -or $changes) { throw '请在切换版本前使用没有本地改动的候选版工作副本。' }
+git fetch origin tag $tag
+if ($LASTEXITCODE -ne 0) { throw "无法获取 $tag。" }
+git switch --detach $tag
+if ($LASTEXITCODE -ne 0) { throw "无法切换到 $tag。" }
+$python = (Resolve-Path -LiteralPath '..\kbforge-rc2-venv\Scripts\python.exe' -ErrorAction Stop).Path
+$env:KBFORGE_DIAGRAM_DEPS = (Resolve-Path -LiteralPath '..\kbforge-rc2-diagrams' -ErrorAction Stop).Path
+$report = Join-Path $env:TEMP ("kb-forge-$tag-" + [guid]::NewGuid().ToString('N'))
+Write-Host "验收结果目录 $report"
+& $python -B .\tests\run_acceptance.py --mode both --gui --output $report
 ```
 
-macOS 和 Linux
+## macOS 和 Linux
+
+在候选版工作副本中使用现有测试环境运行。
 
 ```sh
 report="$(mktemp -d)"
 python3 -B tests/run_acceptance.py --mode both --gui --output "$report"
 ```
 
-打开终端中显示的验收工具地址。保持终端运行，等待自动测试和辅助工作区准备完成。若必需检查失败或跳过，请随同一份 ZIP 提交结果。
+## 一轮辅助验收
 
-完成三个简短任务，反馈入口是否好找、信息是否清楚，以及哪里容易犹豫。自动测试会检查保存的文件、重启失败后的回滚，以及重启前打开的表单能否安全失效。
+如果浏览器没有自动打开，请访问终端中显示的验收工具地址，并保持终端运行。当 **Assisted workspace**（辅助验收工作区）显示 **Ready**（已就绪）后，选择 **Start assisted review**（开始辅助验收）。自动检查覆盖保存的数据、工作区隔离、备份与恢复、更新失败后的恢复，以及浏览器重连。三个辅助任务用于判断这些操作是否清楚、容易完成。
 
-1. **切换知识库。** 在 **Collections**（知识库）中用另一个标签页打开第二个虚构知识库。检查两个标签页的标题和路径是否能清楚识别知识库。可尝试在一个标签页留下未保存的修改，并在另一个标签页继续操作，观察返回原编辑页是否方便。
-2. **预览设置与恢复。** 展开 **Advanced settings**（高级设置），更改建议复审间隔，然后选择 **Preview settings**（预览设置）。检查预览能否清楚说明影响和应用方式。进入 **Backups**（备份），选择将备份恢复到新目录。使用工具准备的 ZIP，并在其旁边指定一个新目录。检查恢复前后状态是否清楚。
-3. **演练应用更新。** 选择 **Prepare update rehearsal**（准备更新演练），然后打开测试工作区。从窗口中的任一页面进入 **Updates**（更新），检查并确认虚构稳定版。查看能否理解更新进度、自动返回原页面以及安装后的版本。演练使用独立的本机 Git 仓库和虚构版本。
+1. **切换知识库。** 在第二个标签页打开 **Collections**（知识库），选择另一个虚构知识库。判断能否容易地区分两个标签页并返回原知识库。
+2. **预览设置与恢复。** 在 **Advanced settings**（高级设置）中预览复审间隔的更改。进入 **Collections → Backups**（知识库 → 备份），预览将工具准备的 ZIP 恢复到其旁边的新目录。使用 **Copy path**（复制路径）获取 ZIP 路径。判断预览能否清楚说明拟议更改和下一步，在预览处结束。
+3. **演练应用更新。** 选择 **Prepare update rehearsal**（准备更新演练），然后选择 **Open in separate window**（在独立窗口打开）。从虚构目录进入 **Updates**（更新），检查并确认虚构版本。判断确认方式、更新进度、返回目录和安装后的版本是否容易理解。
 
-使用任务面板页脚中的按钮继续。需要说明问题时，再添加截图或评论。选择 **Review results**（查看结果），确认报告中没有隐私信息，再下载合并证据 ZIP。若需继续验收，请在同一工作副本中使用相同输出目录重新运行。完成后按 Ctrl+C 停止工具。
+使用任务面板页脚中的按钮继续。需要说明问题时，添加评论或虚构工作区的截图。选择 **Review results**（查看结果），检查结果和附件中的隐私信息，再下载一份合并证据 ZIP。若需继续验收，请在同一候选版工作副本中用相同输出目录重新执行最后一条命令。完成后在终端按 Ctrl+C。
