@@ -41,7 +41,7 @@ To import a draft, open **Import article**, choose a Markdown file or ZIP, and r
 
 ### Try the demo
 
-1. Open **New article**. Choose **Procedure**, keep **New article** as the source, enter a title and owner. Open **Additional details**, set a future review date, and enter a distinctive tag such as `demo-cable`. Select **Create draft**. On a fresh copy, the new ID is `FIELD-000005`.
+1. Open **Create → New article**. Choose **Procedure**, keep **New article** as the source, enter a title and owner. Open **Additional details**, set a future review date, and enter a distinctive tag such as `demo-cable`. Select **Create draft**. On a fresh copy, the new ID is `FIELD-000005`.
 2. Add text under **Purpose** and **Steps**. Use **Split** to see how the Markdown renders while you write. Place the cursor on the line after which you want the picture, choose a PNG, JPEG, or SVG in **Images**, describe it, and select **Insert images**. Then select **Save changes** to save the text and image reference together.
 3. In **Catalog**, search for `demo-cable`. Open the article to check the branding and image. Use **Validation** to find problems. The supplied incomplete practice draft intentionally has a missing owner, a missing section and image, and an overdue review.
 4. Select **Publish**, then **Open branded PDF** to preview it in a new tab or **Download PDF** to save it as `<id> <title>.pdf`. Install PDF support below if the buttons are unavailable. Try the Chinese edition of `FIELD-000001` to check the characters and screenshot.
@@ -105,7 +105,7 @@ To restore, extract your ZIP into a new folder. Open the extracted collection by
 
 ### Update the app
 
-Use **Updates → Check for stable updates** to review an available stable release, changes to dependency files or collection standards, and any local draft recovery warning. Save work on every connected device and finish active imports or backups. Select the confirmation checkbox, then **Install stable update**. The check runs in the background every 15 minutes and at startup.
+Use **Settings → Updates → Check for stable updates** to review an available stable release, changes to dependency files or collection standards, and any local draft recovery warning. Save work on every connected device and finish active imports or backups. Select the confirmation checkbox, then **Install stable update**. The check runs in the background every 15 minutes and at startup.
 
 The updater only installs a stable `vX.Y.Z` tag on the checkout’s configured upstream branch, using a Git fast-forward. Unreleased commits and release candidates require a separate checkout. If local files or commits block the update, inspect `git status --short` and keep your edits before retrying.
 
@@ -115,7 +115,7 @@ If the app is stopped, run `python -m kbforge --update` from the Git checkout to
 
 ### Manage local collections
 
-Run `python -m kbforge --collections` to create or open a collection from a browser. From a workspace already open on this computer, select **Collections** for its settings, backups, and recent collections. Opening another collection keeps existing tabs pointed at their original collection. See the [collection manager guide and Phase 3 plan](docs/phase-3.md).
+Run `python -m kbforge` to reopen the last available local collection. On first use, or if that collection cannot open, KB Forge shows the collection manager. Use `python -m kbforge --collections` to go straight to the manager. From an open local workspace, use **Settings** to manage the collection, open another one, or back up and restore. Other collection tabs retain their own workspace. See the [collection manager guide and Phase 3 plan](docs/phase-3.md).
 
 ### Create a blank collection
 

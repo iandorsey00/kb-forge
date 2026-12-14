@@ -170,7 +170,7 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
         manager = getattr(self.server, "collection_manager", None)
         brand = self.repo.config.get("workspace", {}) if self.repo else {}
         publishing_brand = self.repo.config["branding"] if self.repo else {}
-        name = esc(brand.get("name") or (publishing_brand.get("name") if manager else None) or "KB Forge")
+        name = esc(brand.get("name") or publishing_brand.get("name") or "KB Forge")
         css = workspace_palette(brand, publishing_brand)
         collection_key = hashlib.sha256(str(self.repo.root).encode("utf-8")).hexdigest() if self.repo else ""
         logo = ""
@@ -181,30 +181,29 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
             except (ValueError, OSError):
                 pass
         fonts = '<link rel="stylesheet" href="/fonts.css">' if publication or editor else ""
-        update_label = self.update_label()
-        available = ' class="update-available"' if update_label == "Update app…" else ""
         layout = ' class="editor-page"' if editor else ""
         recovery_script = '<script src="/editor-recovery.js" defer></script>' if editor else ""
-        search = "" if title == "Article catalog" else """
+        route = urlsplit(self.path).path
+        brand_current = ' aria-current="page"' if route == "/" else ""
+        catalog_current = ' aria-current="page"' if route == "/catalog" else ""
+        settings_current = ' aria-current="page"' if route == "/settings" else ""
+        search = """
 <form class="workspace-search" action="/catalog" role="search">
 <input type="search" name="q" aria-label="Search articles" placeholder="Search articles">
 <button>Search</button></form>"""
-        links = f'''<a href="/catalog">Catalog</a><a href="/create">New article</a><a href="/import">Import article</a><a href="/validate">Validation</a>
-<a href="/updates" id="updates-link" aria-live="polite"{available}>{update_label}</a>''' if self.repo else ""
-        if manager:
-            links += '<a href="/collections">Collections</a>'
+        links = (f'<a href="/catalog"{catalog_current}>Catalog</a>' +
+                 action_menu("Create", (("New article", "/create"), ("Import article", "/import")))) if self.repo else ""
+        settings = f'<a class="workspace-settings" href="/settings"{settings_current}>Settings</a>' if self.repo else ""
         if not self.repo:
             search = ""
-        active = (f'<p class="workspace-collection"><span>Collection</span> {esc(self.repo.config["branding"]["name"])} '
-                  f'<code>{esc(self.repo.root)}</code></p>') if manager and self.repo else ""
         self.send_content(
             f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(title)} | {name}</title><link rel="stylesheet" href="/style.css">{fonts}
 <body data-collection="{collection_key}"{' data-supervised="yes"' if manager and manager.supervisor else ''} style="{esc(css)}">
-<nav class="site" aria-label="Workspace"><strong class="workspace-brand"><a href="/">{logo}<span class="workspace-title" title="{name}">{name}</span></a></strong>
+<nav class="site" aria-label="Workspace"><strong class="workspace-brand"><a href="/"{brand_current}>{logo}<span class="workspace-title" title="{name}">{name}</span></a></strong>
 <div class="workspace-links">{links}</div>
-{search}</nav>{active}
+{search}{settings}</nav>
 <main{layout}>{body}</main><footer class="workspace-footer"><span>KB Forge {esc(release_version())}</span>
 <a href="{RELEASES_URL.removesuffix('/releases')}" rel="noreferrer">GitHub</a></footer>
 {recovery_script}<script src="/app.js" defer></script></body></html>""",
@@ -246,7 +245,8 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
         target = urlsplit(self.path)
         supervisor = manager.supervisor if manager else None
         if method == "GET" and target.path == "/restart-status" and supervisor:
-            result = supervisor.outcome(target.query.removeprefix("ticket=")) or {"status": "waiting"}
+            ticket = target.query.removeprefix("ticket=")
+            result = supervisor.outcome(ticket) or supervisor.progress(ticket) or {"status": "waiting"}
             self.send_content(json.dumps(result), content_type="application/json")
             return
         try:
@@ -345,6 +345,7 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
                 ("GET", "/manage"): self.manage_article,
                 ("POST", "/manage"): self.manage_confirm,
                 ("GET", "/diagnostics"): self.diagnostics,
+                ("GET", "/settings"): self.settings_home,
                 ("POST", "/diagnostics"): self.diagnostics,
                 ("GET", "/validate"): self.validation,
                 ("GET", "/updates"): self.updates,
@@ -439,13 +440,16 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
             parts = urlsplit(value)
         except ValueError:
             return "/"
-        allowed = ("/", "/catalog", "/article", "/edit", "/create", "/publish", "/validate", "/trash", "/diagnostics", "/history", "/review", "/publications", "/collections", "/collection-settings", "/collection-backups")
+        allowed = ("/", "/catalog", "/article", "/edit", "/create", "/publish", "/validate", "/trash", "/diagnostics", "/history", "/review", "/publications", "/settings", "/collections", "/collection-settings", "/collection-backups")
         if parts.path not in allowed:
             return "/"
         return parts.path + ("?" + parts.query if parts.query else "")
 
     def updates(self, _):
+        # Settings is a waypoint. The catalog is the default place to resume work.
         return_to = self.update_return(self.headers.get("Referer", ""))
+        if return_to == "/settings":
+            return_to = "/catalog"
         self.update_page(return_to=return_to)
 
     def editor_activity(self, values):
@@ -576,7 +580,7 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
             '<option value="zh-CN" lang="zh-CN">简体中文</option></select>'
             '<button type="submit" class="secondary">Download specification</button></form>'
         )
-        tools = action_menu("Tools", (("Publication manager", "/publications"), ("Trash", "/trash"), ("Diagram diagnostics", "/diagnostics")),
+        tools = action_menu("Maintenance tools", (("Validate articles", "/validate"), ("Publication manager", "/publications"), ("Trash", "/trash"), ("Diagram diagnostics", "/diagnostics")),
                             controls=spec_download)
         self.page(
             "Workspace",
@@ -1566,7 +1570,12 @@ def main(argv=None):
     if args.update or args.clone_site or args.diagram_status:
         if args.collection is not None:
             parser.error("--update, --clone-site, and --diagram-status take no collection path.")
-    elif args.collection is None and not args.collections:
+    defaults = vars(parser.parse_args([]))
+    resume_collection = args.collection is None and all(
+        value == defaults[key] for key, value in vars(args).items() if key != "port"
+    )
+    if (args.collection is None and not args.collections and not resume_collection
+            and not (args.update or args.clone_site or args.diagram_status)):
         parser.error(
             "Provide a collection directory (or a parent for --backup-all-collections)."
         )
@@ -1630,6 +1639,8 @@ def main(argv=None):
             print(f"Created {args.collection}")
             return 0
         repo = Repository(args.collection) if args.collection is not None else None
+        if resume_collection:
+            repo = CollectionWorkspaces(Handler, scope=os.environ.get("KBFORGE_COLLECTION_SCOPE")).last_collection()
         if args.recover_article_update:
             recovered = recover_article_update(repo)
             print("Interrupted article change rolled back." if recovered else "No article recovery is pending.")

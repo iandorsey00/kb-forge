@@ -12,7 +12,8 @@ from .renumber import id_operation
 
 ADVANCED_FIELDS = ("languages", "templates", "metadata_fields", "publication_destinations",
                    "default_review_days", "missing_review_dates", "overdue_reviews", "outdated_translations",
-                   "workspace_name", "accent", "navigation", "background", "brand_color", "workspace_logo")
+                   "workspace_name", "accent", "navigation", "background", "brand_color", "workspace_logo",
+                   "settings_rows")
 
 
 def suggested_review_date(repo):
@@ -28,6 +29,46 @@ def review_interval(raw):
     return int(raw)
 
 
+def settings_mapping(key, original, rows):
+    if not isinstance(rows, list):
+        raise ValueError("Reopen the collection settings and try again.")
+    mapping = {}
+    for row in rows:
+        name = row["key"].strip()
+        if not name or name in mapping:
+            raise ValueError("Give each document type, custom field, and destination a unique name or key.")
+        previous = original.get(row.get("original"), {})
+        if key == "publication_destinations":
+            mapping[name] = row["path"].strip()
+            continue
+        entry = dict(previous)
+        label = row["label"]
+        if label.strip():
+            entry["label"] = label
+        else:
+            entry.pop("label", None)
+        if key == "templates":
+            entry["sections"] = [heading for heading in row["sections"].splitlines() if heading.strip()]
+        else:
+            entry["type"] = kind = row["type"]
+            value = row["default"]
+            if not value.strip():
+                entry.pop("default", None)
+            elif kind == "integer":
+                try:
+                    entry["default"] = int(value)
+                except ValueError:
+                    raise ValueError(f"Enter a whole-number default for {name}.") from None
+            elif kind == "boolean":
+                if value not in ("true", "false"):
+                    raise ValueError(f"Choose Yes or No as the default for {name}.")
+                entry["default"] = value == "true"
+            else:
+                entry["default"] = value
+        mapping[name] = entry
+    return mapping
+
+
 def advanced_settings(repo, config, values):
     from .palette import HEX
     from .pdf import IMAGE_SUFFIXES, theme_asset
@@ -37,10 +78,12 @@ def advanced_settings(repo, config, values):
     config["languages"] = [value.strip() for value in values["languages"].split(",") if value.strip()]
     if len(set(lang.casefold() for lang in config["languages"])) != len(config["languages"]):
         raise ValueError("Use each language tag once.")
+    structured = read_mapping(values.get("settings_rows") or "{}")
     for key, label in (("templates", "Document types"), ("metadata_fields", "Custom metadata"),
                        ("publication_destinations", "Publication destinations")):
         try:
-            mapping = read_mapping(values[key])
+            mapping = (settings_mapping(key, config.get(key, {}), structured[key]) if key in structured
+                       else read_mapping(values[key]) if values.get(key) else config.get(key, {}))
         except ValueError as error:
             raise ValueError(f"{label}: enter a valid JSON object. {error}") from error
         if key == "templates" and mapping != config.get(key) and (not mapping or any(

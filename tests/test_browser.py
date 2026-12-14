@@ -471,7 +471,7 @@ class BrowserTest(unittest.TestCase):
 
     def test_update_preflight_warns_and_requires_confirmation(self):
         proposal = StableUpdate("a" * 40, "b" * 40, "v1.2.0", ("requirements-import.txt",), True)
-        self.workspace("/catalog", "!!document.querySelector('#updates-link')")
+        self.workspace("/settings", "!!document.querySelector('#updates-link')")
         self.js("localStorage.setItem('kbforge:draft:v1:fixture', '{}')")
         self.click("#updates-link")
         self.wait(lambda: self.js("location.pathname === '/updates' && document.querySelector('[data-update-drafts]')?.hidden === false"),
@@ -512,12 +512,12 @@ class BrowserTest(unittest.TestCase):
         self.click(".toolbar summary")
         self.click(".action-danger a[href$=trash]")
         self.wait(lambda: self.js("!!document.querySelector('label[for=manage-confirm]')"), "the trash confirmation")
-        self.assertTrue(self.js("""(() => {
+        self.wait(lambda: self.js("""(() => {
             const checkbox = document.querySelector('#manage-confirm').getBoundingClientRect();
             const label = document.querySelector('label[for=manage-confirm]').getBoundingClientRect();
             return label.left - checkbox.right >= 4 && label.left - checkbox.right < 18
-                && label.top <= checkbox.top && checkbox.width < 22;
-        })()"""))
+                && Math.abs(label.top - checkbox.top) <= 4 && checkbox.width < 22;
+        })()"""), "the rendered checkbox and its adjacent label")
         self.click("label[for=manage-confirm]")
         self.assertTrue(self.js("document.querySelector('#manage-confirm').checked"))
         self.js("document.querySelector('#manage-confirm').focus()")
@@ -913,14 +913,14 @@ class BrowserTest(unittest.TestCase):
         self.click("#prepare")
         self.wait(lambda: self.js("!document.querySelector('#start-assisted').hidden"), "test workspace ready", timeout=35)
         self.click("#start-assisted")
-        self.wait(lambda: self.js("document.querySelector('#task-title')?.textContent.includes('Switch between collections')"), "first task")
+        self.wait(lambda: self.js("document.querySelector('#task-title')?.textContent.includes('Find your way around the collection')"), "first task")
 
         def frame_loaded(path):
             tree = self.cdp("Page.getFrameTree")["frameTree"]
             return any(frame["frame"]["url"].startswith(runner.base + path)
                        and not frame["frame"].get("unreachableUrl") for frame in tree.get("childFrames", []))
 
-        self.wait(lambda: frame_loaded("/collections"), "isolated embedded collections")
+        self.wait(lambda: frame_loaded("/catalog"), "isolated embedded catalog")
         self.js("document.querySelector('#divider').dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowLeft'}))")
         self.wait(lambda: runner.report.get("ui_preferences", {}).get("app_percent") == 73, "persisted divider adjustment")
         self.click("#toggle-pane")
@@ -928,7 +928,7 @@ class BrowserTest(unittest.TestCase):
         self.click("#toggle-pane")
         self.click("#toggle-layout")
         self.assertTrue(self.js("document.querySelector('#application').hidden"))
-        self.assertTrue(self.js("document.querySelector('#open-workspace').href.includes('/collections')"))
+        self.assertTrue(self.js("document.querySelector('#open-workspace').href.includes('/catalog')"))
         self.click("#toggle-layout")
         self.click('[name=rating][value="NEEDS IMPROVEMENT"]')
         self.assertEqual(self.js("document.activeElement.id"), "feedback")
@@ -946,7 +946,7 @@ class BrowserTest(unittest.TestCase):
         self.visit(base, "document.querySelector('#feedback')?.value.includes('中文')")
         self.assertEqual(self.js("document.querySelector('[name=rating]:checked').value"), "NEEDS IMPROVEMENT")
         self.assertEqual(self.js("document.querySelector('#divider').getAttribute('aria-valuenow')"), "73")
-        self.wait(lambda: frame_loaded("/collections"), "embedded collections after reload")
+        self.wait(lambda: frame_loaded("/catalog"), "embedded catalog after reload")
         self.assertTrue(self.js("""(() => {
             const pane = document.querySelector('#task-pane');
             const footer = pane.querySelector('footer');
@@ -1028,17 +1028,14 @@ class BrowserTest(unittest.TestCase):
         self.assertGreater(self.js(position), 60)
 
     def test_supervised_update_reconnects_to_the_same_collection_page(self):
-        from test_supervisor import SupervisedFixture, request
+        from test_supervisor import assisted_update_fixture, request
 
-        directory = self.root / "rehearsal"
-        directory.mkdir()
-        fixture = SupervisedFixture(directory)
-        self.addCleanup(fixture.close)
-        base = fixture.start()
-        second = fixture.open_second()
-        fixture.release()
+        fixture, second, target = self.enterContext(assisted_update_fixture(self.root))
+        base = fixture.base
         catalog = base + "/catalog"
-        self.visit(catalog, "!!document.querySelector('#updates-link')")
+        self.visit(catalog, "!!document.querySelector('.workspace-settings')")
+        self.click(".workspace-settings")
+        self.wait(lambda: self.js("!!document.querySelector('#updates-link')"), "update link in Settings")
         self.click("#updates-link")
         self.wait(lambda: self.js("!!document.querySelector('button[value=check]')"), "update check")
         self.click('button[value="check"]')
@@ -1050,6 +1047,12 @@ class BrowserTest(unittest.TestCase):
             "browser reconnect after verified restart", timeout=60)
         self.assertEqual(self.js("location.href"), catalog)
         self.assertIn("Fictional second", request(second, "/"))
+        self.assertIn("KB Forge v1.1.0", request(base, "/catalog"))
+        version = next(fixture.profile.glob("versions/*/" + target[:16]))
+        state = next(fixture.profile.glob("*/installed.json")).parent
+        legacy_git_path = state / "versions" / target / ".git"
+        self.assertGreater(len(os.fsencode(legacy_git_path)), 220)
+        self.assertLess(len(os.fsencode(version)), len(os.fsencode(legacy_git_path)))
         self.capture_artifact("verified-update-reconnect")
 
     def test_graphical_collection_manager_keeps_workspaces_separate(self):
@@ -1071,19 +1074,28 @@ class BrowserTest(unittest.TestCase):
         self.capture_artifact("collection-launcher")
         self.input('form:has(button[value="open"]) [name=path]', str(self.repo.root))
         self.click('button[value="open"]')
-        self.wait(lambda: self.js("document.querySelector('.workspace-collection')?.textContent.includes('Northshore')"), "first collection")
+        self.wait(lambda: self.js("document.querySelector('.workspace-title')?.textContent.includes('Northshore')"), "first collection")
         first = self.js("location.origin")
+        self.assertFalse(self.js("""!!document.querySelector('.workspace-collection, nav.site a[href="/collections"]')"""))
+        self.assertEqual(self.js("[...document.querySelectorAll('nav.site :is(.workspace-links > a, summary, .workspace-settings)')].map(e => e.textContent)"),
+                         ["Catalog", "Create", "Settings"])
+        self.click("nav.site summary")
+        self.assertEqual(self.js("[...document.querySelectorAll('nav.site .action-menu-panel a')].map(e => e.textContent)"),
+                         ["New article", "Import article"])
         self.visit(first + "/edit?id=FIELD-000001&language=en-US", "!!document.querySelector('#article-editor')")
         old_form = self.js("Object.fromEntries(new FormData(document.querySelector('#article-editor')))")
         article = self.repo.article_path("FIELD-000001", "en-US")
         original = article.read_bytes()
 
-        self.visit(first + "/collections", "!!document.querySelector('button[value=create]')")
+        self.click(".workspace-settings")
+        self.wait(lambda: self.js("!!document.querySelector('main a[href=\"/collections\"]')"), "collection management in Settings")
+        self.click('main a[href="/collections"]')
+        self.wait(lambda: self.js("!!document.querySelector('button[value=create]')"), "collection manager")
         second_root = self.root / "Another collection"
         self.input('form:has(button[value="create"]) [name=path]', str(second_root))
         self.input('form:has(button[value="create"]) [name=name]', "Fictional portable help")
         self.click('button[value="create"]')
-        self.wait(lambda: self.js("document.querySelector('.workspace-collection')?.textContent.includes('Fictional portable help')"), "second collection")
+        self.wait(lambda: self.js("document.querySelector('.workspace-title')?.textContent.includes('Fictional portable help')"), "second collection")
         second = self.js("location.origin")
         self.assertNotEqual(first, second)
         with self.assertRaises(HTTPError) as denied:
@@ -1091,22 +1103,34 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(denied.exception.code, 403)
         denied.exception.close()
         self.assertEqual(article.read_bytes(), original)
-        reopened = CollectionWorkspaces(QuietHandler).recent()
-        self.assertEqual(reopened[0]["path"], str(second_root.resolve()))
+        reopened = CollectionWorkspaces(QuietHandler).last_collection()
+        self.assertEqual(reopened.root, second_root.resolve())
         with self.assertRaises(HTTPError) as unavailable:
             urlopen(self.base + "/collections", timeout=5)
         self.assertEqual(unavailable.exception.code, 404)
         unavailable.exception.close()
 
         self.visit(second + "/collection-settings", "!!document.querySelector('button[value=preview]')")
+        self.click("details:has([name=prefix]) summary")
         self.input('[name="prefix"]', "HELP")
         self.click(".collection-advanced summary")
+        self.click("details:has(> label > [name=languages]) > summary")
         self.input('[name="languages"]', "en-US, zh-CN")
         self.input('[name="default_review_days"]', "90")
+        metadata_rows = '[data-setting-rows="metadata_fields"]'
+        self.click(f"{metadata_rows} [data-setting-add]")
+        self.input(f'{metadata_rows} [data-setting-field="key"]', "field_tested")
+        self.input(f'{metadata_rows} [data-setting-field="label"]', "Tested on equipment")
+        self.input(f'{metadata_rows} [data-setting-field="type"]', "boolean")
+        self.input(f'{metadata_rows} [data-setting-field="default"]', "false")
+        self.click("details:has(> .grid select[name=workspace_logo]) > summary")
         self.input('[name="accent"]', "#515151")
         self.js("""document.querySelector('select[name="overdue_reviews"]').value = 'block'""")
         self.click('button[value="preview"]')
         self.wait(lambda: self.js("!!document.querySelector('#settings-confirm')"), "settings preview")
+        self.assertEqual(self.js("[...document.querySelectorAll('#settings-preview thead th')].map(e => e.textContent)"),
+                         ["Setting", "Before", "After"])
+        self.assertIn("HELP", self.js("document.querySelector('#settings-preview').textContent"))
         self.capture_artifact("collection-settings-preview")
         self.click('label[for="settings-confirm"]')
         self.click('button[value="apply"]')
@@ -1117,6 +1141,8 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(config["default_review_days"], 90)
         self.assertEqual(config["workspace"]["accent"], "#515151")
         self.assertEqual(config["publication_policy"], {"overdue_reviews": "block"})
+        self.assertEqual(config["metadata_fields"]["field_tested"],
+                         {"label": "Tested on equipment", "type": "boolean", "default": False})
         self.capture_artifact("collection-settings")
         self.cdp("Emulation.setDeviceMetricsOverride", width=420, height=860, deviceScaleFactor=1, mobile=True)
         self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
@@ -1132,8 +1158,14 @@ class BrowserTest(unittest.TestCase):
         archive = next(self.root.glob("kbforge-*-manual-*.zip"))
         self.visit(second + "/collection-restore", "!!document.querySelector('button[value=preview]')")
         restored = self.root / "Recovered copy"
-        self.input('[name="archive"]', str(archive))
-        self.input('[name="destination"]', str(restored))
+        self.click('[data-restore-choose="archive"]')
+        self.wait(lambda: self.js("!!document.querySelector('[data-restore-entries] button')"), "host ZIP chooser")
+        self.js(f"""[...document.querySelectorAll('[data-restore-entries] button')]
+            .find(button => button.textContent === {json.dumps(archive.name)}).click()""")
+        self.click('[data-restore-choose="parent"]')
+        self.wait(lambda: self.js("document.querySelector('[data-restore-select]:enabled') !== null"), "host parent chooser")
+        self.click('[data-restore-select]')
+        self.input('[name="folder_name"]', restored.name)
         self.click('button[value="preview"]')
         self.wait(lambda: self.js("!!document.querySelector('#restore-collection-confirm')"), "restore preview")
         self.assertFalse(restored.exists())
@@ -1171,7 +1203,7 @@ class BrowserTest(unittest.TestCase):
                 })()""")
                 self.assertGreater(result[1], 80)
                 self.assertTrue(result[2])
-                if width > 530:
+                if width > 720:
                     self.assertLess(result[0], 2)
                 self.capture_artifact(f"header-{width}")
 
@@ -1279,6 +1311,7 @@ class BrowserTest(unittest.TestCase):
                   "immediate regrouping")
         self.assertEqual(self.js("new URLSearchParams(location.search).get('q')"), "field support")
         self.visit(self.base + "/catalog?group=language", f"{group}?.value === 'language' && location.search.includes('q=')")
+        self.click("nav.site summary")
         self.click('nav.site a[href="/create"]')
         self.wait(lambda: self.js("location.pathname === '/create'"), "navigation to create")
         self.click('nav.site a[href="/catalog"]')

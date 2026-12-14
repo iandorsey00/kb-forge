@@ -7,9 +7,11 @@ from stat import S_IFLNK
 from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile, ZipInfo
+from unittest.mock import patch
 
 from kbforge.backup import backup_collections
-from kbforge.collection_restore import preview_restore, restore_collection
+from kbforge.collection_manager import CollectionWorkspaces
+from kbforge.collection_restore import preview_restore, restore_collection, restore_folder_name
 from kbforge.collection_settings import apply_settings, collection_settings, config_fingerprint, settings_findings
 from kbforge.repository import Repository, write_json
 
@@ -20,6 +22,22 @@ class CollectionManagerTest(unittest.TestCase):
         self.collection = self.root / "example"
         shutil.copytree(Path(__file__).resolve().parents[1] / "example", self.collection)
         self.repo = Repository(self.collection)
+
+    def test_last_collection_is_reopened_only_if_available(self):
+        recent = self.root / "recent.json"
+        with patch("kbforge.collection_manager.local_recent_path", return_value=recent):
+            manager = CollectionWorkspaces(None)
+            self.assertIsNone(manager.last_collection())
+            manager.remember(self.repo)
+            self.assertEqual(CollectionWorkspaces(None).last_collection().root, self.repo.root)
+            self.collection.rename(self.root / "moved")
+            self.assertIsNone(CollectionWorkspaces(None).last_collection())
+
+    def test_restore_name_stays_within_the_selected_parent(self):
+        self.assertEqual(restore_folder_name("Fictional collection 恢复"), "Fictional collection 恢复")
+        for name in ("", ".", "..", "../other", "other\\nested", "C:Other", "CON.txt", "name."):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                restore_folder_name(name)
 
     def test_settings_preserve_identifiers_and_detect_intervening_changes(self):
         ids = self.repo.path("registry", "ids.yaml")
@@ -73,6 +91,7 @@ class CollectionManagerTest(unittest.TestCase):
         destination = self.root / "Restored collection"
         plan = preview_restore(output, destination)
         self.assertFalse(destination.exists())
+        self.assertEqual(plan.folder, self.collection.name)
         self.assertGreater(plan.files, 5)
         self.assertEqual(restore_collection(output, destination, plan.fingerprint), destination)
         for relative in ("kbforge.yaml", "registry/ids.yaml", "history/FIELD-000001/保留.md", "trash/FIELD-000005/en-US.md"):

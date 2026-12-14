@@ -26,6 +26,14 @@ class RestorePreview:
     files: int
     expanded_size: int
     fingerprint: str
+    folder: str
+
+
+def restore_folder_name(value):
+    if (not value or value in (".", "..") or value.endswith((".", " "))
+            or DEVICE_NAME.match(value) or re.search(r'[/\\:<>|?"*\x00-\x1f]', value)):
+        raise ValueError("Enter a single new folder name using characters supported on Windows, macOS, and Linux.")
+    return value
 
 
 def destination_path(destination):
@@ -88,7 +96,7 @@ def checked_backup(source):
                 name = config.get("branding", {}).get("name")
                 if not isinstance(name, str) or not name.strip():
                     raise ValueError("The backup is missing the collection name.")
-                yield RestorePreview(name, len(files), total, fingerprint), archive
+                yield RestorePreview(name, len(files), total, fingerprint, next(iter(roots))), archive
     except (BadZipFile, NotImplementedError, RuntimeError, TypeError, UnicodeError, AttributeError) as error:
         raise ValueError("The collection backup could not be read or verified.") from error
 

@@ -12,9 +12,10 @@ RELEASES_URL = "https://github.com/iandorsey00/kb-forge/releases"
 
 
 def git(root, *args, timeout=45, background=False):
+    options = ["-c", "core.longpaths=true"] if os.name == "nt" else []
     try:
         result = subprocess.run(
-            ["git", "-C", str(root), *args],
+            ["git", *options, "-C", str(root), *args],
             env={
                 **os.environ,
                 "GIT_TERMINAL_PROMPT": "0",

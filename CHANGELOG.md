@@ -1,5 +1,21 @@
 # Changelog · 更新日志
 
+## v0.18.0-rc.2 · 候选版
+
+- Simplified the workspace header to the collection name, Catalog, Create, Search, and Settings. Local launches without a collection reopen the last available selection or show the collection manager.
+- Grouped collection settings by task and added before-and-after previews with explanations. The collection configuration and reserved article IDs retain their existing format.
+- Added host-side backup and parent-folder selectors. Restoration previews show exactly where KB Forge will create the new collection folder.
+- Fixed supervised update preparation for long Windows paths with shorter staged checkout paths and separate Git worktree registration and checkout. The isolated acceptance rehearsal uses a nested path containing spaces.
+- Focused assisted acceptance on navigation, settings and restoration, and verified update reconnection. v0.17.0 remains the stable release.
+
+### 简体中文
+
+- 将工作区页眉简化为知识库名称、目录、新建、搜索和设置。本机启动时若未指定知识库，会打开上次使用且仍可访问的知识库，或显示知识库管理器。
+- 按任务组织知识库设置，预览时显示修改前后的值及其影响。知识库配置和已保留文章编号继续使用原有格式。
+- 增加主机端备份文件与目标父文件夹选择器。恢复预览会显示新建知识库文件夹的确切位置。
+- 缩短暂存工作副本的路径，并分开注册 Git 工作树与检出，修复 Windows 长路径下受监控更新的准备问题。隔离验收演练使用含空格的多层目录。
+- 辅助验收聚焦导航、设置与恢复，以及更新重连。稳定版仍为 v0.17.0。
+
 ## v0.18.0-rc.1 · 候选版
 
 - Added a local collection manager for creating, opening, and switching collections, reviewing settings, and backing up or restoring a collection. The workspace footer shows the app version and links to GitHub.

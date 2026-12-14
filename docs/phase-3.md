@@ -15,11 +15,11 @@ One local process gives each collection its own loopback address and form token.
 
 ### Use the collection manager
 
-Start an empty local manager with `python -m kbforge --collections`, or open **Collections** in a local workspace launched against an existing collection. Create or open a folder by its full path on the host. Each workspace shows the collection name and path, and the footer links to the GitHub project and displays the release version.
+Run `python -m kbforge` to reopen the last accessible local collection. Use `--collections` to open the manager explicitly, or select **Settings → Open or create another collection** from an open workspace. Create or open a collection by its path on the host. The collection name in the navigation and browser title identifies the workspace. **Settings** shows the full path under **Collection folder on the host**.
 
-Under **Settings**, preview and confirm identity, future ID format, and scheduled backup settings. Existing articles and ID reservations retain their original IDs. Expand **Advanced settings** to edit languages, document types and required headings, typed custom metadata, the suggested review interval, publication policy and destinations, or workspace branding. The review interval suggests a date for new drafts and newly recorded reviews. A preview lists affected settings and new article validation findings. Resolve blocking errors, such as removing a language that existing editions use, before applying. The canonical configuration remains `kbforge.yaml`. See the [Documentation Standard](standard.md) for keys and examples.
+Use **Settings → Edit collection settings** to update the collection name or suggested review interval. ID and schedule controls expand separately. **Advanced settings** groups languages, document types, custom fields, publication checks and destinations, and appearance. The preview shows previous and proposed values, explains the effect, and identifies new validation findings. Existing article IDs and reservations stay in place. The canonical configuration remains `kbforge.yaml`. See the [Documentation Standard](standard.md) for keys and examples.
 
-Under **Backups**, choose an existing directory outside all collections to create an integrity-checked ZIP. To restore, give the full path to a backup of one collection, preview it, and confirm a new folder. Review backup and publication destinations when using a restored collection. Use the Publication manager for site rollback.
+Under **Settings**, open **Backups and recovery** to create a verified backup or start restoration. Browse for a backup ZIP and choose its destination parent folder on the host. Enter a new folder name or use the default based on the archived folder. Preview the resulting path before confirming. The browser lists host files for local deployments. If a ZIP is on a different computer, copy it to the host first. Anonymous LAN workspaces leave host file operations to the host operator. Review backup and publication settings before using a restored copy.
 
 ### Update a supervised local workspace
 
@@ -33,8 +33,8 @@ python -m kbforge --supervised ../fictional-collection --port 8765
 In PowerShell, use `py -3.13` in place of `python` when that is how you launch KB Forge. Choose one command. Keep the launcher running in its terminal. Existing deployments can move to this launcher after a normal, manual upgrade.
 
 1. Save work in each open workspace. Finish or cancel staged imports. Back up your collections before a release that changes the collection standard.
-2. Select **Updates**, check for a newer stable release, and review compatibility notes. Confirm the installation. A detected dirty editor or staged import holds the update. The confirmation also covers unsaved work the launcher cannot detect, such as a suspended browser or another process.
-3. The launcher keeps the previously installed code and checks each original address against the expected version and collection. The requesting browser tab returns to the page it came from when those checks pass. Open editor or confirmation forms from before the restart must be reloaded. Editor recovery is available at the original workspace address.
+2. Select **Settings → Updates**, check for a newer stable release, and review compatibility notes. Confirm the installation. A detected dirty editor or staged import holds the update. The confirmation also covers unsaved work the launcher cannot detect, such as a suspended browser or another process.
+3. The launcher keeps the previously installed code and checks each original address against the expected version and collection. The requesting browser tab returns to the catalog after a check started from Settings. Open editor or confirmation forms from before the restart must be reloaded. Editor recovery is available at the original workspace address.
 
 If the new version fails the checks, the launcher tries to start and verify the previous version. If a tab cannot reconnect, inspect the launcher's terminal before reloading. To deliberately return to the previous supervised installation, stop the launcher and rerun the same command with `--supervised-rollback` in place of `--supervised`. Code rollback leaves collection files as they are. Use a verified backup restored to a separate folder if you also need to recover collection content.
 
@@ -42,11 +42,24 @@ Updates with dependency changes require manual preparation. Ordinary CLI launche
 
 ### Verification and assisted acceptance
 
-Browser tests cover switching, settings, backup, restore, stale forms, and browser reconnection. For a single assisted session, use the [Milestone A acceptance guide](acceptance-v0.18-rc1.md). The optional runner keeps its HTTP UI and evidence export separate from KB Forge-specific test selection and fixture preparation in `tests/run_acceptance.py`.
+Browser tests cover switching, settings, backup, restore, stale forms, and browser reconnection. For a single assisted session, use the [Milestone A acceptance guide](acceptance-v0.18-rc2.md). The optional runner keeps its HTTP UI and evidence export separate from KB Forge-specific test selection and fixture preparation in `tests/run_acceptance.py`.
 
 The Intel macOS verification of the first Milestone A commit timed out in the PDF-enabled publication preflight and the Mermaid/SVG split preview. Standalone rendering and browser reconnection passed. The hosted matrix now runs acceptance even when regression tests fail. Trusted branch runs retain the structured reports and timing diagnostics for seven days. The diagnostics distinguish Chrome startup, the browser response, publication validation and export, PDF font and layout work, and the separate diagram renderer. They omit request contents, session values, collection paths, and raw browser logs.
 
 The next Intel macOS run passed both checks. Cold PDF-enabled preflight took 108.3 seconds, including 105.6 seconds registering two variable font faces. Warm preflight took 2.4 seconds. The cold registration cost is a known optimization opportunity. Track cold and warm timings separately and preserve bilingual font coverage and PDF fidelity when evaluating changes.
+
+### Performance, interface complexity, and operational friction audit
+
+Complete Milestone A acceptance before this audit and finish the audit before expanding document migration. Optimize ordinary use around one collection. Keep frequent tasks in primary navigation and put specialized operations near the work they affect. Make advanced controls discoverable on demand and keep specialized dependencies optional. Remove avoidable steps before restyling a workflow. Prefer reusable code and existing processes over new dependencies, architecture, or background services.
+
+Measure the steps and keyboard interactions required for the three assisted tasks. Record where users need to identify a collection, paste paths, switch contexts, wait, or retry. Separately track catalog response, editor preview, and cold and warm publication preflight. Compare those measurements with CI queue time, provisioning, each suite, evidence handling, and retries. Keep the comprehensive release matrix and use targeted checks during development.
+
+| RC1 hosted verification | Dependency step | Full regression | Automated acceptance |
+| --- | ---: | ---: | ---: |
+| Windows 2022 | 42 s | 231.7 s | 144.0 s |
+| Intel macOS | 48 s | 418.7 s | 241.9 s |
+
+The successful RC1 matrix took about seven minutes on Windows and twelve on Intel macOS. The local Windows assisted session’s 155.75-second automated timing covers only the acceptance column. An earlier Intel attempt was cancelled after about 6m 43s in provisioning while Homebrew prepared Pandoc dependencies. A subsequent Intel attempt spent about 9m 36s on regression with a PDF preflight timeout, then about 5m 24s on passing acceptance. These runs explain how provisioning, cold rendering, and retries can compound. The observed jobs do not establish a single 30–45 minute application runtime. Retain the prebuilt Pandoc setup and compare first-attempt and cumulative timings in the audit. [Successful RC1 run](https://github.com/iandorsey00/kb-forge/actions/runs/48892170309) · [Provisioning attempt](https://github.com/iandorsey00/kb-forge/actions/runs/48882998090) · [Preflight timeout attempt](https://github.com/iandorsey00/kb-forge/actions/runs/48890756603)
 
 ## Future milestones
 

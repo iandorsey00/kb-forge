@@ -182,9 +182,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn('<option value="false" selected>', existing_form)
         server.update_available = True
         self.assertEqual(get("/update-status"), "Update app…")
+        settings = get("/settings")
+        self.assertEqual(settings.count('href="/updates"'), 1)
+        self.assertIn('class="update-available">Update app…</a>', settings)
         updates = get("/updates")
-        self.assertEqual(updates.count('href="/updates"'), 1)
-        self.assertIn('class="update-available">Update app…</a>', updates)
+        self.assertNotIn('href="/updates"', updates)
         self.assertIn("Check for stable updates", updates)
         server.update_available = False
         editor = post(

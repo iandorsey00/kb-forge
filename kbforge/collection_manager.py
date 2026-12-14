@@ -133,6 +133,18 @@ class CollectionWorkspaces:
         except (OSError, RuntimeError, ValueError, TypeError):
             return self.memory_recent
 
+    def last_collection(self):
+        entries = self.recent()
+        if entries:
+            try:
+                repo = Repository(self.scoped(absolute_path(entries[0]["path"])))
+                require_clean(repo.path("registry"))
+                backup_schedule(repo)
+                return repo
+            except (OSError, RuntimeError, ValueError):
+                pass
+        return None
+
     def remember(self, repo):
         rows = [row for row in self.recent() if os.path.normcase(row["path"]) != os.path.normcase(str(repo.root))]
         name = repo.config.get("workspace", {}).get("name") or repo.config["branding"]["name"]

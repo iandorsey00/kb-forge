@@ -41,7 +41,7 @@ python3 -m kbforge demo-work
 
 ### 体验演示流程
 
-1. 打开 **New article**（新建文章）。选择 **Procedure**（操作规程），将来源保持为 **New article**，填写标题和负责人。展开 **Additional details**（其他详细信息），设置未来的复审日期，再添加一个便于搜索的标签，例如 `demo-cable`。点击 **Create draft**（创建草稿）。在刚复制的演示资料中，新文章编号为 `FIELD-000005`。
+1. 打开 **Create → New article**（新建 → 新建文章）。选择 **Procedure**（操作规程），将来源保持为 **New article**，填写标题和负责人。展开 **Additional details**（其他详细信息），设置未来的复审日期，再添加一个便于搜索的标签，例如 `demo-cable`。点击 **Create draft**（创建草稿）。在刚复制的演示资料中，新文章编号为 `FIELD-000005`。
 2. 在 **Purpose**（目的）和 **Steps**（操作步骤）下填写正文。使用 **Split**（分屏）可边写边查看 Markdown 的渲染效果。将光标移到需要插入图片的上一行，在 **Images**（图片）中选择 PNG、JPEG 或 SVG 图片并填写描述，再点击 **Insert images**（插入图片）。最后点击 **Save changes**（保存更改），一并保存正文和图片引用。
 3. 在 **Catalog**（目录）中搜索 `demo-cable`。打开文章，检查品牌样式和图片。通过 **Validation**（校验）查找问题。演示资料中的练习草稿故意缺少负责人、必要章节和图片，且已超过复审日期。
 4. 点击 **Publish**（发布），然后选择 **Open branded PDF**（打开品牌 PDF）在新标签页中预览，或选择 **Download PDF**（下载 PDF）保存为 `<编号> <标题>.pdf`。如未显示按钮，请按下文安装 PDF 支持。可打开 `FIELD-000001` 的中文版，检查汉字和截图是否清晰。
@@ -105,7 +105,7 @@ python3 -m kbforge ../collections --backup-all-collections --output ../collectio
 
 ### 更新应用
 
-使用 **Updates → Check for stable updates**（检查稳定更新）查看可用的稳定版本、依赖或知识库规范的变化及浏览器草稿提示。请在所有已连接的设备上保存编辑，等待导入或备份结束，勾选确认后选择 **Install stable update**（安装稳定更新）。程序会在启动时及每隔 15 分钟执行一次后台检查。
+使用 **Settings → Updates → Check for stable updates**（设置 → 更新 → 检查稳定更新）查看可用的稳定版本、依赖或知识库规范的变化及浏览器草稿提示。请在所有已连接的设备上保存编辑，等待导入或备份结束，勾选确认后选择 **Install stable update**（安装稳定更新）。程序会在启动时及每隔 15 分钟执行一次后台检查。
 
 更新器仅以 Git 快进方式安装当前上游分支中的稳定标签 `vX.Y.Z`。未发布提交和候选版本需要通过独立检出目录进行测试。若本地文件或提交阻止更新，可使用 `git status --short` 检查并妥善保留编辑后再试。
 
@@ -115,7 +115,7 @@ python3 -m kbforge ../collections --backup-all-collections --output ../collectio
 
 ### 管理本机知识库
 
-运行 `python -m kbforge --collections` 可从浏览器创建或打开知识库。已打开本机工作区时，选择 **Collections**（知识库）可查看设置、备份和最近列表。打开其他知识库后，原标签页仍对应原知识库。参阅[知识库管理指南和第三阶段计划](docs/phase-3.zh-CN.md)。
+运行 `python -m kbforge` 可重新打开上次使用且仍可访问的本机知识库。首次运行或无法打开该知识库时，程序会显示知识库管理器。运行 `python -m kbforge --collections` 可直接进入管理器。已打开本机工作区时，从 **Settings**（设置）可管理知识库、打开其他知识库、备份或恢复。其他标签页仍对应各自的知识库。参阅[知识库管理指南和第三阶段计划](docs/phase-3.zh-CN.md)。
 
 ### 创建空白知识库
 

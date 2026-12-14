@@ -1,6 +1,137 @@
 const selectedCollection = document.querySelector("[data-open-collection]");
 if (selectedCollection) window.location.replace(selectedCollection.href);
 
+const settingsForm = document.querySelector("[data-settings-form]");
+if (settingsForm) {
+    const groups = [...settingsForm.querySelectorAll("[data-setting-rows]")];
+    function wireSettingRow(row) {
+        const remove = row.querySelector("[data-setting-remove]");
+        remove.hidden = false;
+        remove.addEventListener("click", () => {
+            const add = row.closest("[data-setting-rows]").querySelector("[data-setting-add]");
+            row.remove();
+            add.focus();
+        });
+        const type = row.querySelector('[data-setting-field="type"]');
+        if (!type) return;
+        let value = row.querySelector('[data-setting-field="default"]');
+        function configureDefault() {
+            const previous = value.value;
+            const control = document.createElement(type.value === "boolean" ? "select" : "input");
+            control.dataset.settingField = "default";
+            if (type.value === "boolean") {
+                for (const [label, key] of [["No default", ""], ["Yes", "true"], ["No", "false"]]) {
+                    control.add(new Option(label, key));
+                }
+                control.value = ["true", "false"].includes(previous) ? previous : "";
+            } else {
+                control.type = "text";
+                control.inputMode = type.value === "integer" ? "numeric" : "text";
+                control.value = previous;
+            }
+            value.replaceWith(control);
+            value = control;
+        }
+        type.addEventListener("input", configureDefault);
+        configureDefault();
+    }
+    for (const group of groups) {
+        for (const row of group.querySelectorAll("[data-setting-row]")) wireSettingRow(row);
+        const add = group.querySelector("[data-setting-add]");
+        add.hidden = false;
+        add.addEventListener("click", () => {
+            const row = group.querySelector("template").content.firstElementChild.cloneNode(true);
+            group.querySelector("[data-setting-list]").append(row);
+            wireSettingRow(row);
+            row.querySelector("input").focus();
+        });
+    }
+    for (const picker of settingsForm.querySelectorAll("[data-color-for]")) {
+        picker.hidden = false;
+        picker.addEventListener("input", () => {
+            settingsForm.elements[picker.dataset.colorFor].value = picker.value;
+        });
+    }
+    settingsForm.addEventListener("submit", () => {
+        const payload = Object.fromEntries(groups.map(group => [
+            group.dataset.settingRows,
+            [...group.querySelectorAll("[data-setting-row]")].map(row => ({
+                original: row.dataset.originalKey,
+                ...Object.fromEntries([...row.querySelectorAll("[data-setting-field]")]
+                    .map(control => [control.dataset.settingField, control.value]))
+            }))
+        ]));
+        settingsForm.elements.settings_rows.value = JSON.stringify(payload);
+    });
+}
+
+const restoreForm = document.querySelector("[data-restore-form]");
+const restoreDialog = document.querySelector("[data-restore-dialog]");
+if (restoreForm && typeof restoreDialog?.showModal === "function") {
+    const locationLabel = restoreDialog.querySelector("[data-restore-location]");
+    const entries = restoreDialog.querySelector("[data-restore-entries]");
+    const up = restoreDialog.querySelector("[data-restore-up]");
+    const select = restoreDialog.querySelector("[data-restore-select]");
+    let mode, current, request;
+
+    function choose(path) {
+        restoreForm.elements[mode].value = path;
+        restoreDialog.close();
+    }
+
+    async function browse(folder = "") {
+        request?.abort();
+        const pending = new AbortController();
+        request = pending;
+        locationLabel.textContent = "Loading folders…";
+        if (restoreDialog.open) locationLabel.focus();
+        entries.replaceChildren();
+        up.disabled = select.disabled = true;
+        try {
+            const body = new URLSearchParams({_token: restoreForm.elements._token.value, mode, folder});
+            const response = await fetch("/restore-chooser", {
+                method: "POST", body, headers: {Accept: "text/plain"}, signal: pending.signal
+            });
+            if (!response.ok) throw new Error(await response.text());
+            const result = await response.json();
+            if (pending.signal.aborted) return;
+            current = result;
+            locationLabel.textContent = result.folder + (result.truncated ? " · First 500 matching entries" : "");
+            up.disabled = !result.parent;
+            select.disabled = false;
+            for (const entry of result.entries) {
+                const row = document.createElement("li");
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = "secondary";
+                button.textContent = entry.name + (entry.directory ? "/" : "");
+                button.addEventListener("click", () => entry.directory ? browse(entry.path) : choose(entry.path));
+                row.append(button);
+                entries.append(row);
+            }
+            if (!result.entries.length) locationLabel.textContent += " · No matching entries";
+        } catch (error) {
+            if (!pending.signal.aborted) locationLabel.textContent = error.message;
+        }
+    }
+
+    up.addEventListener("click", () => browse(current.parent));
+    select.addEventListener("click", () => choose(current.folder));
+    restoreDialog.addEventListener("close", () => {
+        if (!restoreDialog.open) request?.abort();
+    });
+    for (const button of restoreForm.querySelectorAll("[data-restore-choose]")) {
+        button.hidden = false;
+        button.addEventListener("click", () => {
+            mode = button.dataset.restoreChoose;
+            select.hidden = mode !== "parent";
+            restoreDialog.querySelector("h2").textContent = mode === "parent" ? "Choose destination parent" : "Choose backup ZIP";
+            restoreDialog.showModal();
+            browse(mode === "parent" ? restoreForm.elements.parent.value : "");
+        });
+    }
+}
+
 const restart = document.querySelector("[data-restart-ticket]");
 if (restart) {
     const deadline = Date.now() + 180000;
@@ -9,8 +140,8 @@ if (restart) {
             const response = await fetch("/restart-status?" + new URLSearchParams({ticket: restart.dataset.restartTicket}),
                 {signal: AbortSignal.timeout(4000)});
             const outcome = await response.json();
+            if (outcome.message && restart.textContent !== outcome.message) restart.textContent = outcome.message;
             if (outcome.status !== "waiting") {
-                restart.textContent = outcome.message;
                 if (outcome.status === "ready" || outcome.status === "restored") {
                     try { sessionStorage.setItem("kbforge-restart-outcome", outcome.message); } catch { /* Optional. */ }
                     window.location.replace(restart.dataset.return);

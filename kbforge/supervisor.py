@@ -1,6 +1,6 @@
 """Opt-in local launcher for verified replacement and rollback of a Git installation."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from argparse import ArgumentParser
 from hashlib import sha256
 import json
@@ -15,7 +15,7 @@ from threading import Event, Thread
 from time import monotonic, sleep, time
 from urllib.request import ProxyHandler, Request, build_opener
 
-from .collection_manager import outside_checkout
+from .collection_manager import CollectionWorkspaces, outside_checkout
 from .local_settings import user_config_directory
 from .repository import read_mapping, write_json
 from .update import SOURCE_ROOT, git, stable_update
@@ -110,6 +110,11 @@ class ChildSession:
             return None
         return record(self.directory / f"outcome-{ticket}.json")
 
+    def progress(self, ticket):
+        if not TICKET.fullmatch(ticket):
+            return None
+        return record(self.directory / f"progress-{ticket}.json")
+
 
 class Launcher:
     def __init__(self, source, state, control, args):
@@ -125,12 +130,29 @@ class Launcher:
     def version_root(self, revision):
         if not REVISION.fullmatch(revision):
             raise ValueError("The saved application revision is invalid.")
-        versions = self.state / "versions"
-        versions.mkdir(exist_ok=True)
-        root = versions / revision
+        legacy = self.state / "versions" / revision
+        # Compact path components keep the working directory usable on Windows.
+        # The revision check below still uses the full commit ID.
+        root = legacy if legacy.exists() or legacy.is_symlink() else (
+            self.state.parent / "versions" / self.state.name[:20] / revision[:16]
+        )
+        if root.resolve() != root:
+            raise ValueError("The saved application directory must be a regular checkout.")
+        if os.name == "nt" and len(str(root).encode("utf-16-le")) // 2 >= 260:
+            raise ValueError("The application checkout path is too long for Git on Windows. "
+                             "Use a shorter supervisor folder or update manually.")
         if not root.exists():
-            git(self.source, "worktree", "add", "--detach", str(root), revision, timeout=90)
-        if root.resolve() != root or git(root, "rev-parse", "HEAD") != revision:
+            root.parent.mkdir(parents=True, exist_ok=True)
+            # Git's implicit checkout passes the absolute worktree .git path as
+            # GIT_DIR. Git for Windows rejects long values even with core.longpaths.
+            git(self.source, "worktree", "add", "--no-checkout", "--detach", str(root), revision, timeout=90)
+            try:
+                git(root, "reset", "--hard", revision, timeout=90)
+            except (OSError, ValueError):
+                with suppress(OSError, ValueError):
+                    git(self.source, "worktree", "remove", "--force", str(root), timeout=90)
+                raise
+        if git(root, "rev-parse", "HEAD") != revision:
             raise ValueError("The saved application directory does not match its verified revision.")
         if git(root, "status", "--porcelain", "--untracked-files=all"):
             raise ValueError("The saved application directory contains local edits. Restore a clean checkout to continue.")
@@ -192,10 +214,17 @@ class Launcher:
     def outcome(self, ticket, status, message, version=""):
         write_json(self.control / f"outcome-{ticket}.json",
                    {"status": status, "message": message, "version": version})
+        with suppress(OSError):
+            (self.control / f"progress-{ticket}.json").unlink(missing_ok=True)
+
+    def progress(self, ticket, message):
+        with suppress(OSError):
+            write_json(self.control / f"progress-{ticket}.json", {"status": "waiting", "message": message})
 
     def switch(self, root, revision, request):
         ticket = request["ticket"]
         workspaces = request["workspaces"]
+        self.progress(ticket, "Checking the selected release and preparing its application files.")
         try:
             release = stable_update(self.source, installed=revision)
             if not release or release.target != request["target"]:
@@ -207,6 +236,7 @@ class Launcher:
         except (OSError, ValueError) as error:
             self.outcome(ticket, "failed", f"Update preparation failed. The current workspace is still running. {error}")
             return root, revision
+        self.progress(ticket, "Restarting KB Forge and checking each open collection. The browser will reconnect automatically.")
         self.shutdown()
         previous_selection = record(self.installed_file)
         try:
@@ -214,6 +244,7 @@ class Launcher:
             write_json(self.installed_file, {"revision": release.target, "previous": revision, "version": release.tag})
             self.activate()
         except (OSError, ValueError) as error:
+            self.progress(ticket, "The update could not be verified. Restarting the previous version.")
             self.shutdown()
             try:
                 if previous_selection is None:
@@ -303,5 +334,9 @@ def launcher_cli(argv, *, rollback=False):
         parser.error("Choose a collection path or --collections.")
     if not 0 <= args.port <= 65535:
         parser.error("Use a port from 0 to 65535.")
-    selection = str(args.collection.resolve()) if args.collection else "--collections"
+    selection = args.collection
+    if selection is None and not args.collections:
+        recent = CollectionWorkspaces(None, scope=os.environ.get("KBFORGE_COLLECTION_SCOPE")).last_collection()
+        selection = recent.root if recent else None
+    selection = str(selection.resolve()) if selection else "--collections"
     return launch([selection, "--port", str(args.port)], rollback=rollback)

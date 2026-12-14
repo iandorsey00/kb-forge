@@ -1,6 +1,6 @@
 """Run and record isolated KB Forge acceptance checks.
 
-Use an output directory outside the Git checkout. See docs/acceptance-v0.18-rc1.md.
+Use an output directory outside the Git checkout. See docs/acceptance-v0.18-rc2.md.
 """
 from argparse import ArgumentParser
 from collections import Counter
@@ -51,7 +51,7 @@ from test_collection_manager import CollectionManagerTest
 from test_governance import GovernanceTest
 from test_import_lifecycle import ImportLifecycleTest
 from test_site_release import SiteReleaseTest
-from test_supervisor import SupervisedFixture, SupervisorTest
+from test_supervisor import SupervisorTest, assisted_update_fixture
 
 BROWSER_CHECKS = (
     "test_revision_preview_related_chips_and_translation",
@@ -75,14 +75,14 @@ BROWSER_CHECKS = (
 )
 
 WALKTHROUGHS = (
-    ("collections", "Switch between collections", "/collections",
-     "Open Collections in a second tab and select the other fictional collection. Judge how easily you can tell the two tabs apart and return to the original collection.",
-     "The tab titles, collection names, and paths make it clear which collection you are using."),
+    ("collections", "Find your way around the collection", "/catalog",
+     "Find New article and Import article under Create. Open Settings, then open the collection manager and select the other fictional collection in a second tab.",
+     "The navigation makes common tasks easy to find. The tab and header identify each collection, and its folder is available from Settings."),
     ("settings", "Preview settings and recovery", "/collection-settings",
-     "Preview a review interval change in Advanced settings. Under Collections → Backups, try a restore preview with the prepared ZIP and a new folder next to it. Judge how clearly each preview explains the next action.",
-     "The previews make the proposed change and its confirmation easy to understand."),
+     "Preview a change to the suggested review interval. Go to Settings → Restore a collection from a backup. Browse for the prepared ZIP, choose its parent folder, and preview the new collection folder. Stop at the previews.",
+     "The settings preview shows the previous and proposed values. The restore preview explains where KB Forge will create the new folder."),
     ("update", "Rehearse an update", "/catalog",
-     "Prepare the update rehearsal and open it in a separate window. From the catalog, follow Updates and confirm the fictional release. Judge the clarity of confirmation, restart progress, and the return to the catalog.",
+     "Prepare the update rehearsal and open it in a separate window. From the catalog, follow Settings → Updates and confirm the fictional release. Wait for the tab to reconnect to the catalog.",
      "You can tell what you are confirming, when the workspace is ready again, and which version is running."),
 )
 
@@ -424,15 +424,8 @@ def assisted_workspace(output, report, *, frame_origin=""):
 def update_rehearsal(output):
     if not shutil.which("git"):
         raise ValueError("Install Git to prepare the isolated update rehearsal.")
-    with TemporaryDirectory(prefix=".update-rehearsal-", dir=output) as temporary:
-        fixture = SupervisedFixture(Path(temporary))
-        try:
-            base = fixture.start()
-            fixture.open_second()
-            fixture.release()
-            yield base
-        finally:
-            fixture.close()
+    with assisted_update_fixture(output) as (fixture, _, _):
+        yield fixture.base
 
 
 def assisted(output, report, open_browser):

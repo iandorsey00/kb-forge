@@ -1,7 +1,7 @@
 """Run confirmed updates and rollback against disposable Git releases over loopback."""
 
 from base64 import urlsafe_b64encode
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 import json
 import os
@@ -136,6 +136,27 @@ class SupervisedFixture:
                 self.process.terminate()
                 self.process.wait(timeout=10)
         self.stack.close()
+
+
+@contextmanager
+def assisted_update_fixture(output):
+    """Use the graphical rehearsal's checkout and state layout under a long report path."""
+    with TemporaryDirectory(prefix=".update-rehearsal-", dir=output) as temporary:
+        root = Path(temporary).resolve()
+        # Match a Windows acceptance output nested below a user profile. Keep
+        # individual components short and include spaces without shell quoting.
+        nested = root / "Windows rehearsal with spaces"
+        while len(os.fsencode(nested)) < 146:
+            nested /= "Fictional acceptance output"
+        nested.mkdir(parents=True)
+        fixture = SupervisedFixture(nested)
+        try:
+            fixture.start()
+            second = fixture.open_second()
+            target = fixture.release()
+            yield fixture, second, target
+        finally:
+            fixture.close()
 
 
 @unittest.skipUnless(shutil.which("git") and shutil.which("pandoc"), "Install Git and Pandoc.")
