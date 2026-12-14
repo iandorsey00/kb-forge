@@ -1,5 +1,21 @@
 # Changelog · 更新日志
 
+## v0.18.0 · Stable release · 稳定版
+
+- Simplified workspace navigation around the collection name, Catalog, Create, Search, and Settings. A local launch can reopen the last collection, and each open collection keeps its own workspace and drafts.
+- Added collection settings with before-and-after previews, verified collection backups, and restoration into a new folder selected on the host.
+- Added an optional supervised launcher for stable updates, verified restart and browser reconnection, and application rollback. The launcher uses shorter staged checkout paths on Windows.
+- Added a local recovery download for unsaved Markdown and edited fields when draft storage fails or the editor form is stale. Saving remains explicit and revision checks still apply.
+- Existing v0.17.0 collections open without a required migration. Preserve the existing launch configuration and verify a backup before upgrading. See the [Windows upgrade and rollback guide](docs/upgrade-v0.18-windows.md).
+
+### 简体中文
+
+- 工作区导航以知识库名称、目录、新建、搜索和设置为中心。本机启动可以重新打开上次使用的知识库。各已打开的知识库保留独立工作区和草稿。
+- 新增知识库设置的前后值预览、可验证的知识库备份，以及在主机上选择父文件夹并恢复到新文件夹的流程。
+- 新增可选的受监控启动器，支持稳定版更新、验证重启和浏览器重连，以及应用回滚。在 Windows 上使用更短的暂存工作副本路径。
+- 草稿存储失败或编辑表单过期时，可将未保存的 Markdown 和已更改字段下载到本机。保存仍需显式操作，修订检查仍然有效。
+- 现有 v0.17.0 知识库可直接打开，无需迁移。升级前请保留现有启动配置并验证备份。参阅 [Windows 升级与回滚指南](docs/upgrade-v0.18-windows.zh-CN.md)。
+
 ## v0.18.0-rc.3 · 候选版
 
 - Download a local recovery copy of the live Markdown and edited fields when the browser cannot store the draft or the saved revision or editor form is stale.
