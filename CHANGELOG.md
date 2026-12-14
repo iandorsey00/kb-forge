@@ -1,5 +1,15 @@
 # Changelog · 更新日志
 
+## v0.18.0-rc.3 · 候选版
+
+- Download a local recovery copy of the live Markdown and edited fields when the browser cannot store the draft or the saved revision or editor form is stale.
+- Open the latest editor in a separate tab to review the saved article. Saving remains explicit and the existing revision checks still apply. RC2 assisted results carry forward for the unchanged workflows.
+
+### 简体中文
+
+- 浏览器无法存储草稿、已保存修订版发生变化或编辑表单过期时，可以下载当前 Markdown 和已修改字段的本机恢复副本。
+- 可在单独的标签页打开最新编辑器，核对已保存的文章。保存仍需显式操作，并继续执行现有修订检查。未变更流程沿用 RC2 的辅助验收结果。
+
 ## v0.18.0-rc.2 · 候选版
 
 - Simplified the workspace header to the collection name, Catalog, Create, Search, and Settings. Local launches without a collection reopen the last available selection or show the collection manager.

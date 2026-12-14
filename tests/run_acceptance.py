@@ -1,6 +1,6 @@
 """Run and record isolated KB Forge acceptance checks.
 
-Use an output directory outside the Git checkout. See docs/acceptance-v0.18-rc2.md.
+Use an output directory outside the Git checkout. See docs/acceptance-v0.18-rc3.md.
 """
 from argparse import ArgumentParser
 from collections import Counter
@@ -72,6 +72,8 @@ BROWSER_CHECKS = (
     "test_graphical_auto_log_follows_without_displacing_the_reader",
     "test_graphical_collection_manager_keeps_workspaces_separate",
     "test_supervised_update_reconnects_to_the_same_collection_page",
+    "test_download_recovery_copy_after_update_with_full_browser_storage",
+    "test_recovery_download_offered_when_a_newer_revision_blocks_save",
 )
 
 WALKTHROUGHS = (

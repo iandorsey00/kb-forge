@@ -1064,6 +1064,10 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
 </div></header>
 <p id="editor-save-error" role="alert" hidden></p>
 <p id="recovery-storage-status" class="muted" role="status" hidden></p>
+<div id="recovery-safeguard" class="actions" hidden>
+<button type="button" id="recovery-download" class="secondary">Download recovery copy</button>
+<a href="{esc(article_url(path, 'edit'))}" target="_blank" rel="noopener">Open latest editor in a new tab</a>
+</div>
 <section class="editor-card editor-recovery" id="editor-recovery" aria-labelledby="recovery-title" hidden>
 <h2 id="recovery-title">Recover unsaved edits</h2>
 <label>Saved draft <select id="recovery-drafts"></select></label>
@@ -1078,7 +1082,8 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
 </section>
 <div class="editor-layout">
 <form id="{form_id}" method="post" action="{esc(article_url(path, "edit"))}"
-data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}">
+data-preview="{esc(article_url(path, "preview"))}" data-draft-key="{draft_key}"
+data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-revision="{esc(metadata.get("revision", ""))}">
 {self.form_token()}<input type="hidden" name="fingerprint" value="{fingerprint}">
 <section class="editor-card editor-composer" aria-labelledby="editor-content-title">
 <div class="editor-card-header">

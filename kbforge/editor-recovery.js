@@ -10,6 +10,7 @@ function setupDraftRecovery(form) {
     const reviewBody = document.querySelector("#recovery-body");
     const reviewFields = document.querySelector("#recovery-fields");
     const storageStatus = document.querySelector("#recovery-storage-status");
+    const safeguard = document.querySelector("#recovery-safeguard");
     const snapshot = () => Object.fromEntries(
         [...new FormData(form)].filter(([name]) => !["_token", "fingerprint", "classification_format"].includes(name))
     );
@@ -23,6 +24,49 @@ function setupDraftRecovery(form) {
     let copies = new Map();
     let timer;
     let pending = false;
+    let storageFailed = false;
+    let saveBlocked = false;
+
+    function editedFields(fields) {
+        return Object.fromEntries(Object.entries(fields).filter(([name, value]) => value !== initial[name]));
+    }
+
+    function showSafeguard() {
+        safeguard.hidden = !storageFailed && !saveBlocked;
+    }
+
+    document.querySelector("#recovery-download").addEventListener("click", () => {
+        const fields = snapshot();
+        const edits = editedFields(fields);
+        delete edits.body;
+        for (const [name, value] of Object.entries(edits)) {
+            if (form.elements.namedItem(name).closest(".classification-field:not([data-single])")) {
+                edits[name] = decodeClassificationValues(value);
+            }
+        }
+        const {articleId, language, revision} = form.dataset;
+        const copy = [
+            "KB Forge recovery copy",
+            `Article: ${articleId} (${language})`,
+            `Revision when opened: ${revision}`,
+            "Review the current edition in a fresh editor before copying these edits.",
+            "",
+            "Edited fields:",
+            JSON.stringify(edits, null, 2),
+            "",
+            "Draft Markdown:",
+            "",
+            fields.body,
+        ].join("\n");
+        const url = URL.createObjectURL(new Blob([copy], {type: "text/plain;charset=utf-8"}));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `${articleId}-${language}-recovery.txt`;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
 
     function storageMessage(message) {
         storageStatus.textContent = message;
@@ -32,9 +76,7 @@ function setupDraftRecovery(form) {
     function checkpoint() {
         clearTimeout(timer);
         if (!pending) return true;
-        const fields = Object.fromEntries(
-            Object.entries(snapshot()).filter(([name, value]) => value !== initial[name])
-        );
+        const fields = editedFields(snapshot());
         try {
             if (Object.keys(fields).length) {
                 localStorage.setItem(key, JSON.stringify({base, fields, updated: Date.now()}));
@@ -44,9 +86,13 @@ function setupDraftRecovery(form) {
                 storageMessage("");
             }
             pending = false;
+            storageFailed = false;
+            showSafeguard();
             return true;
         } catch {
-            storageMessage("Could not store a recovery copy. Save or copy your edits before leaving.");
+            storageFailed = true;
+            storageMessage("Could not store a recovery copy. Download your edits before reloading or closing this tab.");
+            showSafeguard();
             return false;
         }
     }
@@ -157,6 +203,10 @@ function setupDraftRecovery(form) {
             timer = setTimeout(checkpoint, 400);
         },
         checkpoint,
+        blockedSave() {
+            saveBlocked = true;
+            showSafeguard();
+        },
         saved() {
             clearTimeout(timer);
             pending = false;

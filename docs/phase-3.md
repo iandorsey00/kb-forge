@@ -44,9 +44,21 @@ Updates with dependency changes require manual preparation. Ordinary CLI launche
 
 Browser tests cover switching, settings, backup, restore, stale forms, and browser reconnection. For a single assisted session, use the [Milestone A acceptance guide](acceptance-v0.18-rc2.md). The optional runner keeps its HTTP UI and evidence export separate from KB Forge-specific test selection and fixture preparation in `tests/run_acceptance.py`.
 
+Windows acceptance of RC2 (`210723d`) passed 50 of 50 automated checks and 3 of 3 assisted checks. The reported result was `acceptance_complete: true`, with evidence ZIP integrity and candidate identity verified.
+
+Two usability ideas remain open for the audit. Evaluate placing **Settings** next to **Catalog**. Investigate native file selection for locally hosted workspaces while keeping client-local files distinct from server-side paths in remote deployments. Neither item requires another release candidate on its own.
+
 The Intel macOS verification of the first Milestone A commit timed out in the PDF-enabled publication preflight and the Mermaid/SVG split preview. Standalone rendering and browser reconnection passed. The hosted matrix now runs acceptance even when regression tests fail. Trusted branch runs retain the structured reports and timing diagnostics for seven days. The diagnostics distinguish Chrome startup, the browser response, publication validation and export, PDF font and layout work, and the separate diagram renderer. They omit request contents, session values, collection paths, and raw browser logs.
 
 The next Intel macOS run passed both checks. Cold PDF-enabled preflight took 108.3 seconds, including 105.6 seconds registering two variable font faces. Warm preflight took 2.4 seconds. The cold registration cost is a known optimization opportunity. Track cold and warm timings separately and preserve bilingual font coverage and PDF fidelity when evaluating changes.
+
+### Pre-stable unsaved-work check
+
+The RC2 check used disposable collections with Chromium on Linux. An active editor in a separate browser profile held a supervised update. After suspending the editors until their activity leases expired, the update tab reconnected and the open editors kept their unsaved Markdown and titles. Reloading each editor at the original address exposed its own browser's recovery copy. An ordinary workspace allowed the update while other editors were active. A manual restart at the same address preserved checkpointed edits in both profiles. Recovery filled the editor without writing the article.
+
+A simulated browser storage quota failure left the newest edits only in the open tab. After restart, the server rejected that tab's old form and told the user to reload. Reloading lost the edits that had no recovery copy. When a newer revision had been saved, the server rejected a stale save and the reopened editor offered the older recovery copy for review only.
+
+RC3 adds **Download recovery copy** for editors that cannot store a draft or whose form or base revision is stale. It exports the live Markdown and edited fields locally without form tokens. Authors can open the latest editor separately and reconcile changes before saving. Browser recovery remains specific to the browser profile and workspace address, and an uncheckpointed draft cannot be recovered after the browser discards the tab. See the [focused RC3 verification guide](acceptance-v0.18-rc3.md).
 
 ### Performance, interface complexity, and operational friction audit
 
@@ -54,12 +66,14 @@ Complete Milestone A acceptance before this audit and finish the audit before ex
 
 Measure the steps and keyboard interactions required for the three assisted tasks. Record where users need to identify a collection, paste paths, switch contexts, wait, or retry. Separately track catalog response, editor preview, and cold and warm publication preflight. Compare those measurements with CI queue time, provisioning, each suite, evidence handling, and retries. Keep the comprehensive release matrix and use targeted checks during development.
 
+In the two local Windows acceptance sessions, the automated portion took 155.75 seconds in RC1 (48 checks) and 285.55 seconds in RC2 (50 checks). Repeat comparable runs and inspect per-check timings, including browser startup, update rehearsal, and cold versus warm rendering. Two individual measurements cannot establish a general performance regression.
+
 | RC1 hosted verification | Dependency step | Full regression | Automated acceptance |
 | --- | ---: | ---: | ---: |
 | Windows 2022 | 42 s | 231.7 s | 144.0 s |
 | Intel macOS | 48 s | 418.7 s | 241.9 s |
 
-The successful RC1 matrix took about seven minutes on Windows and twelve on Intel macOS. The local Windows assisted session’s 155.75-second automated timing covers only the acceptance column. An earlier Intel attempt was cancelled after about 6m 43s in provisioning while Homebrew prepared Pandoc dependencies. A subsequent Intel attempt spent about 9m 36s on regression with a PDF preflight timeout, then about 5m 24s on passing acceptance. These runs explain how provisioning, cold rendering, and retries can compound. The observed jobs do not establish a single 30–45 minute application runtime. Retain the prebuilt Pandoc setup and compare first-attempt and cumulative timings in the audit. [Successful RC1 run](https://github.com/iandorsey00/kb-forge/actions/runs/48892170309) · [Provisioning attempt](https://github.com/iandorsey00/kb-forge/actions/runs/48882998090) · [Preflight timeout attempt](https://github.com/iandorsey00/kb-forge/actions/runs/48890756603)
+The successful RC1 matrix took about seven minutes on Windows and twelve on Intel macOS. An earlier Intel attempt was cancelled after about 6m 43s in provisioning while Homebrew prepared Pandoc dependencies. A subsequent Intel attempt spent about 9m 36s on regression with a PDF preflight timeout, then about 5m 24s on passing acceptance. These runs explain how provisioning, cold rendering, and retries can compound. The observed jobs do not establish a single 30–45 minute application runtime. Retain the prebuilt Pandoc setup and compare first-attempt and cumulative timings in the audit. [Successful RC1 run](https://github.com/iandorsey00/kb-forge/actions/runs/48892170309) · [Provisioning attempt](https://github.com/iandorsey00/kb-forge/actions/runs/48882998090) · [Preflight timeout attempt](https://github.com/iandorsey00/kb-forge/actions/runs/48890756603)
 
 ## Future milestones
 

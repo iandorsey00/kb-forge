@@ -1274,6 +1274,89 @@ class BrowserTest(unittest.TestCase):
                   "rendered preview of the recovered draft")
         self.assertEqual(article.read_bytes(), original)
 
+    def test_download_recovery_copy_after_update_with_full_browser_storage(self):
+        from test_supervisor import assisted_update_fixture, request
+
+        fixture, _, target = self.enterContext(assisted_update_fixture(self.root))
+        base = fixture.base
+        article = Repository(fixture.first).article_path("KB-00001", "en-US")
+        original = article.read_bytes()
+        editor_url = base + "/edit?id=KB-00001&language=en-US"
+        self.visit(editor_url, "!!document.querySelector('#editor-modes:not([hidden])')")
+        self.assertTrue(self.js("document.querySelector('#recovery-safeguard').hidden"))
+        # Reproduce a browser that could not checkpoint or report its dirty lease
+        # before an updater in another tab installed a release.
+        self.cdp("Network.enable")
+        self.cdp("Network.setBlockedURLs", urls=[base + "/editor-activity"])
+        self.js("""(() => {
+            const set = Storage.prototype.setItem;
+            Storage.prototype.setItem = function(key, value) {
+                if (key.startsWith('kbforge:draft:v1:')) {
+                    throw new DOMException('Synthetic storage quota', 'QuotaExceededError');
+                }
+                return set.call(this, key, value);
+            };
+        })()""")
+        credentials = self.js("""['fingerprint', '_token'].map(
+            name => document.querySelector('#article-editor').elements[name].value)""")
+        body = "## 未保存说明\n\nDraft text with **formatting** and a trailing newline.\n"
+        title = "Unsaved fictional troubleshooting notes"
+        self.input("#article-markdown", body)
+        self.input('[form="article-editor"][name="title"]', title)
+        self.wait(lambda: self.js("""!document.querySelector('#recovery-safeguard').hidden &&
+            document.querySelector('#recovery-storage-status').textContent.includes('Could not store')"""),
+                  "the safeguard after a failed browser checkpoint")
+        self.js("document.querySelector('#field-categories-input').closest('details').open = true")
+        self.input("#field-categories-input", "Fictional illustrations, 中文")
+        page = request(base, "/updates", fixture.updates(target))
+        outcome = fixture.outcome(page)
+        self.assertEqual((outcome["status"], outcome["version"]), ("ready", "v1.1.0"))
+        self.click("#editor-save")
+        self.wait(lambda: self.js("""document.querySelector('#editor-save-error').textContent
+            .includes('Download your edits before closing or reloading this tab')"""),
+                  "recovery instructions after the expired save")
+        fresh = self.js("""(() => {
+            const link = document.querySelector('#recovery-safeguard a');
+            return [link.href, link.target, link.rel];
+        })()""")
+        self.assertEqual(fresh, [editor_url, "_blank", "noopener"])
+        downloads = self.root / "draft downloads"
+        downloads.mkdir()
+        self.cdp("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(downloads))
+        self.assertFalse(list(downloads.iterdir()))
+        self.click("#recovery-download")
+        copy = downloads / "KB-00001-en-US-recovery.txt"
+        self.wait(copy.is_file, "the local recovery file")
+        field_text, downloaded_body = copy.read_bytes().decode("utf-8").split("\nDraft Markdown:\n\n", 1)
+        self.assertEqual(downloaded_body, body)
+        self.assertIn("Article: KB-00001 (en-US)", field_text)
+        self.assertIn("Revision when opened: 1", field_text)
+        self.assertEqual(json.loads(field_text.split("\nEdited fields:\n", 1)[1]),
+                         {"categories": ["Fictional illustrations", "中文"], "title": title})
+        for secret in (*credentials, '"_token"', '"fingerprint"', '"classification_format"'):
+            self.assertNotIn(secret, field_text)
+        self.assertEqual(self.js("location.href"), editor_url)
+        self.assertEqual(self.js("document.querySelector('#article-markdown').value"), body)
+        self.assertEqual(article.read_bytes(), original)
+
+    def test_recovery_download_offered_when_a_newer_revision_blocks_save(self):
+        article = self.repo.article_path("FIELD-000001", "en-US")
+        self.workspace("/edit?id=FIELD-000001&language=en-US", "!!document.querySelector('#editor-modes:not([hidden])')")
+        self.input("#article-markdown", "Unsaved fictional editor text.")
+        self.wait(lambda: self.js("document.querySelector('#recovery-storage-status').textContent.includes('stored')"),
+                  "the browser recovery copy")
+        self.assertTrue(self.js("document.querySelector('#recovery-safeguard').hidden"))
+        metadata, body = load_article(article)
+        save_article(article, {**metadata, "revision": metadata["revision"] + 1},
+                     body + "\nA newer saved fictional revision.\n", raw_body=True)
+        current = article.read_bytes()
+        self.click("#editor-save")
+        self.wait(lambda: self.js("""!document.querySelector('#recovery-safeguard').hidden &&
+            document.querySelector('#editor-save-error').textContent.includes('saved article changed')"""),
+                  "the safeguard after a revision conflict")
+        self.assertEqual(self.js("document.querySelector('#article-markdown').value"), "Unsaved fictional editor text.")
+        self.assertEqual(article.read_bytes(), current)
+
     def test_owner_selection_replacement_and_required_value(self):
         editor = "/edit?id=FIELD-000005&language=en-US"
         article = self.repo.article_path("FIELD-000005", "en-US")

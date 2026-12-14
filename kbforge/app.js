@@ -775,7 +775,16 @@ if (editor) {
             const message = response.headers.get("Content-Type")?.startsWith("text/plain")
                 ? await response.text() : "The server could not save this article.";
             if (!response.ok || !message.startsWith("/article?")) {
-                saveError.textContent = message + " Your draft is still in the editor.";
+                const expired = response.status === 403 || response.status === 503;
+                const stale = message.startsWith("The file changed ");
+                if (expired || stale) {
+                    recovery.blockedSave();
+                    const reason = stale ? "The saved article changed while this editor was open."
+                        : response.status === 403 ? "KB Forge could not accept this editor form." : message;
+                    saveError.textContent = reason + " Download your edits before closing or reloading this tab. Open the latest editor separately to review the current article.";
+                } else {
+                    saveError.textContent = message + " Your draft is still in the editor.";
+                }
                 saveError.hidden = false;
                 if (message.startsWith("Enter a revision note")) {
                     document.querySelector("#editor-revision").open = true;

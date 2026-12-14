@@ -144,7 +144,7 @@ To change the workspace name shown in the app and exported site navigation, set 
 
 The editor keeps recovery copies of changed Markdown and form fields in the current browser. Reopen the same edition using the same collection path, browser profile, and KB Forge address (including its port). Under **Recover unsaved edits**, choose a copy and select **Restore in editor**. If the saved edition or its fields have changed, use **Review draft contents** to copy the changes you want to keep. Only **Save changes** writes the Markdown article.
 
-Recovery copies are separate from collection backups and exports. Clearing site data can remove them. If the browser cannot store a copy, the editor shows a message. Save your edits or copy them to a safe location before closing the page.
+Recovery copies stored in the browser are separate from collection backups. Clearing site data can remove them. If the browser cannot store a copy, the form has expired, or a newer revision blocks saving, choose **Download recovery copy** before reloading or closing the tab. The text file contains the live Markdown and edited fields. Choose **Open latest editor in a new tab** to review the saved article and copy in the changes you want to keep. The download does not save the article.
 
 In **Validation**, filter by severity and use **Edit article** to open a readable edition. Links and related-article references to retired material are flagged for review. Findings in files that cannot be opened in the editor show their collection-relative paths.
 
