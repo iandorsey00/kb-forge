@@ -84,22 +84,23 @@ jobs:
           esac
           test -f "$chrome"
           printf 'KBFORGE_CHROME=%s\n' "$chrome" >> "$GITHUB_ENV"
-      - name: Run regression and automated acceptance once
+      - name: Verify synthetic failure and skip handling
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         shell: bash
         run: |
-          python -B tests/run_ci.py --output "$RUNNER_TEMP/kbforge-verification"
-      - name: Retain synthetic verification evidence
+          test "$GITHUB_REF" = refs/heads/release/verify-ci-consolidation
+          python -B tests/ci_trial_probe.py --output "$RUNNER_TEMP/kbforge-ci-probe"
+      - name: Retain synthetic probe evidence
         if: ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kb-forge-verification-${{ matrix.os }}-py${{ matrix.python }}-attempt${{ github.run_attempt }}
+          name: kb-forge-ci-probe-${{ matrix.os }}-py${{ matrix.python }}-attempt${{ github.run_attempt }}
           retention-days: 7
           if-no-files-found: warn
           path: |
-            ${{ runner.temp }}/kbforge-verification/regression/report.json
-            ${{ runner.temp }}/kbforge-verification/regression/report.md
-            ${{ runner.temp }}/kbforge-verification/regression/**/browser-diagnostics.jsonl
-            ${{ runner.temp }}/kbforge-verification/acceptance/report.json
-            ${{ runner.temp }}/kbforge-verification/acceptance/report.md
-            ${{ runner.temp }}/kbforge-verification/acceptance/artifacts/**/browser-diagnostics.jsonl
+            ${{ runner.temp }}/kbforge-ci-probe/probe-verification.json
+            ${{ runner.temp }}/kbforge-ci-probe/*/regression/report.json
+            ${{ runner.temp }}/kbforge-ci-probe/*/regression/report.md
+            ${{ runner.temp }}/kbforge-ci-probe/*/acceptance/report.json
+            ${{ runner.temp }}/kbforge-ci-probe/*/acceptance/report.md
+            ${{ runner.temp }}/kbforge-ci-probe/*/acceptance/artifacts/**/browser-diagnostics.jsonl
