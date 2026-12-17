@@ -101,15 +101,15 @@ def plan_renumber(repo, old, new, *, remember_previous=True):
 
 
 @contextmanager
-def id_operation(repo, *, allow_recovery=False):
+def id_operation(repo, *, allow_recovery=False, owner=""):
     registry = repo.path("registry")
     registry.mkdir(exist_ok=True)
-    with collection_write_lock(registry, allow_recovery=allow_recovery):
+    with collection_write_lock(registry, allow_recovery=allow_recovery, owner=owner):
         yield
 
 
 @contextmanager
-def collection_write_lock(registry, *, allow_recovery=False):
+def collection_write_lock(registry, *, allow_recovery=False, owner=""):
     from .article_changes import require_clean
 
     if not allow_recovery:
@@ -120,7 +120,9 @@ def collection_write_lock(registry, *, allow_recovery=False):
     except FileExistsError as error:
         raise ValueError("Another collection write is active. Retry after it finishes.") from error
     try:
-        os.close(descriptor)
+        with os.fdopen(descriptor, "wb") as stream:
+            if owner:
+                stream.write(owner.encode("ascii"))
         if not allow_recovery:
             require_clean(registry)
         yield

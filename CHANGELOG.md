@@ -1,5 +1,10 @@
 # Changelog · 更新日志
 
+## Unreleased · v0.19.0 development · 开发中
+
+- Added a collection-scoped DOCX batch behind Import article, with local bounded conversion, cancellation and saved review. Each draft or article update requires confirmation. [DOCX migration guide](docs/docx-migration.md)
+- 在导入文章中新增按知识库隔离的 DOCX 批次，支持本机限额转换、取消及保存审核进度。创建草稿或更新文章均需逐项确认。[DOCX 迁移指南](docs/docx-migration.zh-CN.md)
+
 ## v0.18.0 · Stable release · 稳定版
 
 - Simplified workspace navigation around the collection name, Catalog, Create, Search, and Settings. A local launch can reopen the last collection, and each open collection keeps its own workspace and drafts.

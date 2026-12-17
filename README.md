@@ -39,6 +39,8 @@ To read published articles from another computer, see [network access and shared
 
 To import a draft, open **Import article**, choose a Markdown file or ZIP, and review the proposal before confirming. From **Tools** on the home page, select the language and download the collection’s **authoring specification**. See [collection maintenance](docs/maintenance.md) for imports, trash, and recovery.
 
+For Word documents, open **Import article → Convert or resume a DOCX batch**. See the [DOCX migration guide](docs/docx-migration.md) for local conversion, saved review, and per-file confirmation.
+
 ### Try the demo
 
 1. Open **Create → New article**. Choose **Procedure**, keep **New article** as the source, enter a title and owner. Open **Additional details**, set a future review date, and enter a distinctive tag such as `demo-cable`. Select **Create draft**. On a fresh copy, the new ID is `FIELD-000005`.

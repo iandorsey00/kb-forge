@@ -109,6 +109,16 @@ def proposal_details(repo, plan, source):
 
 
 class Management:
+    def docx_page(self, values):
+        from .docx_ui import batch_page
+
+        batch_page(self, values)
+
+    def docx_action(self, values):
+        from .docx_ui import batch_action
+
+        batch_action(self, values)
+
     def import_start(self, _):
         self.page("Import article", f"""<div class="create-page"><h1>Import article</h1>
 <p>Select a Markdown file or ZIP up to 16 MiB. To import an article directory, ZIP it or use the command line.</p>
@@ -118,7 +128,8 @@ class Management:
 <input id="import-file" type="file" accept=".md,.zip" required>
 <p role="status" data-import-status></p>
 <button type="submit">Inspect source</button><a class="button secondary" href="/catalog">Cancel</a>
-<noscript><p>Enable JavaScript to upload here or use the command line.</p></noscript></form></div>""")
+<noscript><p>Enable JavaScript to upload here or use the command line.</p></noscript></form>
+<p><a href="/import/docx">Convert or resume a DOCX batch</a></p></div>""")
 
     def import_sessions(self):
         stages = self.server.__dict__.setdefault("import_sessions", {})
@@ -172,7 +183,7 @@ class Management:
                 return
             self.render_import(token, session, values)
 
-    def render_import(self, token, session, values, notice=""):
+    def render_import(self, token, session, values, notice="", *, durable=None):
         source_key = values.get("source", session.key or next(iter(session.sources)))
         if source_key not in session.sources:
             raise ValueError("Select an article from the ZIP.")
@@ -214,6 +225,8 @@ class Management:
             except (ValueError, RecursionError) as error:
                 form_errors.append((name, str(error)))
         mode = values.get("mode", session.options.get("mode", "new"))
+        if durable and mode not in ("new", "update"):
+            raise ValueError("Choose Create draft or Update existing for a converted DOCX.")
         target = values.get("update_target" if mode == "update" else "preserve_target",
                             session.options.get("target", "")).strip()
         auto_target = not session.key or source_key != session.key
@@ -241,6 +254,8 @@ class Management:
         session.options = request
         session.signature = "" if form_errors or notice else plan.signature
         session.destination_fingerprint = plan.destination_fingerprint
+        if durable:
+            durable.save(session, values, form_errors)
 
         editors = []
         scanned = [(path, metadata, body) for path, metadata, body, error in self.repo.scan() if not error]
@@ -293,6 +308,8 @@ class Management:
         candidate_order = sorted(candidates, key=lambda key: (key not in suggested_ids, key))
         candidate_options = options([("", "Select an article"), *((key, candidates[key]) for key in candidate_order)], target if mode == "update" else "")
         modes = [("new", "Import as new"), ("update", "Update existing"), ("preserve", "Preserve ID for migration")]
+        if durable:
+            modes = [("new", "Create draft"), ("update", "Update existing")]
         findings = [*plan.findings, *(("Error", file, error) for file, error in form_errors)]
         errors = sum(level == "Error" for level, _, _ in findings)
         warnings = sum(level == "Warning" for level, _, _ in findings)
@@ -318,6 +335,8 @@ class Management:
             if len(session.sources) > 1 else hidden("source", source_key)
         )
         confirm = ""
+        action = "/import/docx" if durable else "/import"
+        stage = durable.fields() if durable else hidden("stage", token)
         if session.signature and plan.permitted(separate=True):
             override = mode != "update" and bool(plan.duplicates)
             separate = checkbox("separate", "Authorize a separate copy despite the duplicate findings",
@@ -326,8 +345,10 @@ class Management:
                       "update": ("Apply article update", "Confirm this update to the saved article"),
                       "preserve": ("Import with preserved ID", "Confirm this migration and ID")}
             button, label = labels[mode]
-            confirm = f"""<form method="post" action="/import" id="import-confirm">
-{self.form_token()}{hidden("stage", token)}{hidden("action", "confirm")}{hidden("plan_signature", session.signature)}
+            if durable and mode == "new":
+                button, label = "Create draft", "Confirm creation of this draft"
+            confirm = f"""<form method="post" action="{action}" id="import-confirm">
+{self.form_token()}{stage}{hidden("action", "confirm")}{hidden("plan_signature", session.signature)}
 {checkbox("confirm", label, control_id="import-confirm-check")}{separate}
 <button type="submit">{button}</button></form>"""
         mode_help = {
@@ -335,20 +356,26 @@ class Management:
             "update": "Retain the existing ID. Material changes advance its revision.",
             "preserve": "Retain the source ID and revision for a migration or restoration.",
         }
-        self.page("Preview import", f"""<nav class="editor-breadcrumb" aria-label="Breadcrumb"><a href="/import">Import article</a><span aria-hidden="true">/</span> Review</nav>
+        breadcrumb = '<a href="/import">Import article</a>' if not durable else '<a href="/import/docx">DOCX batch</a>'
+        preserve_field = f'''<fieldset class="mode-fields" data-mode-fields="preserve"{'' if mode == 'preserve' else ' disabled'}>
+<label>ID to preserve <input name="preserve_target" value="{esc(target if mode == 'preserve' else '')}" placeholder="Use the source ID"></label></fieldset>''' if not durable else ""
+        review_actions = ('<button type="submit" class="secondary" form="import-settings" name="action" value="cancel" formnovalidate>Cancel import</button>'
+                          if not durable else '<a class="button secondary" href="/import/docx">Back to batch</a>')
+        refresh = "Save review and refresh preview" if durable else "Refresh preview"
+        self.page("Preview import", f"""<nav class="editor-breadcrumb" aria-label="Breadcrumb">{breadcrumb}<span aria-hidden="true">/</span> Review</nav>
 <h1>Review import</h1>
+{durable.details() if durable else ''}
 {alert(notice, "error", role="alert") if notice else ''}
 <div class="review-layout">
 <section class="panel"><h2>Import setup</h2>
-<form method="post" action="/import" id="import-settings">
-{self.form_token()}{hidden("stage", token)}{hidden("previous_source", source_key)}
+<form method="post" action="{action}" id="import-settings">
+{self.form_token()}{stage}{hidden("previous_source", source_key)}
 {source_select}
 <label>Import mode <select name="mode">{options(modes, mode)}</select></label>
 <p class="muted" data-import-mode-help>{esc(mode_help[mode])}</p>
 <fieldset class="mode-fields" data-mode-fields="update"{'' if mode == 'update' else ' disabled'}>
 <label>Article to update <select name="update_target">{candidate_options}</select></label></fieldset>
-<fieldset class="mode-fields" data-mode-fields="preserve"{'' if mode == 'preserve' else ' disabled'}>
-<label>ID to preserve <input name="preserve_target" value="{esc(target if mode == 'preserve' else '')}" placeholder="Use the source ID"></label></fieldset>
+{preserve_field}
 {recommendation}</form></section>
 <section class="panel"><h2>Proposed result</h2>
 <strong class="review-id">{esc(plan.article_id or 'Choose an ID')}</strong>{states}
@@ -357,8 +384,8 @@ class Management:
 </section></div>
 <div class="review-actions">
 <div class="actions">
-<button type="submit" class="secondary" form="import-settings">Refresh preview</button>
-<button type="submit" class="secondary" form="import-settings" name="action" value="cancel" formnovalidate>Cancel import</button>
+<button type="submit" class="secondary" form="import-settings">{refresh}</button>
+{review_actions}
 {confirm}
 </div><p data-import-stale role="status" hidden>Settings changed. Refresh the preview to confirm these changes.</p>
 </div>

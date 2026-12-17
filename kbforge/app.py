@@ -280,7 +280,7 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
             if method == "POST":
                 # Keep form mutations tied to this server process and bound upload size.
                 size = int(self.headers.get("Content-Length", "0"))
-                limit = 24 * 1024 * 1024 if target.path == "/import" else 12 * 1024 * 1024
+                limit = 24 * 1024 * 1024 if target.path in ("/import", "/import/docx") else 12 * 1024 * 1024
                 if not 0 < size <= limit:
                     raise ValueError("The form is empty or exceeds the upload limit.")
                 if (
@@ -332,6 +332,11 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
                 ("POST", "/create"): self.create,
                 ("GET", "/import"): self.import_start,
                 ("POST", "/import"): self.import_progress,
+                ("GET", "/import/docx"): self.docx_page,
+                ("POST", "/import/docx"): self.docx_action,
+                ("GET", "/docx-import.js"): lambda _: self.send_content(
+                    Path(__file__).with_name("docx-import.js").read_bytes(), content_type="text/javascript; charset=utf-8"
+                ),
                 ("GET", "/authoring-spec"): self.download_authoring_spec,
                 ("GET", "/trash"): self.trash_index,
                 ("GET", "/history"): self.revision_history,
@@ -414,6 +419,8 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
                 back = f'<p><a href="{esc(href)}">Return to the Publication manager</a></p>'
             elif target.path.startswith("/collection"):
                 back = f'<p><a href="{esc(target.path)}">Return to the collection tool</a></p>'
+            elif target.path == "/import/docx":
+                back = '<p><a href="/import/docx">Return to the saved DOCX batch</a></p>'
             self.page(
                 "Request could not be completed",
                 f"<h1>Request could not be completed</h1><p>{esc(error)}</p>{back}",

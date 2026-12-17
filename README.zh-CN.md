@@ -39,6 +39,8 @@ python3 -m kbforge demo-work
 
 导入草稿时，打开 **Import article**（导入文章），选择 Markdown 或 ZIP，检查预览后确认。从主页工具菜单中选择语言，即可下载知识库专用的编写规范。有关导入、回收站与恢复，请参阅[知识库维护](docs/maintenance.zh-CN.md)。
 
+迁移 Word 文档时，请打开 **Import article → Convert or resume a DOCX batch**。本机转换、保存审核进度及逐个文件确认的操作请参阅 [DOCX 迁移指南](docs/docx-migration.zh-CN.md)。
+
 ### 体验演示流程
 
 1. 打开 **Create → New article**（新建 → 新建文章）。选择 **Procedure**（操作规程），将来源保持为 **New article**，填写标题和负责人。展开 **Additional details**（其他详细信息），设置未来的复审日期，再添加一个便于搜索的标签，例如 `demo-cable`。点击 **Create draft**（创建草稿）。在刚复制的演示资料中，新文章编号为 `FIELD-000005`。

@@ -469,6 +469,52 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual([path.read_bytes() for path in snapshot.glob("*/en-US.md")], [intervening])
         self.assertIn(b"Update from imported Markdown.", article.read_bytes())
 
+    def test_docx_batch_uses_the_import_interface_and_confirms_one_file(self):
+        from kbforge.docx_batches import DocxBatch
+        from test_docx_import import fictional_docx
+
+        store = DocxBatch(self.repo.root, self.root / "docx")
+        self.enterContext(patch("kbforge.docx_ui.open_batch", return_value=store))
+        first = fictional_docx(self.root / "first.docx")
+        second = fictional_docx(self.root / "second.docx", title="Redwood-2 fictional drive")
+        original = self.repo.reservations()
+        self.workspace("/import", "!!document.querySelector('a[href=\"/import/docx\"]')")
+        self.click('a[href="/import/docx"]')
+        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('#docx-files')"), "DOCX upload")
+        field = self.cdp("Runtime.evaluate", expression="document.querySelector('#docx-files')")["result"]["objectId"]
+        self.cdp("DOM.setFileInputFiles", files=[str(first), str(second)], objectId=field)
+        self.click("form[data-docx-upload] button")
+        self.wait(lambda: self.js("document.querySelectorAll('tbody tr').length === 2"), "two staged documents")
+        self.click('form:has(input[value="start"]) button')
+        self.wait(lambda: self.js("document.querySelectorAll('tbody a[href*=file]').length === 2"), "converted DOCX files", timeout=40)
+        self.assertEqual(self.repo.reservations(), original)
+        self.click('tbody a[href*="file"]')
+        self.wait(lambda: self.js("!!document.querySelector('#import-settings')"), "DOCX review")
+        self.input('[name="title_0"]', "Reviewed fictional station")
+        self.input('[name="owner_0"]', "Fictional Lab")
+        self.input('[name="type_0"]', "procedure")
+        body = self.js("document.querySelector('#import-body-0').value")
+        self.input('#import-body-0', body.replace('## Procedure', '## Steps'))
+        self.click('button[form="import-settings"]:not([name])')
+        self.wait(lambda: self.js("!!document.querySelector('#import-confirm')"), "saved DOCX review")
+        self.assertTrue(self.js("!!document.querySelector('.publication img[alt=\"Fictional signal panel\"]')"))
+        self.assertEqual(self.repo.reservations(), original)
+        self.click('a.button[href="/import/docx"]')
+        self.wait(lambda: self.js("!!Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'Resume last review')"),
+                  "saved review link")
+        self.click('.actions a[href*="file"]')
+        self.wait(lambda: self.js("document.querySelector('[name=title_0]')?.value === 'Reviewed fictional station'"), "resumed edits")
+        self.assertEqual(self.repo.reservations(), original)
+        self.click('#import-confirm [name="confirm"]')
+        self.click('#import-confirm button')
+        self.wait(lambda: self.js("document.querySelector('tbody')?.textContent.includes('Applied to FIELD-000005')"), "one confirmed draft")
+        saved = self.repo.article_path("FIELD-000005", "en-US")
+        self.assertEqual(load_article(saved)[0]["title"], "Reviewed fictional station")
+        self.assertIn("检查虚构光学状态台", load_article(saved)[1])
+        self.assertEqual(len(list((saved.parent / "assets").glob("docx-*.png"))), 1)
+        self.assertEqual(set(self.repo.reservations()) - set(original), {"FIELD-000005"})
+        self.assertEqual(self.js("document.querySelectorAll('tbody a[href*=file]').length"), 1)
+
     def test_update_preflight_warns_and_requires_confirmation(self):
         proposal = StableUpdate("a" * 40, "b" * 40, "v1.2.0", ("requirements-import.txt",), True)
         self.workspace("/settings", "!!document.querySelector('#updates-link')")
