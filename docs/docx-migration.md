@@ -1,6 +1,6 @@
 # Bulk DOCX migration
 
-Open **Create → Import article → Convert or resume a DOCX batch**. You can add up to ten `.docx` files to the collection's saved batch. KB Forge uses the local Pandoc executable on the computer running the workspace. A remote browser uploads the chosen files to that computer. Conversion requires no network service, cloud account, OCR package or additional Python or Node dependency.
+Open **Create → Import article → Convert or resume a document batch**. The collection's saved batch can hold up to ten documents. KB Forge uses the local Pandoc executable on the computer running the workspace. A remote browser uploads the chosen files to that computer. DOCX conversion works offline with Pandoc. The same batch accepts PDFs. [PDF migration guide](pdf-migration.md)
 
 1. Add the documents and select **Start queued conversions**. KB Forge processes one file at a time. A failed file reports its error in the batch.
 2. Open a converted file for review. Check its rendered article, Markdown, metadata, images, and validation and duplicate findings. Assign the collection's language, document type and owner as needed.
@@ -27,5 +27,3 @@ If content could not be recovered, the batch marks **Table content missing** and
 ## Other fidelity limits
 
 Review heading structure, lists, links, inline emphasis, bilingual text, and images. Embedded PNG, JPEG, GIF, WebP and SVG can be carried forward when Pandoc exposes a supported image. Image widths are converted to pixels or percentages, and the image keeps its intrinsic aspect ratio. Word page layout, headers, footers, comments and precise drawing placement are outside the Markdown proposal. Text boxes and embedded objects may require manual cleanup. Conversion takes the accepted text from tracked changes. Check the draft in KB Forge before publishing.
-
-This increment is for DOCX. Text-based PDF migration and scanned PDF migration with local OCR come in later Milestone B increments.

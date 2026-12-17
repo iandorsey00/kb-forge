@@ -533,6 +533,53 @@ class BrowserTest(unittest.TestCase):
                   "required table contents acknowledgment")
         self.assertEqual(set(self.repo.reservations()) - set(original), {"FIELD-000005"})
 
+    def test_pdf_batch_review_flags_scan_ocr_before_confirmation(self):
+        from kbforge.document_batches import DocumentBatch
+        from test_pdf_import import OCR_TOOLS, PDF_TOOLS, fictional_pdf, pdf_available
+
+        if not (PDF_TOOLS and OCR_TOOLS and pdf_available()):
+            self.skipTest("PDF batch review requires local Poppler and Tesseract and the fixture dependencies.")
+        store = DocumentBatch(self.repo.root, self.root / "pdf")
+        self.enterContext(patch("kbforge.document_ui.open_batch", return_value=store))
+        source = self.root / "fictional scan.pdf"
+        source.write_bytes(fictional_pdf(scanned=True))
+        original = self.repo.reservations()
+        self.workspace("/import", "!!document.querySelector('a[href=\"/import/documents\"]')")
+        self.click('a[href="/import/documents"]')
+        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('#document-files')"),
+                  "document upload")
+        field = self.cdp("Runtime.evaluate", expression="document.querySelector('#document-files')")["result"]["objectId"]
+        self.cdp("DOM.setFileInputFiles", files=[str(source)], objectId=field)
+        self.click("form[data-document-upload] button")
+        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('#document-ocr')"),
+                  "optional OCR controls for a queued PDF")
+        self.assertEqual(self.js("document.querySelector('#document-ocr').value"), "")
+        self.input("#document-ocr", "eng")
+        self.click("#document-conversion button")
+        self.wait(lambda: self.js("document.querySelector('tbody')?.textContent.includes('Check PDF conversion')"),
+                  "a flagged OCR proposal", timeout=40)
+        self.click('tbody a[href*="file"]')
+        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('#field-owner_0-input')"),
+                  "PDF proposal review")
+        self.assertIn("Local OCR (English)", self.js("document.querySelector('main').textContent"))
+        self.assertEqual(self.repo.reservations(), original)
+        self.js("document.querySelectorAll('details:has(#import-body-0)').forEach(panel => panel.open = true)")
+        self.input("#field-owner_0-input", "Fictional Lab")
+        self.input('[name="type_0"]', "procedure")
+        body = self.js("document.querySelector('#import-body-0').value")
+        self.assertIn("FICTIONAL SCANNED RELAY LABEL", body)
+        self.input("#import-body-0", "## Purpose\n\nCheck the fictional relay.\n\n## Steps\n\n" + body)
+        self.click('button[form="import-settings"]:not([name])')
+        self.wait(lambda: self.js("document.querySelector('#pdf-text-loss')?.required === true"),
+                  "required PDF conversion acknowledgment")
+        self.assertEqual(self.repo.reservations(), original)
+        self.click("#pdf-text-loss")
+        self.click('#import-confirm [name="confirm"]')
+        self.click("#import-confirm button")
+        self.wait(lambda: self.js("document.querySelector('tbody')?.textContent.includes('Applied to FIELD-000005')"),
+                  "an explicitly confirmed OCR draft")
+        self.assertEqual(set(self.repo.reservations()) - set(original), {"FIELD-000005"})
+
     def test_update_preflight_warns_and_requires_confirmation(self):
         proposal = StableUpdate("a" * 40, "b" * 40, "v1.2.0", ("requirements-import.txt",), True)
         self.workspace("/settings", "!!document.querySelector('#updates-link')")

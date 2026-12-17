@@ -39,7 +39,7 @@ python3 -m kbforge demo-work
 
 导入草稿时，打开 **Import article**（导入文章），选择 Markdown 或 ZIP，检查预览后确认。从主页工具菜单中选择语言，即可下载知识库专用的编写规范。有关导入、回收站与恢复，请参阅[知识库维护](docs/maintenance.zh-CN.md)。
 
-迁移 Word 文档时，请打开 **Import article → Convert or resume a DOCX batch**。本机转换、保存审核进度及逐个文件确认的操作请参阅 [DOCX 迁移指南](docs/docx-migration.zh-CN.md)。
+迁移 Word 文档或 PDF 时，请打开 **Import article → Convert or resume a document batch**。本机转换、可选 OCR、保存审核进度及逐个文件确认的操作请参阅 [DOCX 迁移指南](docs/docx-migration.zh-CN.md)和 [PDF 迁移指南](docs/pdf-migration.zh-CN.md)。
 
 ### 体验演示流程
 

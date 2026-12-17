@@ -84,6 +84,63 @@ jobs:
           esac
           test -f "$chrome"
           printf 'KBFORGE_CHROME=%s\n' "$chrome" >> "$GITHUB_ENV"
+      - name: Provision local PDF conversion and OCR for synthetic tests
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows)
+              choco_root="$(cygpath -u "$ChocolateyInstall")"
+              export PATH="$choco_root/bin:$PATH"
+              if ! command -v pdftotext; then
+                choco install poppler -y --no-progress
+                pdf_exe="$(find "$choco_root/lib/poppler" -iname pdftotext.exe -print -quit)"
+                test -n "$pdf_exe"
+                pdf_bin="$(dirname "$pdf_exe")"
+                export PATH="$pdf_bin:$PATH"
+                cygpath -m "$pdf_bin" >> "$GITHUB_PATH"
+              fi
+              if ! command -v tesseract; then
+                choco install tesseract -y --no-progress
+                ocr_bin="$(cygpath -u "$ProgramFiles")/Tesseract-OCR"
+                export PATH="$ocr_bin:$PATH"
+                cygpath -m "$ocr_bin" >> "$GITHUB_PATH"
+              fi
+              cygpath -m "$choco_root/bin" >> "$GITHUB_PATH"
+              ;;
+            macOS)
+              command -v pdftotext || brew install poppler
+              command -v tesseract || brew install tesseract
+              ;;
+            Linux)
+              if ! command -v pdftotext || ! command -v tesseract; then
+                sudo apt-get update -qq
+                sudo apt-get install -y -qq poppler-utils tesseract-ocr
+              fi
+              ;;
+          esac
+          for tool in pdfinfo pdftotext pdfimages pdftoppm tesseract; do command -v "$tool"; done
+          work="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || printf '%s' "$RUNNER_TEMP")"
+          model_dir="$work/pdf-test-tessdata"
+          mkdir "$model_dir"
+          model_url=https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0
+          for language in eng chi_sim; do
+            curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 --max-time 90 \
+              "$model_url/$language.traineddata" -o "$model_dir/$language.traineddata"
+          done
+          verify_sha256() {
+            if [[ "$RUNNER_OS" == macOS ]]; then shasum -a 256 -c; else sha256sum -c; fi
+          }
+          (cd "$model_dir" && verify_sha256 <<'CHECKSUMS'
+          7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  eng.traineddata
+          a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730  chi_sim.traineddata
+          CHECKSUMS
+          )
+          TESSDATA_PREFIX="$(cygpath -m "$model_dir" 2>/dev/null || printf '%s' "$model_dir")"
+          export TESSDATA_PREFIX
+          languages="$(tesseract --list-langs | tr -d '\r')"
+          grep -Fx eng <<< "$languages"
+          grep -Fx chi_sim <<< "$languages"
+          printf 'TESSDATA_PREFIX=%s\n' "$TESSDATA_PREFIX" >> "$GITHUB_ENV"
       - name: Run regression and automated acceptance once
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         shell: bash

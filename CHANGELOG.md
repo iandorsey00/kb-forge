@@ -4,6 +4,8 @@
 
 - Added a collection-scoped DOCX batch behind Import article, with local bounded conversion, cancellation and saved review. Each draft or article update requires confirmation. [DOCX migration guide](docs/docx-migration.md)
 - 在导入文章中新增按知识库隔离的 DOCX 批次，支持本机限额转换、取消及保存审核进度。创建草稿或更新文章均需逐项确认。[DOCX 迁移指南](docs/docx-migration.zh-CN.md)
+- The document batch extracts editable PDF text with page references. Optional local OCR reads scan pages, and Import review flags missing or uncertain content before confirmation. [PDF migration guide](docs/pdf-migration.md)
+- 文档批次可提取带页码的可编辑 PDF 文本。可选的本机 OCR 用于扫描页，导入审核会在确认前提示缺失或不确定的内容。[PDF 迁移指南](docs/pdf-migration.zh-CN.md)
 
 ## v0.18.0 · Stable release · 稳定版
 

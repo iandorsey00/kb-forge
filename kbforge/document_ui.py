@@ -10,9 +10,9 @@ from .document_batches import ACTIVE, RETRYABLE, DocumentBatch
 from .docx_tables import TABLE_LOSS, TABLE_PLACEHOLDER
 from .importing import (MAX_MARKDOWN, MAX_SOURCE, confirmation_record, install_import, owns_import_lock,
                         recover_import_confirmation)
-from .management import ImportSession, hidden
+from .management import ImportSession, hidden, options
 from .publishing import article_url, esc
-from .pdf_import import text_tools
+from .pdf_import import OCR_LANGUAGES, ocr_tools, text_tools
 from .repository import write_json
 from .workspace_ui import alert, checkbox
 
@@ -53,6 +53,24 @@ def action_form(handler, batch, action, label, *, key="", confirm=""):
         fields += checkbox("confirm", confirm, control_id="docx-clear-confirm", risk="override")
     return (f'<form method="post" action="{URL}">{handler.form_token()}{fields}'
             f'<button type="submit" class="secondary">{esc(label)}</button></form>')
+
+
+def conversion_form(handler, batch):
+    queued = any(item["state"] == "queued" for item in batch["items"].values())
+    eligible = [item for item in batch["items"].values() if item["state"] == "queued" or item["state"] in RETRYABLE]
+    if not eligible:
+        return ""
+    ocr = ""
+    if any(item["name"].lower().endswith(".pdf") for item in eligible):
+        selected = options(OCR_LANGUAGES.items(), batch.get("ocr_language", ""))
+        ocr = (f'<label for="document-ocr">Local OCR for PDF scan pages</label>'
+               f'<select id="document-ocr" name="ocr_language">{selected}</select>')
+        if not all(ocr_tools().values()):
+            ocr += '<p role="status">OCR requires local Tesseract and Poppler’s pdftoppm on the workspace host.</p>'
+    start = '<button type="submit" class="secondary">Start queued conversions</button>' if queued else ""
+    return (f'<form id="document-conversion" method="post" action="{URL}">'
+            f'{handler.form_token()}{hidden("batch", batch["id"])}{hidden("action", "start")}'
+            f'{ocr}{start}</form>')
 
 
 def batch_page(handler, values):
@@ -97,7 +115,8 @@ def render_batch(handler, store, batch, *, watch=False):
                     label = "Check PDF conversion"
                 control = f'<a href="{esc(batch_url(batch, key))}">Review</a>'
             elif state in RETRYABLE:
-                control = action_form(handler, batch, "retry", "Retry file", key=key)
+                control = (f'<button type="submit" class="secondary" form="document-conversion" '
+                           f'name="retry" value="{esc(key)}">Retry file</button>')
             elif state in ("queued", "running"):
                 control = action_form(handler, batch, "cancel", "Cancel file", key=key)
             else:
@@ -107,8 +126,7 @@ def render_batch(handler, store, batch, *, watch=False):
         if key := batch.get("selected"):
             if items[key]["state"] == "ready" and not store.receipt(batch, key).exists():
                 controls += f'<a class="button secondary" href="{esc(batch_url(batch, key))}">Resume last review</a>'
-        if any(item["state"] == "queued" for item in items.values()):
-            controls += action_form(handler, batch, "start", "Start queued conversions")
+        controls += conversion_form(handler, batch)
         if active or any(item["state"] == "queued" for item in items.values()):
             controls += action_form(handler, batch, "cancel", "Cancel pending conversions")
         if not active:
@@ -260,7 +278,8 @@ def batch_action(handler, values):
     batch = store.collection_batch(batch_id)
     if action in ("start", "retry"):
         store.mark_interrupted()
-        store.start(batch_id, key if action == "retry" else "")
+        store.start(batch_id, values.get("retry", key if action == "retry" else ""),
+                    ocr_language=values.get("ocr_language"))
         handler.redirect(batch_url(batch, watch=True))
         return
     if action == "cancel":

@@ -39,7 +39,7 @@ To read published articles from another computer, see [network access and shared
 
 To import a draft, open **Import article**, choose a Markdown file or ZIP, and review the proposal before confirming. From **Tools** on the home page, select the language and download the collection’s **authoring specification**. See [collection maintenance](docs/maintenance.md) for imports, trash, and recovery.
 
-For Word documents, open **Import article → Convert or resume a DOCX batch**. See the [DOCX migration guide](docs/docx-migration.md) for local conversion, saved review, and per-file confirmation.
+For Word documents and PDFs, open **Import article → Convert or resume a document batch**. The [DOCX migration guide](docs/docx-migration.md) and [PDF migration guide](docs/pdf-migration.md) cover local conversion, optional OCR, saved review, and per-file confirmation.
 
 ### Try the demo
 

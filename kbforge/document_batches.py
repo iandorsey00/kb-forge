@@ -151,7 +151,9 @@ class DocumentBatch:
             pass
         return batch
 
-    def start(self, batch_id, retry=""):
+    def start(self, batch_id, retry="", *, ocr_language=None):
+        from .pdf_import import OCR_LANGUAGES
+
         program = converter_path()
         with ExitStack() as leases:
             leases.enter_context(local_process_lock(self.profile / "conversion.lock", BUSY))
@@ -169,11 +171,16 @@ class DocumentBatch:
                     raise ValueError("Add documents or retry an interrupted conversion.")
                 if program is None and all(Path(item["name"]).suffix.lower() == ".docx" for item in queued):
                     raise ValueError("Local Pandoc is unavailable. Install a compatible Pandoc and try again.")
+                if ocr_language is None:
+                    ocr_language = batch.get("ocr_language", "")
+                if ocr_language not in OCR_LANGUAGES:
+                    raise ValueError("Choose a supported local OCR language.")
+                batch["ocr_language"] = ocr_language
                 if retry:
                     batch["items"][retry]["state"] = "queued"
-                    self.save(batch)
+                self.save(batch)
             owned = leases.pop_all()
-            worker = Thread(target=self.work, args=(owned, batch_id, program, retry),
+            worker = Thread(target=self.work, args=(owned, batch_id, program, retry, ocr_language),
                             name="kbforge-document-conversion", daemon=True)
             try:
                 worker.start()
@@ -205,7 +212,7 @@ class DocumentBatch:
             shutil.rmtree(self.directory / batch_id)
             self.manifest.unlink()
 
-    def work(self, leases, batch_id, program, retry):
+    def work(self, leases, batch_id, program, retry, ocr_language):
         with leases:
             initial = self.collection_batch(batch_id)
             keys = [retry] if retry else list(initial["items"])
@@ -233,7 +240,9 @@ class DocumentBatch:
                     if suffix == ".pdf":
                         from .pdf_import import convert_pdf
 
-                        proposal, warnings, pdf_loss = convert_pdf(source, item["name"], cancelled=cancelled)
+                        proposal, warnings, pdf_loss = convert_pdf(
+                            source, item["name"], cancelled=cancelled, ocr_language=ocr_language,
+                        )
                     else:
                         if program is None:
                             raise ValueError("Local Pandoc is unavailable. Install a compatible Pandoc and retry this file.")

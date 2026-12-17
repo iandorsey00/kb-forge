@@ -1,6 +1,6 @@
 # 批量迁移 DOCX
 
-打开 **新建（Create）→ 导入文章（Import article）→ 转换或继续 DOCX 批次（Convert or resume a DOCX batch）**。可在当前知识库的批次中添加最多十个 `.docx` 文件。KB Forge 使用工作区主机上的 Pandoc。通过远程浏览器选择文件时，文件会上传到该主机。转换无需网络服务、云账户、OCR 软件包或额外的 Python 和 Node 依赖。
+打开 **新建（Create）→ 导入文章（Import article）→ 转换或继续文档批次（Convert or resume a document batch）**。当前知识库的批次最多可存放十个文档。KB Forge 使用工作区主机上的 Pandoc。通过远程浏览器选择文件时，文件会上传到该主机。安装 Pandoc 后即可离线转换 DOCX。同一批次也支持 PDF。[PDF 迁移指南](pdf-migration.zh-CN.md)
 
 1. 添加文档，然后选择 **Start queued conversions**。KB Forge 逐个转换文件，失败原因会显示在相应文件旁。
 2. 打开已转换的文件，核对渲染结果、Markdown、元数据、图片、验证问题和重复项。按需要选择知识库中的语言、文档类型并填写负责人。
@@ -27,5 +27,3 @@
 ## 其他转换限制
 
 请在预览中核对标题结构、列表、链接、行内强调、双语文本和图片。Pandoc 能提取的 PNG、JPEG、GIF、WebP 和 SVG 嵌入图片可以随文章保留。图片宽度会转换为像素或百分比，并保留图片原有的宽高比。Word 页面布局、页眉、页脚、批注和绘图的精确位置不会进入 Markdown 方案。文本框和嵌入对象可能需要手动整理。修订痕迹按接受后的文字转换。发布前请在 KB Forge 中检查草稿。
-
-本次增量支持 DOCX。文本 PDF 迁移和使用本地 OCR 的扫描 PDF 迁移将在里程碑 B 的后续增量中开展。

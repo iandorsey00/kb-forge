@@ -18,7 +18,7 @@ def pdf_tool(program, arguments, *, label, check, limit, source=None):
     with subprocess.Popen(
         command, stdin=source if source is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=os.name != "nt",
-        env={**os.environ, "LC_ALL": "C", "LANG": "C"},
+        env={**os.environ, "LC_ALL": "C", "LANG": "C", "OMP_THREAD_LIMIT": "1"},
     ) as child:
         output = {}
 
