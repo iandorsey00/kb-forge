@@ -11,13 +11,16 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from xml.dom import minidom
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from kbforge.docx import ConversionCancelled, convert_docx, converter_path, package_media, pandoc_output
 from kbforge.docx_batches import DocxBatch
+from kbforge.docx_tables import TABLE_LAYOUT, TABLE_LOSS, WORD
+from kbforge.docx_ui import confirm_review, table_review_status
 from kbforge.importing import (Source, confirmation_record, import_receipts, inspect_import, install_import,
-                               load_sources, recover_import_confirmation)
+                               load_sources, portable_markdown, recover_import_confirmation)
 from kbforge.repository import Repository, initialize_collection, load_article
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "docx" / "fictional-station.md"
@@ -46,6 +49,40 @@ def inject_entries(source, target, changes):
     return target
 
 
+def fictional_complex_docx(path, *, merged=False, nested=False, opaque=False):
+    original = fictional_docx(path.with_stem(path.stem + "-original"))
+    with ZipFile(original) as archive:
+        doc = minidom.parseString(archive.read("word/document.xml"))
+
+    def append(parent, tag):
+        return parent.appendChild(doc.createElementNS(WORD, "w:" + tag))
+
+    try:
+        table = doc.getElementsByTagNameNS(WORD, "tbl")[0]
+        row = table.getElementsByTagNameNS(WORD, "tr")[1]
+        first, second = row.getElementsByTagNameNS(WORD, "tc")
+        if merged:
+            existing = first.getElementsByTagNameNS(WORD, "tcPr")
+            props = existing[0] if existing else first.insertBefore(doc.createElementNS(WORD, "w:tcPr"), first.firstChild)
+            append(props, "gridSpan").setAttributeNS(WORD, "w:val", "2")
+            for para in list(second.getElementsByTagNameNS(WORD, "p")):
+                first.appendChild(para)
+            row.removeChild(second)
+        if nested:
+            inner_row = append(append(first, "tbl"), "tr")
+            for value in ("Nested valve reading", "校验 42 V"):
+                cell = append(inner_row, "tc")
+                text = append(append(append(cell, "p"), "r"), "t")
+                text.appendChild(doc.createTextNode(value))
+            append(first, "p")
+        if opaque:
+            append(append(append(first, "p"), "r"), "object")
+        changed = doc.toxml(encoding="utf-8")
+    finally:
+        doc.unlink()
+    return inject_entries(original, path, {"word/document.xml": changed})
+
+
 class BatchTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
@@ -68,7 +105,7 @@ class BatchTest(unittest.TestCase):
         path = fictional_docx(self.root / "fictional.docx")
         with patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1",
                                      "http_proxy": "http://127.0.0.1:1", "https_proxy": "http://127.0.0.1:1"}):
-            source, warnings = convert_docx(path, path.name, program=PANDOC, cancelled=lambda: False)
+            source, warnings, table_review = convert_docx(path, path.name, program=PANDOC, cancelled=lambda: False)
         name, = source.assets
         self.assertEqual(source.assets[name], PNG)
         text = source.editions["source.md"].decode("utf-8")
@@ -80,6 +117,78 @@ class BatchTest(unittest.TestCase):
         self.assertNotIn("media/", text)
         self.assertIn('width="192px"', text)
         self.assertNotIn("height=", text)
+        self.assertEqual(table_review, "")
+
+    @unittest.skipUnless(PANDOC, "DOCX conversion uses optional local Pandoc.")
+    def test_merged_and_nested_tables_keep_readable_cell_text(self):
+        for label, options in (("merged", {"merged": True}), ("nested", {"nested": True})):
+            with self.subTest(label=label):
+                path = fictional_complex_docx(self.root / f"{label}.docx", **options)
+                source, _, review = convert_docx(path, path.name, program=PANDOC, cancelled=lambda: False)
+                body = source.editions["source.md"].decode("utf-8")
+                self.assertEqual(review, TABLE_LAYOUT)
+                self.assertIn("Table layout simplified", body)
+                self.assertIn("Row 1, cell 1: Indicator", body)
+                self.assertIn("Row 3, cell 1: 黄色", body)
+                self.assertIn("等待", body)
+                self.assertNotIn("[TABLE]", body)
+                if label == "nested":
+                    self.assertIn("Nested table in row 2, cell 1", body)
+                    self.assertIn("Nested valve reading", body)
+                    self.assertIn("校验 42 V", body)
+                else:
+                    self.assertIn("Row 2, cell 1: Blue / Ready", body)
+
+    def test_prior_proposal_with_dropped_table_requires_acknowledgment(self):
+        source = Source({"source.md": b"# Fictional log\n\n[TABLE]\n"}, {})
+        self.assertEqual(table_review_status({}, source), TABLE_LOSS)
+
+    @unittest.skipUnless(PANDOC, "DOCX conversion uses optional local Pandoc.")
+    def test_table_loss_acknowledgment_precedes_new_and_update_writes(self):
+        target = install_import(self.repo, self.proposal(b"Original station instructions")).article_id
+        article = self.repo.article_path(target, "en-US")
+        for mode in ("new", "update"):
+            with self.subTest(mode=mode):
+                path = fictional_complex_docx(self.root / f"{mode}.docx", nested=mode == "update",
+                                              merged=mode == "new", opaque=True)
+                # Give each mode its own staging area.
+                store = DocxBatch(self.collection, self.root / f"{mode}-staging")
+                data = path.read_bytes()
+                store.upload(path.name, data)
+                batch_id = store.load()["id"]
+                key = sha256(data).hexdigest()
+                store.start(batch_id)
+                self.wait("DOCX conversion did not finish", lambda: not store.converting())
+                batch = store.load()
+                source = store.source(batch, key)
+                self.assertEqual(batch["items"][key]["table_review"], TABLE_LOSS)
+                metadata, body = portable_markdown(source.editions["source.md"])
+                self.assertIn("Some table cell content could not be recovered", body)
+                self.assertIn("Row 1, cell 1: Indicator", body)
+                metadata.update(owner="Fictional Lab", language="en-US", type="article")
+                options = {"mode": mode, "target": target if mode == "update" else "",
+                           "corrections": {"source.md": (metadata, body)}}
+                with TemporaryDirectory() as stage:
+                    plan = inspect_import(self.repo, source, Path(stage), **options)
+                self.assertTrue(plan.permitted(), plan.findings)
+                store.save_review(batch_id, key, "", {"generation": "review", "options": options,
+                                  "signature": plan.signature, "destination": plan.destination_fingerprint})
+                values = {"confirm": "yes", "review_generation": "review", "plan_signature": plan.signature}
+                handler = Mock(repo=self.repo)
+                before = article.read_bytes()
+                reservations = self.repo.reservations()
+                with patch("kbforge.docx_ui.render_review") as rejected:
+                    confirm_review(handler, store, batch, key, values)
+                self.assertIn("Acknowledge the missing", rejected.call_args.kwargs["notice"])
+                self.assertFalse(store.receipt(batch, key).exists())
+                self.assertEqual(self.repo.reservations(), reservations)
+                self.assertEqual(article.read_bytes(), before)
+                confirm_review(handler, store, batch, key, {**values, "ack_table_loss": "yes"})
+                self.assertEqual(confirmation_record(store.receipt(batch, key))["status"], "committed")
+                if mode == "new":
+                    self.assertEqual(len(self.repo.reservations()), len(reservations) + 1)
+                else:
+                    self.assertEqual(load_article(article)[0]["revision"], 2)
 
     @unittest.skipUnless(PANDOC, "DOCX conversion uses optional local Pandoc.")
     def test_bounds_unsafe_relationships_and_malformed_document(self):
@@ -146,7 +255,7 @@ class BatchTest(unittest.TestCase):
                 if cancelled():
                     raise ConversionCancelled
                 raise ValueError("Cancellation did not arrive.")
-            return draft, []
+            return draft, [], ""
 
         for filename, data in zip(("first.docx", "second.docx", "third.docx"), (original, second, third)):
             self.batch.upload(filename, data)

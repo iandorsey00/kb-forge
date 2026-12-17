@@ -16,6 +16,7 @@ from xml.etree.ElementTree import ParseError, iterparse
 from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 import zlib
 
+from .docx_tables import TABLE_PLACEHOLDER, prepare_tables, tables_kept
 from .importing import MAX_ENTRIES, MAX_EXPANDED, MAX_MARKDOWN, MAX_SOURCE, Source, asset_bytes
 from .repository import IMAGE_TYPES, inline_text, markdown_nodes
 from .svg import MAX_IMAGE_BYTES
@@ -89,6 +90,7 @@ def inspect_xml(name, data, check, warnings, budget):
         raise ValueError("DOCX XML must use UTF-8 or BOM-marked UTF-16 without DTDs or entities.")
     if name == "[Content_Types].xml" and "macroEnabled" in text:
         raise ValueError("Save the document as a macro-free DOCX.")
+    has_tables = False
     stack = []
     for event, node in iterparse(BytesIO(data), events=("start", "end")):
         if event == "end":
@@ -97,6 +99,7 @@ def inspect_xml(name, data, check, warnings, budget):
                 stack[-1].remove(node)
             continue
         stack.append(node)
+        has_tables |= node.tag == OOXML + "tbl"
         budget[0] -= 1
         if len(stack) > 64 or budget[0] < 0:
             raise ValueError("The DOCX contains too much nested XML for this import.")
@@ -104,8 +107,6 @@ def inspect_xml(name, data, check, warnings, budget):
             check()
         if node.tag == RELS + "Relationship":
             check_relationship(name, node, warnings)
-        if node.tag in (OOXML + "gridSpan", OOXML + "vMerge"):
-            warnings.add("Review merged table cells. Markdown tables may simplify their layout.")
         if node.tag in (OOXML + "txbxContent", OOXML + "object", OOXML + "altChunk", OOXML + "pict"):
             warnings.add("Review text boxes, embedded objects and drawings. Some may be simplified or omitted.")
         if node.tag in (OOXML + "ins", OOXML + "del", OOXML + "moveFrom", OOXML + "moveTo"):
@@ -116,12 +117,16 @@ def inspect_xml(name, data, check, warnings, budget):
             warnings.add("Word page layout, headers and footers are outside the Markdown proposal.")
 
 
-def package_media(file, package, check):
+    return has_tables
+
+
+def package_media(file, package, check, *, flatten_tables=False):
     """Give Pandoc a clean copy of the bounded ZIP entries we actually read."""
     if not 0 < file.stat().st_size <= MAX_SOURCE:
         raise ValueError("Choose a DOCX up to 16 MiB.")
     names, warnings, images = set(), set(), {}
-    expanded = 0
+    expanded = built_size = 0
+    table_review, tables = "", []
     budget = [MAX_XML_NODES]
     try:
         with ZipFile(file) as archive, ZipFile(package, "w") as clean:
@@ -157,7 +162,12 @@ def package_media(file, package, check):
                     raise ValueError("The DOCX has an invalid package entry size.")
                 expanded += len(data)
                 if name.lower().endswith((".xml", ".rels")):
-                    inspect_xml(name, data, check, warnings, budget)
+                    has_tables = inspect_xml(name, data, check, warnings, budget)
+                    if name == "word/document.xml" and has_tables:
+                        data, table_review, tables = prepare_tables(data, check, flatten_all=flatten_tables)
+                built_size += len(data)
+                if built_size > MAX_EXPANDED:
+                    raise ValueError(LIMIT)
                 clean.writestr(name, data)
                 if name.startswith(MEDIA):
                     images[name.removeprefix("word/")] = data
@@ -166,7 +176,7 @@ def package_media(file, package, check):
     except (BadZipFile, ParseError, UnicodeError, NotImplementedError, RuntimeError, EOFError, zlib.error) as error:
         raise ValueError("The DOCX could not be verified. Save a fresh, unencrypted DOCX and try again.") from error
     package.seek(0)
-    return images, warnings
+    return images, warnings, table_review, tables
 
 
 def pandoc_output(program, arguments, source, limit, check):
@@ -256,26 +266,31 @@ def convert_docx(path, filename, *, program, cancelled):
         if monotonic() >= deadline:
             raise ValueError("Conversion exceeded 60 seconds. Split the DOCX into smaller files.")
 
-    with TemporaryFile() as document:
-        media, warnings = package_media(path, document, check)
-        raw = pandoc_output(program, ["--from=docx", "--to=json", "--track-changes=accept"], document, MAX_AST, check)
-    try:
-        ast = json.loads(raw)
-        title, assets = prepare_markdown(ast, media, warnings)
-    except (json.JSONDecodeError, RecursionError) as error:
-        raise ValueError("The DOCX produced invalid or overly complex content. Check its images and simplify the Word document.") from error
-    with TemporaryFile() as source:
-        modified = json.dumps(ast, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(modified) > MAX_AST:
-            raise ValueError("The DOCX produced too much structured content. Split it into smaller files.")
-        source.write(modified)
-        source.seek(0)
-        body = pandoc_output(program, ["--from=json", "--to=gfm+attributes-raw_html-yaml_metadata_block", "--wrap=none"],
-                             source, MAX_MARKDOWN, check)
+    for flatten_tables in (False, True):
+        with TemporaryFile() as document:
+            media, warnings, table_review, tables = package_media(path, document, check, flatten_tables=flatten_tables)
+            raw = pandoc_output(program, ["--from=docx", "--to=json", "--track-changes=accept"], document, MAX_AST, check)
+        try:
+            ast = json.loads(raw)
+            title, assets = prepare_markdown(ast, media, warnings)
+            if tables and not tables_kept(ast, tables):
+                continue
+        except (json.JSONDecodeError, RecursionError) as error:
+            raise ValueError("The DOCX produced invalid or overly complex content. Check its images and simplify the Word document.") from error
+        with TemporaryFile() as source:
+            modified = json.dumps(ast, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            if len(modified) > MAX_AST:
+                raise ValueError("The DOCX produced too much structured content. Split it into smaller files.")
+            source.write(modified)
+            source.seek(0)
+            body = pandoc_output(program, ["--from=json", "--to=gfm+attributes-raw_html-yaml_metadata_block", "--wrap=none"],
+                                 source, MAX_MARKDOWN, check)
+        if not tables or not TABLE_PLACEHOLDER.search(body):
+            break
     if not body.strip():
         raise ValueError("No convertible content was found in this DOCX.")
     metadata = {"title": title or filename.rsplit(".", 1)[0][:200]}
     edition = b"---\n" + json.dumps(metadata, ensure_ascii=False).encode("utf-8") + b"\n---\n" + body
     if len(edition) > MAX_MARKDOWN or len(edition) + sum(map(len, assets.values())) > MAX_EXPANDED:
         raise ValueError("The proposal exceeds the Markdown or 48 MiB output limit. Split the DOCX before importing.")
-    return Source({"source.md": edition}, assets), sorted(warnings)
+    return Source({"source.md": edition}, assets), sorted(warnings), table_review

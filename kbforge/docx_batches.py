@@ -214,16 +214,18 @@ class DocxBatch:
                     with source.open("rb") as stream:
                         if source.stat().st_size != item["size"] or file_digest(stream, "sha256").hexdigest() != key:
                             raise ValueError("The staged DOCX changed. Clear the batch and add the original document again.")
-                    proposal, warnings = convert_docx(source, item["name"], program=program,
-                                                       cancelled=lambda: self.load()["items"][key]["state"] == "stopping")
-                    self.finish(batch_id, key, proposal=proposal, warnings=warnings)
+                    proposal, warnings, table_review = convert_docx(
+                        source, item["name"], program=program,
+                        cancelled=lambda: self.load()["items"][key]["state"] == "stopping",
+                    )
+                    self.finish(batch_id, key, proposal=proposal, warnings=warnings, table_review=table_review)
                 except ConversionCancelled:
                     self.finish(batch_id, key)
                 except (ValueError, OSError) as error:
                     message = str(error) if isinstance(error, ValueError) else "The converter or staging files could not be accessed."
                     self.finish(batch_id, key, error=message)
 
-    def finish(self, batch_id, key, *, proposal=None, warnings=(), error=""):
+    def finish(self, batch_id, key, *, proposal=None, warnings=(), table_review="", error=""):
         with self.state_lock(timeout=60):
             batch = self.collection_batch(batch_id)
             item = batch["items"][key]
@@ -246,5 +248,5 @@ class DocxBatch:
                     assets.mkdir()
                     for name, content in proposal.assets.items():
                         (assets / name).write_bytes(content)
-                    item.update(state="ready", warnings=list(warnings), proposal_size=size)
+                    item.update(state="ready", warnings=list(warnings), table_review=table_review, proposal_size=size)
             self.save(batch)

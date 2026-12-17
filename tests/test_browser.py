@@ -471,12 +471,12 @@ class BrowserTest(unittest.TestCase):
 
     def test_docx_batch_uses_the_import_interface_and_confirms_one_file(self):
         from kbforge.docx_batches import DocxBatch
-        from test_docx_import import fictional_docx
+        from test_docx_import import fictional_complex_docx, fictional_docx
 
         store = DocxBatch(self.repo.root, self.root / "docx")
         self.enterContext(patch("kbforge.docx_ui.open_batch", return_value=store))
         first = fictional_docx(self.root / "first.docx")
-        second = fictional_docx(self.root / "second.docx", title="Redwood-2 fictional drive")
+        second = fictional_complex_docx(self.root / "second.docx", nested=True, opaque=True)
         original = self.repo.reservations()
         self.workspace("/import", "!!document.querySelector('a[href=\"/import/docx\"]')")
         self.click('a[href="/import/docx"]')
@@ -517,6 +517,21 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(len(list((saved.parent / "assets").glob("docx-*.png"))), 1)
         self.assertEqual(set(self.repo.reservations()) - set(original), {"FIELD-000005"})
         self.assertEqual(self.js("document.querySelectorAll('tbody a[href*=file]').length"), 1)
+        self.assertIn("Table content missing", self.js("document.querySelector('tbody').textContent"))
+        self.click('tbody a[href*="file"]')
+        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('#field-owner_0-input')"),
+                  "review for a DOCX with missing table content")
+        self.assertIn("Some original table contents could not be recovered", self.js("document.querySelector('main').textContent"))
+        self.assertIn("Nested valve reading", self.js("document.querySelector('#import-body-0').value"))
+        self.js("document.querySelectorAll('details:has(#import-body-0)').forEach(panel => panel.open = true)")
+        self.input('#field-owner_0-input', "Fictional Lab")
+        self.input('[name="type_0"]', "procedure")
+        body = self.js("document.querySelector('#import-body-0').value")
+        self.input('#import-body-0', body.replace('## Procedure', '## Steps'))
+        self.click('button[form="import-settings"]:not([name])')
+        self.wait(lambda: self.js("document.querySelector('#docx-table-loss')?.required === true"),
+                  "required table contents acknowledgment")
+        self.assertEqual(set(self.repo.reservations()) - set(original), {"FIELD-000005"})
 
     def test_update_preflight_warns_and_requires_confirmation(self):
         proposal = StableUpdate("a" * 40, "b" * 40, "v1.2.0", ("requirements-import.txt",), True)

@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 
 from .docx import converter_path
 from .docx_batches import ACTIVE, RETRYABLE, DocxBatch
+from .docx_tables import TABLE_LOSS, TABLE_PLACEHOLDER
 from .importing import (MAX_MARKDOWN, MAX_SOURCE, confirmation_record, install_import, owns_import_lock,
                         recover_import_confirmation)
 from .management import ImportSession, hidden
@@ -17,6 +18,14 @@ from .workspace_ui import alert, checkbox
 URL = "/import/docx"
 LABELS = {"queued": "Queued", "running": "Converting", "stopping": "Cancelling", "ready": "Ready for review",
           "interrupted": "Interrupted", "cancelled": "Cancelled", "failed": "Conversion failed"}
+TABLE_ACK = "I acknowledge that some original table contents could not be recovered."
+
+
+def table_review_status(item, source):
+    if "table_review" in item:
+        return item["table_review"]
+    # Proposals saved by the old converter can already contain a dropped table.
+    return TABLE_LOSS if any(TABLE_PLACEHOLDER.search(data) for data in source.editions.values()) else ""
 
 
 def open_batch(handler):
@@ -79,6 +88,9 @@ def render_batch(handler, store, batch, *, watch=False):
                 label = "Confirmation interrupted"
                 control = action_form(handler, batch, "recover", "Check confirmation outcome", key=key)
             elif state == "ready":
+                if item.get("table_review"):
+                    label = ("Table content missing" if item["table_review"] == TABLE_LOSS
+                             else "Ready for table review")
                 control = f'<a href="{esc(batch_url(batch, key))}">Review</a>'
             elif state in RETRYABLE:
                 control = action_form(handler, batch, "retry", "Retry file", key=key)
@@ -130,12 +142,13 @@ def render_batch(handler, store, batch, *, watch=False):
 
 
 class SavedReview:
-    def __init__(self, store, batch, key, previous):
+    def __init__(self, store, batch, key, previous, table_review):
         self.store = store
         self.batch = batch
         self.key = key
         self.previous = previous
         self.generation = ""
+        self.table_review = table_review
 
     def save(self, session, values, form_errors):
         self.generation = uuid4().hex
@@ -154,9 +167,21 @@ class SavedReview:
     def details(self):
         item = self.batch["items"][self.key]
         warnings = "".join(f"<li>{esc(message)}</li>" for message in item["warnings"])
+        table_notice = ""
+        if self.table_review == TABLE_LOSS:
+            table_notice = alert("Some original table contents could not be recovered. Compare this proposal with the Word "
+                                 "document and supply any missing content before confirming.", "warning")
+        elif self.table_review:
+            table_notice = alert("Complex tables were converted to readable text in row and cell order. Check the "
+                                 "layout and cell values against the Word document.", "warning")
         return (f'<p><strong>{esc(item["name"])}</strong></p>'
                 '<p>Use Save review and refresh preview to keep your changes for a later session.</p>'
-                + (f'<ul>{warnings}</ul>' if warnings else ""))
+                + table_notice + (f'<ul>{warnings}</ul>' if warnings else ""))
+
+    def table_acknowledgment(self):
+        if self.table_review == TABLE_LOSS:
+            return checkbox("ack_table_loss", TABLE_ACK, control_id="docx-table-loss", risk="override")
+        return ""
 
 
 def render_review(handler, store, batch, key, values=None, notice=""):
@@ -175,7 +200,7 @@ def render_review(handler, store, batch, key, values=None, notice=""):
         raise ValueError("Keep review Markdown under 512 KiB and metadata under 64 KiB.")
     session = ImportSession({"source.md": source}, float("inf"), key="source.md" if review else "",
                             options=review.get("options", {}))
-    durable = SavedReview(store, batch, key, generation)
+    durable = SavedReview(store, batch, key, generation, table_review_status(batch["items"][key], source))
     handler.render_import("", session, values, notice, durable=durable)
 
 
@@ -194,6 +219,8 @@ def confirm_review(handler, store, batch, key, values):
                     or values.get("plan_signature") != review["signature"]):
                 raise ValueError("The preview changed. Reopen the review before confirming.")
             source = store.source(batch, key)
+            if table_review_status(batch["items"][key], source) == TABLE_LOSS and values.get("ack_table_loss") != "yes":
+                raise ValueError("Acknowledge the missing DOCX table contents before confirming this import.")
             install_import(handler.repo, source, expected=review["signature"], expected_destination=review["destination"],
                            separate=values.get("separate") == "yes", confirmation=confirmation, **review["options"])
     except ValueError as error:

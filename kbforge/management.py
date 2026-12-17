@@ -347,9 +347,10 @@ class Management:
             button, label = labels[mode]
             if durable and mode == "new":
                 button, label = "Create draft", "Confirm creation of this draft"
+            acknowledgment = durable.table_acknowledgment() if durable else ""
             confirm = f"""<form method="post" action="{action}" id="import-confirm">
 {self.form_token()}{stage}{hidden("action", "confirm")}{hidden("plan_signature", session.signature)}
-{checkbox("confirm", label, control_id="import-confirm-check")}{separate}
+{acknowledgment}{checkbox("confirm", label, control_id="import-confirm-check")}{separate}
 <button type="submit">{button}</button></form>"""
         mode_help = {
             "new": "Create a draft at revision 1 using the next available ID.",
