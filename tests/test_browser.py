@@ -489,9 +489,11 @@ class BrowserTest(unittest.TestCase):
         self.wait(lambda: self.js("document.querySelectorAll('tbody a[href*=file]').length === 2"), "converted DOCX files", timeout=40)
         self.assertEqual(self.repo.reservations(), original)
         self.click('tbody a[href*="file"]')
-        self.wait(lambda: self.js("!!document.querySelector('#import-settings')"), "DOCX review")
+        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('#field-owner_0-input')"),
+                  "DOCX review with owner control")
+        self.js("document.querySelectorAll('details:has(#import-body-0)').forEach(panel => panel.open = true)")
         self.input('[name="title_0"]', "Reviewed fictional station")
-        self.input('[name="owner_0"]', "Fictional Lab")
+        self.input('#field-owner_0-input', "Fictional Lab")
         self.input('[name="type_0"]', "procedure")
         body = self.js("document.querySelector('#import-body-0').value")
         self.input('#import-body-0', body.replace('## Procedure', '## Steps'))
@@ -503,7 +505,8 @@ class BrowserTest(unittest.TestCase):
         self.wait(lambda: self.js("!!Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'Resume last review')"),
                   "saved review link")
         self.click('.actions a[href*="file"]')
-        self.wait(lambda: self.js("document.querySelector('[name=title_0]')?.value === 'Reviewed fictional station'"), "resumed edits")
+        self.wait(lambda: self.js("document.querySelector('[name=title_0]')?.value === 'Reviewed fictional station' && "
+                                  "!!document.querySelector('#import-confirm')"), "resumed edits")
         self.assertEqual(self.repo.reservations(), original)
         self.click('#import-confirm [name="confirm"]')
         self.click('#import-confirm button')
