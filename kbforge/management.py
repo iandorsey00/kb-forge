@@ -109,13 +109,13 @@ def proposal_details(repo, plan, source):
 
 
 class Management:
-    def docx_page(self, values):
-        from .docx_ui import batch_page
+    def document_batch_page(self, values):
+        from .document_ui import batch_page
 
         batch_page(self, values)
 
-    def docx_action(self, values):
-        from .docx_ui import batch_action
+    def document_batch_action(self, values):
+        from .document_ui import batch_action
 
         batch_action(self, values)
 
@@ -129,7 +129,7 @@ class Management:
 <p role="status" data-import-status></p>
 <button type="submit">Inspect source</button><a class="button secondary" href="/catalog">Cancel</a>
 <noscript><p>Enable JavaScript to upload here or use the command line.</p></noscript></form>
-<p><a href="/import/docx">Convert or resume a DOCX batch</a></p></div>""")
+<p><a href="/import/documents">Convert or resume a document batch</a></p></div>""")
 
     def import_sessions(self):
         stages = self.server.__dict__.setdefault("import_sessions", {})
@@ -226,7 +226,7 @@ class Management:
                 form_errors.append((name, str(error)))
         mode = values.get("mode", session.options.get("mode", "new"))
         if durable and mode not in ("new", "update"):
-            raise ValueError("Choose Create draft or Update existing for a converted DOCX.")
+            raise ValueError("Choose Create draft or Update existing for a converted document.")
         target = values.get("update_target" if mode == "update" else "preserve_target",
                             session.options.get("target", "")).strip()
         auto_target = not session.key or source_key != session.key
@@ -335,7 +335,7 @@ class Management:
             if len(session.sources) > 1 else hidden("source", source_key)
         )
         confirm = ""
-        action = "/import/docx" if durable else "/import"
+        action = "/import/documents" if durable else "/import"
         stage = durable.fields() if durable else hidden("stage", token)
         if session.signature and plan.permitted(separate=True):
             override = mode != "update" and bool(plan.duplicates)
@@ -347,7 +347,7 @@ class Management:
             button, label = labels[mode]
             if durable and mode == "new":
                 button, label = "Create draft", "Confirm creation of this draft"
-            acknowledgment = durable.table_acknowledgment() if durable else ""
+            acknowledgment = durable.loss_acknowledgment() if durable else ""
             confirm = f"""<form method="post" action="{action}" id="import-confirm">
 {self.form_token()}{stage}{hidden("action", "confirm")}{hidden("plan_signature", session.signature)}
 {acknowledgment}{checkbox("confirm", label, control_id="import-confirm-check")}{separate}
@@ -357,11 +357,11 @@ class Management:
             "update": "Retain the existing ID. Material changes advance its revision.",
             "preserve": "Retain the source ID and revision for a migration or restoration.",
         }
-        breadcrumb = '<a href="/import">Import article</a>' if not durable else '<a href="/import/docx">DOCX batch</a>'
+        breadcrumb = '<a href="/import">Import article</a>' if not durable else '<a href="/import/documents">Document batch</a>'
         preserve_field = f'''<fieldset class="mode-fields" data-mode-fields="preserve"{'' if mode == 'preserve' else ' disabled'}>
 <label>ID to preserve <input name="preserve_target" value="{esc(target if mode == 'preserve' else '')}" placeholder="Use the source ID"></label></fieldset>''' if not durable else ""
         review_actions = ('<button type="submit" class="secondary" form="import-settings" name="action" value="cancel" formnovalidate>Cancel import</button>'
-                          if not durable else '<a class="button secondary" href="/import/docx">Back to batch</a>')
+                          if not durable else '<a class="button secondary" href="/import/documents">Back to batch</a>')
         refresh = "Save review and refresh preview" if durable else "Refresh preview"
         self.page("Preview import", f"""<nav class="editor-breadcrumb" aria-label="Breadcrumb">{breadcrumb}<span aria-hidden="true">/</span> Review</nav>
 <h1>Review import</h1>

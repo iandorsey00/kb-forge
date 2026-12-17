@@ -1,4 +1,4 @@
-"""Keep the DOCX queue and its review actions under Import article."""
+"""Keep the document queue and its review actions under Import article."""
 
 import base64
 import json
@@ -6,19 +6,21 @@ from uuid import uuid4
 from urllib.parse import urlencode
 
 from .docx import converter_path
-from .docx_batches import ACTIVE, RETRYABLE, DocxBatch
+from .document_batches import ACTIVE, RETRYABLE, DocumentBatch
 from .docx_tables import TABLE_LOSS, TABLE_PLACEHOLDER
 from .importing import (MAX_MARKDOWN, MAX_SOURCE, confirmation_record, install_import, owns_import_lock,
                         recover_import_confirmation)
 from .management import ImportSession, hidden
 from .publishing import article_url, esc
+from .pdf_import import text_tools
 from .repository import write_json
 from .workspace_ui import alert, checkbox
 
-URL = "/import/docx"
+URL = "/import/documents"
 LABELS = {"queued": "Queued", "running": "Converting", "stopping": "Cancelling", "ready": "Ready for review",
           "interrupted": "Interrupted", "cancelled": "Cancelled", "failed": "Conversion failed"}
 TABLE_ACK = "I acknowledge that some original table contents could not be recovered."
+PDF_ACK = "I acknowledge the missing or uncertain content in this PDF proposal."
 
 
 def table_review_status(item, source):
@@ -31,7 +33,7 @@ def table_review_status(item, source):
 def open_batch(handler):
     manager = getattr(handler.server, "collection_manager", None)
     scope = manager.scope if manager else None
-    return DocxBatch(handler.repo.root, profile=scope / ".docx-staging" if scope else None)
+    return DocumentBatch(handler.repo.root, profile=scope / ".docx-staging" if scope else None)
 
 
 def batch_url(batch, key="", *, watch=False):
@@ -91,6 +93,8 @@ def render_batch(handler, store, batch, *, watch=False):
                 if item.get("table_review"):
                     label = ("Table content missing" if item["table_review"] == TABLE_LOSS
                              else "Ready for table review")
+                if item.get("pdf_loss"):
+                    label = "Check PDF conversion"
                 control = f'<a href="{esc(batch_url(batch, key))}">Review</a>'
             elif state in RETRYABLE:
                 control = action_form(handler, batch, "retry", "Retry file", key=key)
@@ -112,33 +116,36 @@ def render_batch(handler, store, batch, *, watch=False):
                        '<p>This removes the staged files and review notes. Applied articles stay in the collection.</p>'
                        + action_form(handler, batch, "discard", "Clear batch",
                                      confirm="Remove staged files and review notes") + '</div></details>')
-    unavailable = ('<p role="status">Conversion requires a compatible local Pandoc on the computer running KB Forge. '
-                   'Saved proposals remain available.</p>' if not converter_path() else "")
+    unavailable = ""
+    if not converter_path():
+        unavailable += '<p role="status">DOCX conversion requires local Pandoc on the workspace host.</p>'
+    if not all(text_tools().values()):
+        unavailable += '<p role="status">PDF conversion requires local Poppler tools on the workspace host.</p>'
     progress = ""
     if batch and (active or watch):
         snapshot = json.dumps({key: item["state"] for key, item in batch["items"].items()}, sort_keys=True)
-        progress = f'<p data-docx-progress="{esc(snapshot)}" role="status">Checking conversion progress…</p>'
+        progress = f'<p data-document-progress="{esc(snapshot)}" role="status">Checking conversion progress…</p>'
     contents = (f'<div class="table-wrap"><table><thead><tr><th scope="col">Document</th><th scope="col">Status</th>'
                 f'<th scope="col">Action</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
-                if rows else '<p>No DOCX files are staged.</p>')
-    handler.page("DOCX batch", f"""
-<nav class="editor-breadcrumb" aria-label="Breadcrumb"><a href="/import">Import article</a><span aria-hidden="true">/</span> DOCX batch</nav>
-<h1>DOCX batch</h1>
-<p>Stage up to 10 Word documents, 16 MiB per file and 80 MiB total. Conversion runs locally, one file at a time.</p>
+                if rows else '<p>No documents are staged.</p>')
+    handler.page("Document batch", f"""
+<nav class="editor-breadcrumb" aria-label="Breadcrumb"><a href="/import">Import article</a><span aria-hidden="true">/</span> Document batch</nav>
+<h1>Document batch</h1>
+<p>Stage up to 10 DOCX or PDF files, 16 MiB per file and 80 MiB total. Conversion runs locally, one file at a time.</p>
 {unavailable}
-<form class="panel" data-docx-upload>
+<form class="panel" data-document-upload>
 {handler.form_token()}
-<label for="docx-files">Word documents</label>
-<input id="docx-files" type="file" accept=".docx" multiple required>
+<label for="document-files">DOCX or PDF files</label>
+<input id="document-files" type="file" accept=".docx,.pdf" multiple required>
 <button type="submit">Add to batch</button>
 <a href="{URL}" class="button secondary">Refresh batch</a>
-<p role="status" data-docx-upload-status></p>
+<p role="status" data-document-upload-status></p>
 <noscript><p>Enable JavaScript to stage files from this browser.</p></noscript>
 </form>
 <section class="panel"><h2>Saved batch</h2>
 <p>Open each converted file to review its Markdown and confirm a draft or article update.</p>
 {progress}{contents}<div class="actions">{controls}</div></section>
-{blocked}<script src="/docx-import.js" defer></script>""")
+{blocked}<script src="/document-import.js" defer></script>""")
 
 
 class SavedReview:
@@ -149,6 +156,7 @@ class SavedReview:
         self.previous = previous
         self.generation = ""
         self.table_review = table_review
+        self.pdf_loss = batch["items"][key].get("pdf_loss", False)
 
     def save(self, session, values, form_errors):
         self.generation = uuid4().hex
@@ -157,7 +165,7 @@ class SavedReview:
         data = {"generation": self.generation, "options": session.options,
                 "raw": raw, "signature": session.signature, "destination": session.destination_fingerprint}
         if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > 1280 * 1024:
-            raise ValueError("The saved DOCX review is too large. Shorten its Markdown or metadata.")
+            raise ValueError("The saved document review is too large. Shorten its Markdown or metadata.")
         self.store.save_review(self.batch["id"], self.key, self.previous, data)
 
     def fields(self):
@@ -174,13 +182,17 @@ class SavedReview:
         elif self.table_review:
             table_notice = alert("Complex tables were converted to readable text in row and cell order. Check the "
                                  "layout and cell values against the Word document.", "warning")
+        pdf_notice = (alert("Some PDF content is missing or uncertain. Compare the listed pages against the original "
+                            "and supply missing content before confirming.", "warning") if self.pdf_loss else "")
         return (f'<p><strong>{esc(item["name"])}</strong></p>'
                 '<p>Use Save review and refresh preview to keep your changes for a later session.</p>'
-                + table_notice + (f'<ul>{warnings}</ul>' if warnings else ""))
+                + table_notice + pdf_notice + (f'<ul>{warnings}</ul>' if warnings else ""))
 
-    def table_acknowledgment(self):
+    def loss_acknowledgment(self):
         if self.table_review == TABLE_LOSS:
             return checkbox("ack_table_loss", TABLE_ACK, control_id="docx-table-loss", risk="override")
+        if self.pdf_loss:
+            return checkbox("ack_pdf_loss", PDF_ACK, control_id="pdf-text-loss", risk="override")
         return ""
 
 
@@ -221,6 +233,8 @@ def confirm_review(handler, store, batch, key, values):
             source = store.source(batch, key)
             if table_review_status(batch["items"][key], source) == TABLE_LOSS and values.get("ack_table_loss") != "yes":
                 raise ValueError("Acknowledge the missing DOCX table contents before confirming this import.")
+            if batch["items"][key].get("pdf_loss") and values.get("ack_pdf_loss") != "yes":
+                raise ValueError("Acknowledge the missing or uncertain PDF content before confirming this import.")
             install_import(handler.repo, source, expected=review["signature"], expected_destination=review["destination"],
                            separate=values.get("separate") == "yes", confirmation=confirmation, **review["options"])
     except ValueError as error:
@@ -238,7 +252,7 @@ def batch_action(handler, values):
     if action == "upload":
         encoded = values.get("file_data", "")
         if len(encoded) > (MAX_SOURCE * 4 // 3 + 4):
-            raise ValueError("Choose a DOCX up to 16 MiB.")
+            raise ValueError("Choose a DOCX or PDF up to 16 MiB.")
         result = store.upload(values.get("filename", ""), base64.b64decode(encoded, altchars=b"-_", validate=True))
         handler.send_content(result, content_type="text/plain; charset=utf-8")
         return
@@ -269,5 +283,5 @@ def batch_action(handler, values):
         render_review(handler, store, batch, key, values)
         return
     else:
-        raise ValueError("Choose and confirm a DOCX batch action.")
+        raise ValueError("Choose and confirm a document batch action.")
     handler.redirect(URL)

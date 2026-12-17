@@ -470,20 +470,20 @@ class BrowserTest(unittest.TestCase):
         self.assertIn(b"Update from imported Markdown.", article.read_bytes())
 
     def test_docx_batch_uses_the_import_interface_and_confirms_one_file(self):
-        from kbforge.docx_batches import DocxBatch
+        from kbforge.document_batches import DocumentBatch
         from test_docx_import import fictional_complex_docx, fictional_docx
 
-        store = DocxBatch(self.repo.root, self.root / "docx")
-        self.enterContext(patch("kbforge.docx_ui.open_batch", return_value=store))
+        store = DocumentBatch(self.repo.root, self.root / "docx")
+        self.enterContext(patch("kbforge.document_ui.open_batch", return_value=store))
         first = fictional_docx(self.root / "first.docx")
         second = fictional_complex_docx(self.root / "second.docx", nested=True, opaque=True)
         original = self.repo.reservations()
-        self.workspace("/import", "!!document.querySelector('a[href=\"/import/docx\"]')")
-        self.click('a[href="/import/docx"]')
-        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('#docx-files')"), "DOCX upload")
-        field = self.cdp("Runtime.evaluate", expression="document.querySelector('#docx-files')")["result"]["objectId"]
+        self.workspace("/import", "!!document.querySelector('a[href=\"/import/documents\"]')")
+        self.click('a[href="/import/documents"]')
+        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('#document-files')"), "DOCX upload")
+        field = self.cdp("Runtime.evaluate", expression="document.querySelector('#document-files')")["result"]["objectId"]
         self.cdp("DOM.setFileInputFiles", files=[str(first), str(second)], objectId=field)
-        self.click("form[data-docx-upload] button")
+        self.click("form[data-document-upload] button")
         self.wait(lambda: self.js("document.querySelectorAll('tbody tr').length === 2"), "two staged documents")
         self.click('form:has(input[value="start"]) button')
         self.wait(lambda: self.js("document.querySelectorAll('tbody a[href*=file]').length === 2"), "converted DOCX files", timeout=40)
@@ -501,7 +501,7 @@ class BrowserTest(unittest.TestCase):
         self.wait(lambda: self.js("!!document.querySelector('#import-confirm')"), "saved DOCX review")
         self.assertTrue(self.js("!!document.querySelector('.publication img[alt=\"Fictional signal panel\"]')"))
         self.assertEqual(self.repo.reservations(), original)
-        self.click('a.button[href="/import/docx"]')
+        self.click('a.button[href="/import/documents"]')
         self.wait(lambda: self.js("!!Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'Resume last review')"),
                   "saved review link")
         self.click('.actions a[href*="file"]')

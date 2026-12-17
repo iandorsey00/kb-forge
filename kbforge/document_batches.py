@@ -1,4 +1,4 @@
-"""Collection-scoped review state and one host-local DOCX conversion worker."""
+"""Collection-scoped review state and one host-local document conversion worker."""
 
 from contextlib import ExitStack
 from hashlib import file_digest, sha256
@@ -21,13 +21,15 @@ RETRYABLE = {"failed", "cancelled", "interrupted"}
 ACTIVE = {"running", "stopping"}
 BATCH_ID = re.compile(r"[0-9a-f]{32}")
 FILE_ID = re.compile(r"[0-9a-f]{64}")
-BUSY = "A DOCX conversion is already running. Try again when it finishes."
+BUSY = "A document conversion is already running. Try again when it finishes."
+FORMATS = {".docx", ".pdf"}
 
 
-class DocxBatch:
+class DocumentBatch:
     """One saved batch per collection, outside articles, backups and exports."""
 
     def __init__(self, collection, profile=None):
+        # Keep the original profile location so saved DOCX imports still open.
         profile = Path(profile) if profile is not None else user_config_directory() / "docx-imports"
         identity = sha256(os.fsencode(os.path.normcase(str(collection)))).hexdigest()
         self.profile = profile
@@ -37,7 +39,7 @@ class DocxBatch:
     def state_lock(self, *, timeout=0):
         self.profile.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.directory.mkdir(exist_ok=True, mode=0o700)
-        return local_process_lock(self.directory / "state.lock", "The DOCX batch is busy. Try again.", timeout=timeout)
+        return local_process_lock(self.directory / "state.lock", "The document batch is busy. Try again.", timeout=timeout)
 
     def batch_worker(self):
         return local_process_lock(self.directory / "worker.lock", BUSY)
@@ -60,12 +62,12 @@ class DocxBatch:
     def collection_batch(self, identifier):
         batch = self.load()
         if not BATCH_ID.fullmatch(identifier) or batch.get("id") != identifier:
-            raise ValueError("This DOCX batch is unavailable. Open Import article to review the current batch.")
+            raise ValueError("This document batch is unavailable. Open Import article to review the current batch.")
         return batch
 
     def item_path(self, batch, key):
         if not FILE_ID.fullmatch(key) or key not in batch["items"]:
-            raise ValueError("Select a file from this DOCX batch.")
+            raise ValueError("Select a file from this document batch.")
         return self.directory / batch["id"] / key
 
     def review(self, batch, key):
@@ -90,7 +92,7 @@ class DocxBatch:
             if review.get("generation", "") != generation:
                 raise ValueError("A review was saved in another tab. Reopen this file to see the latest version.")
             if self.receipt(batch, key).exists():
-                raise ValueError("Check the outcome of the previous confirmation in the DOCX batch.")
+                raise ValueError("Check the outcome of the previous confirmation in the document batch.")
             write_json(self.item_path(batch, key) / "review.json", data)
 
     def source(self, batch, key):
@@ -98,12 +100,16 @@ class DocxBatch:
         if batch["items"][key]["state"] != "ready":
             raise ValueError("Open a finished conversion to review its Markdown.")
         source, = load_sources(folder / "proposal").values()
-        return Source(source.editions, source.assets, "docx:" + key)
+        kind = Path(batch["items"][key]["name"]).suffix.lower().removeprefix(".")
+        return Source(source.editions, source.assets, kind + ":" + key)
 
     def upload(self, filename, data):
-        if (not 0 < len(data) <= MAX_SOURCE or not filename.lower().endswith(".docx")
+        suffix = Path(filename).suffix.lower()
+        if (not 0 < len(data) <= MAX_SOURCE or suffix not in FORMATS
                 or len(filename) > 240 or any(ord(char) < 32 or char in "/\\" for char in filename)):
-            raise ValueError("Choose a DOCX file up to 16 MiB with a valid filename.")
+            raise ValueError("Choose a DOCX or PDF file up to 16 MiB with a valid filename.")
+        if suffix == ".pdf" and b"%PDF-" not in data[:1024]:
+            raise ValueError("The selected file does not have a PDF header.")
         key = sha256(data).hexdigest()
         with self.state_lock():
             batch = self.load()
@@ -120,7 +126,7 @@ class DocxBatch:
             items[key] = {"name": filename, "size": len(data), "state": "queued"}
             folder = self.item_path(batch, key)
             folder.mkdir(parents=True, exist_ok=True)
-            (folder / "source.docx").write_bytes(data)
+            (folder / ("source" + suffix)).write_bytes(data)
             self.save(batch)
             return f"Added {filename}."
 
@@ -147,8 +153,6 @@ class DocxBatch:
 
     def start(self, batch_id, retry=""):
         program = converter_path()
-        if program is None:
-            raise ValueError("Local Pandoc is unavailable. Install a compatible Pandoc and try again.")
         with ExitStack() as leases:
             leases.enter_context(local_process_lock(self.profile / "conversion.lock", BUSY))
             leases.enter_context(self.batch_worker())
@@ -158,13 +162,19 @@ class DocxBatch:
                     self.item_path(batch, retry)
                     if batch["items"][retry]["state"] not in RETRYABLE:
                         raise ValueError("Select a failed, cancelled or interrupted file to retry.")
+                    queued = [batch["items"][retry]]
+                else:
+                    queued = [item for item in batch["items"].values() if item["state"] == "queued"]
+                if not queued:
+                    raise ValueError("Add documents or retry an interrupted conversion.")
+                if program is None and all(Path(item["name"]).suffix.lower() == ".docx" for item in queued):
+                    raise ValueError("Local Pandoc is unavailable. Install a compatible Pandoc and try again.")
+                if retry:
                     batch["items"][retry]["state"] = "queued"
                     self.save(batch)
-                elif not any(item["state"] == "queued" for item in batch["items"].values()):
-                    raise ValueError("Add DOCX files or retry an interrupted conversion.")
             owned = leases.pop_all()
             worker = Thread(target=self.work, args=(owned, batch_id, program, retry),
-                            name="kbforge-docx-conversion", daemon=True)
+                            name="kbforge-document-conversion", daemon=True)
             try:
                 worker.start()
             except RuntimeError:
@@ -210,22 +220,35 @@ class DocxBatch:
                     self.save(batch)
                 folder = self.item_path(batch, key)
                 try:
-                    source = folder / "source.docx"
+                    suffix = Path(item["name"]).suffix.lower()
+                    source = folder / ("source" + suffix)
                     with source.open("rb") as stream:
                         if source.stat().st_size != item["size"] or file_digest(stream, "sha256").hexdigest() != key:
-                            raise ValueError("The staged DOCX changed. Clear the batch and add the original document again.")
-                    proposal, warnings, table_review = convert_docx(
-                        source, item["name"], program=program,
-                        cancelled=lambda: self.load()["items"][key]["state"] == "stopping",
-                    )
-                    self.finish(batch_id, key, proposal=proposal, warnings=warnings, table_review=table_review)
+                            raise ValueError("The staged document changed. Clear the batch and add the original again.")
+
+                    def cancelled():
+                        return self.load()["items"][key]["state"] == "stopping"
+
+                    table_review, pdf_loss = "", False
+                    if suffix == ".pdf":
+                        from .pdf_import import convert_pdf
+
+                        proposal, warnings, pdf_loss = convert_pdf(source, item["name"], cancelled=cancelled)
+                    else:
+                        if program is None:
+                            raise ValueError("Local Pandoc is unavailable. Install a compatible Pandoc and retry this file.")
+                        proposal, warnings, table_review = convert_docx(
+                            source, item["name"], program=program, cancelled=cancelled,
+                        )
+                    self.finish(batch_id, key, proposal=proposal, warnings=warnings,
+                                table_review=table_review, pdf_loss=pdf_loss)
                 except ConversionCancelled:
                     self.finish(batch_id, key)
                 except (ValueError, OSError) as error:
                     message = str(error) if isinstance(error, ValueError) else "The converter or staging files could not be accessed."
                     self.finish(batch_id, key, error=message)
 
-    def finish(self, batch_id, key, *, proposal=None, warnings=(), table_review="", error=""):
+    def finish(self, batch_id, key, *, proposal=None, warnings=(), table_review="", pdf_loss=False, error=""):
         with self.state_lock(timeout=60):
             batch = self.collection_batch(batch_id)
             item = batch["items"][key]
@@ -248,5 +271,6 @@ class DocxBatch:
                     assets.mkdir()
                     for name, content in proposal.assets.items():
                         (assets / name).write_bytes(content)
-                    item.update(state="ready", warnings=list(warnings), table_review=table_review, proposal_size=size)
+                    item.update(state="ready", warnings=list(warnings), table_review=table_review,
+                                pdf_loss=pdf_loss, proposal_size=size)
             self.save(batch)

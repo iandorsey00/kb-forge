@@ -16,9 +16,9 @@ from xml.dom import minidom
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from kbforge.docx import ConversionCancelled, convert_docx, converter_path, package_media, pandoc_output
-from kbforge.docx_batches import DocxBatch
+from kbforge.document_batches import DocumentBatch
 from kbforge.docx_tables import TABLE_LAYOUT, TABLE_LOSS, WORD
-from kbforge.docx_ui import confirm_review, table_review_status
+from kbforge.document_ui import confirm_review, table_review_status
 from kbforge.importing import (Source, confirmation_record, import_receipts, inspect_import, install_import,
                                load_sources, portable_markdown, recover_import_confirmation)
 from kbforge.repository import Repository, initialize_collection, load_article
@@ -90,7 +90,7 @@ class BatchTest(unittest.TestCase):
         self.profile = self.root / "staging"
         initialize_collection(self.collection, "Fictional Migration", "DOC", 4, "en-US")
         self.repo = Repository(self.collection)
-        self.batch = DocxBatch(self.collection, self.profile)
+        self.batch = DocumentBatch(self.collection, self.profile)
 
     def wait(self, description, condition):
         deadline = monotonic() + 20
@@ -152,7 +152,7 @@ class BatchTest(unittest.TestCase):
                 path = fictional_complex_docx(self.root / f"{mode}.docx", nested=mode == "update",
                                               merged=mode == "new", opaque=True)
                 # Give each mode its own staging area.
-                store = DocxBatch(self.collection, self.root / f"{mode}-staging")
+                store = DocumentBatch(self.collection, self.root / f"{mode}-staging")
                 data = path.read_bytes()
                 store.upload(path.name, data)
                 batch_id = store.load()["id"]
@@ -177,7 +177,7 @@ class BatchTest(unittest.TestCase):
                 handler = Mock(repo=self.repo)
                 before = article.read_bytes()
                 reservations = self.repo.reservations()
-                with patch("kbforge.docx_ui.render_review") as rejected:
+                with patch("kbforge.document_ui.render_review") as rejected:
                     confirm_review(handler, store, batch, key, values)
                 self.assertIn("Acknowledge the missing", rejected.call_args.kwargs["notice"])
                 self.assertFalse(store.receipt(batch, key).exists())
@@ -220,16 +220,16 @@ class BatchTest(unittest.TestCase):
     def test_missing_converter_and_file_limits_leave_staging_available(self):
         self.batch.upload("example.docx", b"synthetic")
         batch_id = self.batch.load()["id"]
-        with patch("kbforge.docx_batches.converter_path", return_value=None):
+        with patch("kbforge.document_batches.converter_path", return_value=None):
             with self.assertRaisesRegex(ValueError, "Pandoc is unavailable"):
                 self.batch.start(batch_id)
         for filename in ("../escape.docx", "example.pdf", "path\\escape.docx"):
             with self.assertRaises(ValueError):
                 self.batch.upload(filename, b"synthetic")
-        with patch("kbforge.docx_batches.MAX_SOURCE", 8):
+        with patch("kbforge.document_batches.MAX_SOURCE", 8):
             with self.assertRaisesRegex(ValueError, "16 MiB"):
                 self.batch.upload("other.docx", b"123456789")
-        with patch("kbforge.docx_batches.MAX_FILES", 1):
+        with patch("kbforge.document_batches.MAX_FILES", 1):
             with self.assertRaisesRegex(ValueError, "10 files"):
                 self.batch.upload("other.docx", b"other")
         self.assertIn("already", self.batch.upload("copy.docx", b"synthetic"))
@@ -260,17 +260,17 @@ class BatchTest(unittest.TestCase):
         for filename, data in zip(("first.docx", "second.docx", "third.docx"), (original, second, third)):
             self.batch.upload(filename, data)
         batch_id = self.batch.load()["id"]
-        distinct = DocxBatch(self.root / "different-collection", self.profile)
+        distinct = DocumentBatch(self.root / "different-collection", self.profile)
         distinct.upload("distinct.docx", original)
-        with patch("kbforge.docx_batches.converter_path", return_value="test-converter"), patch(
-                "kbforge.docx_batches.convert_docx", side_effect=convert):
+        with patch("kbforge.document_batches.converter_path", return_value="test-converter"), patch(
+                "kbforge.document_batches.convert_docx", side_effect=convert):
             self.batch.start(batch_id)
             self.assertTrue(arrives.wait(10))
             with self.assertRaisesRegex(ValueError, "already running"):
                 distinct.start(distinct.load()["id"])
             self.batch.cancel(batch_id)
             self.wait("cancelled batch never stopped", lambda: not self.batch.converting())
-            reopened = DocxBatch(self.collection, self.profile)
+            reopened = DocumentBatch(self.collection, self.profile)
             items = reopened.load()["items"]
             self.assertEqual([items[key]["state"] for key in (first_key, second_key, third_key)],
                              ["ready", "cancelled", "cancelled"])
@@ -295,7 +295,7 @@ class BatchTest(unittest.TestCase):
         self.assertIn("source.md", self.batch.source(batch, key).editions)
         review = {"generation": "test", "options": {"corrections": {"source.md": [{"title": "Review title"}, "Saved Markdown"]}}}
         self.batch.save_review(batch_id, key, "", review)
-        reopened = DocxBatch(self.collection, self.profile)
+        reopened = DocumentBatch(self.collection, self.profile)
         self.assertEqual(reopened.load()["selected"], key)
         self.assertEqual(reopened.review(batch, key), review)
         with self.assertRaisesRegex(ValueError, "another tab"):
@@ -308,7 +308,7 @@ class BatchTest(unittest.TestCase):
         key, = batch["items"]
         batch["items"][key]["state"] = "running"
         self.batch.save(batch)
-        reopened = DocxBatch(self.collection, self.profile)
+        reopened = DocumentBatch(self.collection, self.profile)
         self.assertEqual(reopened.mark_interrupted()["items"][key]["state"], "interrupted")
         self.assertFalse(self.repo.reservations())
 
