@@ -92,7 +92,8 @@ class AcceptanceGUITest(unittest.TestCase):
         regression.mkdir()
         (regression / "report.json").write_text(json.dumps({"identity": report["identity"]}), encoding="utf-8")
         (regression / "report.md").write_text("# Fictional regression result\n", encoding="utf-8")
-        (self.output / "automated-console.log").write_text("Fictional traceback.\n", encoding="utf-8")
+        console_log = self.output / "automated-console.log"
+        console_log.write_bytes(b"Fictional traceback.\r\n")
         (self.output / "fixture-secret.txt").write_text("Fictional unrelated fixture\n", encoding="utf-8")
         package = runner.export()
         self.assertRegex(package.name, r"-verification-[a-z]+-\d{8}-\d{6}Z-")
@@ -100,7 +101,7 @@ class AcceptanceGUITest(unittest.TestCase):
             self.assertIsNone(bundle.testzip())
             self.assertEqual(json.loads(bundle.read("acceptance/report.json"))["assisted"][0]["status"], "PASS")
             self.assertEqual(json.loads(bundle.read("regression/report.json"))["identity"], report["identity"])
-            self.assertEqual(bundle.read("automated-console.log"), b"Fictional traceback.\n")
+            self.assertEqual(bundle.read("automated-console.log"), console_log.read_bytes())
             self.assertNotIn("fixture-secret.txt", bundle.namelist())
 
     def test_rejects_requests_without_session_and_unsafe_artifacts(self):
