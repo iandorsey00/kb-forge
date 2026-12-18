@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from .docx import ConversionCancelled, convert_docx, converter_path
 from .importing import MAX_SOURCE, Source, confirmation_record, load_sources, owns_import_lock
-from .local_settings import LocalLockBusy, local_process_lock, user_config_directory
+from .local_settings import LocalLockBusy, local_process_lock, native_io_path, user_config_directory
 from .repository import read_mapping, write_json
 
 MAX_FILES = 10
@@ -32,8 +32,8 @@ class DocumentBatch:
         # Keep the original profile location so saved DOCX imports still open.
         profile = Path(profile) if profile is not None else user_config_directory() / "docx-imports"
         identity = sha256(os.fsencode(os.path.normcase(str(collection)))).hexdigest()
-        self.profile = profile
-        self.directory = profile / identity
+        self.profile = native_io_path(profile)
+        self.directory = self.profile / identity
         self.manifest = self.directory / "batch.json"
 
     def state_lock(self, *, timeout=0):

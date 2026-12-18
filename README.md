@@ -51,6 +51,8 @@ For Word documents and PDFs, open **Import article → Convert or resume a docum
 
 Run repository validation without the browser with `python3 -m kbforge demo-work --validate`. Exit code 1 indicates errors. Run the automated tests with `python3 -m unittest discover -s tests`. For the browser tests, install `websocket-client` in the test environment, set `KBFORGE_CHROME` to the Chrome or Chromium executable, and run the same command.
 
+Run `python3 -B tests/run_ci.py --output /path/to/new-test-results` to run the regression and automated acceptance checks and create a timestamped ZIP with both reports and the console log. Use a new folder outside the checkout. Add `--assisted` to open the graphical runner after automation. In **Results → Download report ZIP**, download an updated ZIP that includes the assisted review. Review local paths and attachments before sharing.
+
 ## Reference
 
 See the [architecture and implementation priorities](docs/architecture.md) for design decisions, current limits, and the order of planned improvements.

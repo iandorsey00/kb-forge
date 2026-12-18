@@ -2,7 +2,7 @@
 
 from ipaddress import ip_address
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 from threading import Lock, Thread
 from urllib.request import urlopen
 import base64
@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 from kbforge.app import Handler
 from kbforge.diagrams import RENDER_PROCESS_TIMEOUT, RENDER_QUEUE_TIMEOUT
+from kbforge.local_settings import native_io_path
 from kbforge.network import AddressHTTPServer
 from kbforge.publishing import export_html
 from kbforge.repository import INITIAL_BODY, Repository, load_article, save_article, write_json
@@ -50,9 +51,10 @@ class BrowserNavigating(Exception):
 class BrowserTest(unittest.TestCase):
     def setUp(self):
         self.evidence = BrowserEvidence.install(self)
-        workspace = TemporaryDirectory()
+        temp_root = Path(gettempdir())
+        workspace = TemporaryDirectory(dir=native_io_path(temp_root))
         self.addCleanup(self.clean_workspace, workspace)
-        self.root = Path(workspace.name)
+        self.root = temp_root / Path(workspace.name).name
         collection = self.root / "collection"
         shutil.copytree(EXAMPLE, collection)
         config = Repository(collection).config

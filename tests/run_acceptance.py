@@ -239,32 +239,56 @@ def save_report(output, report):
     tmp.replace(output / "report.md")
 
 
-def archive_report(output, report):
-    from tempfile import NamedTemporaryFile
-
+def report_files(output, report):
     names = {"report.md", "report.json", *report.get("extra_artifacts", [])}
     for result in (*report["automated"], *report["assisted"], *(item["result"] for item in report.get("history", []))):
         names.update(result.get("artifacts", []))
+    for name in sorted(names):
+        relative = Path(name)
+        if name not in ("report.md", "report.json", "assisted-workspace.log") and relative.parts[:1] != ("artifacts",):
+            continue
+        path = output / relative
+        if path.resolve().is_relative_to(output) and path.is_file() and not path.is_symlink():
+            yield path
+
+
+def write_report_zip(output, report, kind, files):
+    from tempfile import NamedTemporaryFile
+
     config = report["configuration"]
     candidate = re.sub(r"[^a-zA-Z0-9.-]", "-", config["candidate"]) or "unversioned"
     system = re.sub(r"[^a-z0-9-]", "-", config["platform"].lower())
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
-    prefix = f"kb-forge-{candidate}-acceptance-{system}-{timestamp}-"
+    prefix = f"kb-forge-{candidate}-{kind}-{system}-{timestamp}-"
     with NamedTemporaryFile(dir=output, prefix=prefix, suffix=".zip", delete=False) as stream:
         target = Path(stream.name)
     try:
         with ZipFile(target, "w", compression=ZIP_DEFLATED) as bundle:
-            for name in sorted(names):
-                relative = Path(name)
-                if name not in ("report.md", "report.json", "assisted-workspace.log") and relative.parts[:1] != ("artifacts",):
-                    continue
-                path = output / relative
+            for path in files:
                 if path.resolve().is_relative_to(output) and path.is_file() and not path.is_symlink():
-                    bundle.write(path, relative.as_posix())
+                    bundle.write(path, path.relative_to(output).as_posix())
     except BaseException:
         target.unlink(missing_ok=True)
         raise
     return target
+
+
+def archive_report(output, report):
+    return write_report_zip(output, report, "acceptance", report_files(output, report))
+
+
+def archive_results(output, report):
+    """Include both reports and their diagnostics when opened from a consolidated run."""
+    root = output.parent
+    regression = root / "regression" / "report.json"
+    if output.name != "acceptance" or not regression.is_file() or regression.resolve() != regression:
+        return archive_report(output, report)
+    if json.loads(regression.read_text(encoding="utf-8"))["identity"] != report["identity"]:
+        raise ValueError("The acceptance and regression reports describe different candidates.")
+    files = [*report_files(output, report), regression, regression.with_name("report.md"),
+             root / "inventory.json", root / "automated-console.log"]
+    files.extend(sorted(regression.parent.glob("*/browser-diagnostics.jsonl")))
+    return write_report_zip(root, report, "verification", files)
 
 
 class AcceptanceResult(unittest.TextTestResult):

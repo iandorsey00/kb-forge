@@ -16,6 +16,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from kbforge.local_settings import native_io_path
 from kbforge.repository import Repository, initialize_collection
 from kbforge.update import git
 from test_import_lifecycle import markdown
@@ -141,8 +142,11 @@ class SupervisedFixture:
 @contextmanager
 def assisted_update_fixture(output):
     """Use the graphical rehearsal's checkout and state layout under a long report path."""
-    with TemporaryDirectory(prefix=".update-rehearsal-", dir=output) as temporary:
-        root = Path(temporary).resolve()
+    # Git can write long ref paths even on Windows hosts where ordinary Python
+    # paths cannot enumerate them during cleanup.
+    with TemporaryDirectory(prefix=".update-rehearsal-", dir=native_io_path(output)) as temporary:
+        # Git for Windows needs the conventional path when it launches a helper.
+        root = output / Path(temporary).name
         # Match a Windows acceptance output nested below a user profile. Keep
         # individual components short and include spaces without shell quoting.
         nested = root / "Windows rehearsal with spaces"

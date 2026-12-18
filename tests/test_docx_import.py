@@ -7,7 +7,7 @@ from subprocess import Popen, run
 import base64
 import os
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 from threading import Event
 from time import monotonic, sleep
 import unittest
@@ -21,6 +21,7 @@ from kbforge.docx_tables import TABLE_LAYOUT, TABLE_LOSS, WORD
 from kbforge.document_ui import confirm_review, table_review_status
 from kbforge.importing import (Source, confirmation_record, import_receipts, inspect_import, install_import,
                                load_sources, portable_markdown, recover_import_confirmation)
+from kbforge.local_settings import native_io_path
 from kbforge.repository import Repository, initialize_collection, load_article
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "docx" / "fictional-station.md"
@@ -85,7 +86,9 @@ def fictional_complex_docx(path, *, merged=False, nested=False, opaque=False):
 
 class BatchTest(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        temp_root = Path(gettempdir())
+        temporary = self.enterContext(TemporaryDirectory(dir=native_io_path(temp_root)))
+        self.root = temp_root / Path(temporary).name
         self.collection = self.root / "collection"
         self.profile = self.root / "staging"
         initialize_collection(self.collection, "Fictional Migration", "DOC", 4, "en-US")
@@ -282,6 +285,8 @@ class BatchTest(unittest.TestCase):
 
     @unittest.skipUnless(PANDOC, "DOCX conversion uses optional local Pandoc.")
     def test_failed_file_does_not_stop_review_and_restart_keeps_saved_edits(self):
+        self.profile = self.profile / "Fictional workspace with spaces" / "Deep document review"
+        self.batch = DocumentBatch(self.collection, self.profile)
         path = fictional_docx(self.root / "fictional.docx")
         self.batch.upload("invalid.docx", b"Not a DOCX")
         self.batch.upload(path.name, path.read_bytes())
@@ -290,9 +295,16 @@ class BatchTest(unittest.TestCase):
         self.batch.start(batch_id)
         self.wait("batch did not finish", lambda: not self.batch.converting())
         batch = self.batch.select(batch_id, key)
-        self.assertEqual(batch["items"][key]["state"], "ready")
+        self.assertEqual(batch["items"][key]["state"], "ready", batch["items"][key].get("message"))
         self.assertIn("failed", [item["state"] for item in batch["items"].values()])
-        self.assertIn("source.md", self.batch.source(batch, key).editions)
+        proposal = self.batch.source(batch, key)
+        self.assertIn("source.md", proposal.editions)
+        asset, = proposal.assets
+        self.assertEqual(proposal.assets[asset], PNG)
+        staged_asset = self.batch.item_path(batch, key) / "proposal" / "assets" / asset
+        self.assertGreater(len(str(staged_asset).removeprefix("\\\\?\\")), 260)
+        if os.name == "nt":
+            self.assertTrue(str(staged_asset).startswith("\\\\?\\"))
         review = {"generation": "test", "options": {"corrections": {"source.md": [{"title": "Review title"}, "Saved Markdown"]}}}
         self.batch.save_review(batch_id, key, "", review)
         reopened = DocumentBatch(self.collection, self.profile)

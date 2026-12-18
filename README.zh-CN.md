@@ -51,6 +51,8 @@ python3 -m kbforge demo-work
 
 可通过 `python3 -m kbforge demo-work --validate` 在终端中校验知识库。退出状态码 1 表示存在错误。运行 `python3 -m unittest discover -s tests` 可执行自动化测试。浏览器回归测试还需安装 `websocket-client`，并将 `KBFORGE_CHROME` 设为 Chrome 或 Chromium 可执行文件的路径，再运行同一命令。
 
+运行 `python3 -B tests/run_ci.py --output /path/to/new-test-results` 可执行回归测试和自动验收，并生成带时间戳的 ZIP，包含两份报告和控制台日志。请在 Git 工作副本之外指定一个新文件夹。添加 `--assisted` 可在自动测试结束后打开图形验收工具。在 **Results → Download report ZIP** 中可下载包含人工验收结果的新版 ZIP。分享前请检查本地文件路径及附件。
+
 ## 参考资料
 
 参阅[架构与实施优先级](docs/architecture.zh-CN.md)，了解设计决策、当前限制及改进顺序。

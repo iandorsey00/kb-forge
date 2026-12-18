@@ -11,6 +11,18 @@ class LocalLockBusy(ValueError):
     pass
 
 
+def native_io_path(path):
+    """Use extended Windows paths for file I/O without requiring a registry setting."""
+    if os.name != "nt":
+        return Path(path)
+    absolute = os.path.abspath(path)
+    if absolute.startswith(("\\\\?\\", "\\\\.\\")):
+        return Path(absolute)
+    if absolute.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + absolute[2:])
+    return Path("\\\\?\\" + absolute)
+
+
 @contextmanager
 def local_process_lock(path, message, *, timeout=0):
     """Use a host-local file lease that the OS releases when the process exits."""
