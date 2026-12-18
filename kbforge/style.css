@@ -502,8 +502,8 @@ button:disabled { cursor:not-allowed; opacity:.6; }
 
 nav.site {
   display:grid;
-  grid-template-columns:minmax(0,1fr) max-content minmax(11.5rem,14.5rem) max-content;
-  grid-template-areas:"brand links search settings";
+  grid-template-columns:minmax(0,1fr) max-content minmax(11.5rem,14.5rem);
+  grid-template-areas:"brand links search";
   gap:.55rem 1rem;
 }
 .site .workspace-brand {grid-area:brand;margin:0;min-width:0}
@@ -515,17 +515,15 @@ nav.site {
 .site .action-menu-panel a {color:var(--ink)}
 .site .action-menu-panel {max-width:calc(100vw - 7rem)}
 .site .action-menu {margin:0}
-.workspace-settings {grid-area:settings;justify-self:start}
 .site a[aria-current="page"] {text-decoration:underline;text-underline-offset:.25em}
 .site .workspace-search {grid-area:search;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto}
 .site .workspace-search input {width:100%;min-width:0}
 .site .workspace-search button {padding-inline:.68rem}
 @media (max-width:720px) {
-  nav.site {grid-template-columns:minmax(0,1fr) minmax(12rem,17rem);grid-template-areas:"brand brand" "links settings" "search search"}
+  nav.site {grid-template-columns:minmax(0,1fr);grid-template-areas:"brand" "links" "search"}
   .workspace-title {white-space:normal;overflow-wrap:anywhere}
 }
 @media (max-width:450px) {
-  nav.site {grid-template-columns:minmax(0,1fr) auto}
   .workspace-links {gap:.28rem .65rem}
 }
 

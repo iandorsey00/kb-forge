@@ -191,9 +191,9 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
 <form class="workspace-search" action="/catalog" role="search">
 <input type="search" name="q" aria-label="Search articles" placeholder="Search articles">
 <button>Search</button></form>"""
-        links = (f'<a href="/catalog"{catalog_current}>Catalog</a>' +
+        links = (f'<a href="/catalog"{catalog_current}>Catalog</a>'
+                 f'<a class="workspace-settings" href="/settings"{settings_current}>Settings</a>' +
                  action_menu("Create", (("New article", "/create"), ("Import article", "/import")))) if self.repo else ""
-        settings = f'<a class="workspace-settings" href="/settings"{settings_current}>Settings</a>' if self.repo else ""
         if not self.repo:
             search = ""
         self.send_content(
@@ -203,7 +203,7 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
 <body data-collection="{collection_key}"{' data-supervised="yes"' if manager and manager.supervisor else ''} style="{esc(css)}">
 <nav class="site" aria-label="Workspace"><strong class="workspace-brand"><a href="/"{brand_current}>{logo}<span class="workspace-title" title="{name}">{name}</span></a></strong>
 <div class="workspace-links">{links}</div>
-{search}{settings}</nav>
+{search}</nav>
 <main{layout}>{body}</main><footer class="workspace-footer"><span>KB Forge {esc(release_version())}</span>
 <a href="{RELEASES_URL.removesuffix('/releases')}" rel="noreferrer">GitHub</a></footer>
 {recovery_script}<script src="/app.js" defer></script></body></html>""",

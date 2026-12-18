@@ -1190,8 +1190,8 @@ class BrowserTest(unittest.TestCase):
         self.wait(lambda: self.js("document.querySelector('.workspace-title')?.textContent.includes('Northshore')"), "first collection")
         first = self.js("location.origin")
         self.assertFalse(self.js("""!!document.querySelector('.workspace-collection, nav.site a[href="/collections"]')"""))
-        self.assertEqual(self.js("[...document.querySelectorAll('nav.site :is(.workspace-links > a, summary, .workspace-settings)')].map(e => e.textContent)"),
-                         ["Catalog", "Create", "Settings"])
+        self.assertEqual(self.js("[...document.querySelectorAll('nav.site :is(.workspace-links > a, summary)')].map(e => e.textContent)"),
+                         ["Catalog", "Settings", "Create"])
         self.click("nav.site summary")
         self.assertEqual(self.js("[...document.querySelectorAll('nav.site .action-menu-panel a')].map(e => e.textContent)"),
                          ["New article", "Import article"])
@@ -1304,20 +1304,26 @@ class BrowserTest(unittest.TestCase):
     def test_long_workspace_title_keeps_search_in_header_row(self):
         self.repo.config["workspace"] = {"name": "Northshore Technical Support and Field Services Knowledge Base"}
         self.workspace("/", "!!document.querySelector('.workspace-title')")
-        for width in (1200, 1020, 850, 640, 420):
+        for width in (1200, 1020, 850, 640, 420, 320):
             with self.subTest(width=width):
                 self.cdp("Emulation.setDeviceMetricsOverride", width=width, height=860, deviceScaleFactor=1, mobile=False)
                 result = self.js("""(() => {
                     const brand = document.querySelector('.workspace-brand').getBoundingClientRect();
                     const search = document.querySelector('.workspace-search').getBoundingClientRect();
-                    const width = document.querySelector('.workspace-search input').offsetWidth;
-                    return [Math.abs(brand.top + brand.height/2 - search.top - search.height/2), width,
-                            document.documentElement.scrollWidth <= innerWidth];
+                    const catalog = document.querySelector('.workspace-links a[href="/catalog"]').getBoundingClientRect();
+                    const settings = document.querySelector('.workspace-settings').getBoundingClientRect();
+                    return {
+                        searchOffset: Math.abs(brand.top + brand.height/2 - search.top - search.height/2),
+                        searchWidth: document.querySelector('.workspace-search input').offsetWidth,
+                        fitsViewport: document.documentElement.scrollWidth <= innerWidth,
+                        settingsNextToCatalog: catalog.right <= settings.left && Math.abs(catalog.top - settings.top) < 2,
+                    };
                 })()""")
-                self.assertGreater(result[1], 80)
-                self.assertTrue(result[2])
+                self.assertGreater(result["searchWidth"], 80)
+                self.assertTrue(result["fitsViewport"])
+                self.assertTrue(result["settingsNextToCatalog"])
                 if width > 720:
-                    self.assertLess(result[0], 2)
+                    self.assertLess(result["searchOffset"], 2)
                 self.capture_artifact(f"header-{width}")
 
     def test_theme_applies_to_workspace_catalog_and_publication(self):
