@@ -12,12 +12,13 @@ from time import monotonic, sleep
 import unittest
 from unittest.mock import Mock, patch
 
+from kbforge._pdf_worker import MEMORY_EXCEEDED, MEMORY_LIMIT, darwin_process, darwin_resident_memory
 from kbforge.document_batches import DocumentBatch
 from kbforge.document_ui import confirm_review
 from kbforge.importing import confirmation_record, inspect_import, portable_markdown
 from kbforge.pdf import pdf_available
 from kbforge.pdf_import import TSV_HEADER, convert_pdf, ocr_lines, ocr_tools, text_tools
-from kbforge.pdf_process import pdf_tool
+from kbforge.pdf_process import MAX_DIAGNOSTICS, pdf_tool
 from kbforge.repository import Repository, initialize_collection, load_article
 
 PDF_TOOLS = all(text_tools().values())
@@ -64,8 +65,8 @@ def fictional_pdf(*, text_pages=(("Fictional relay check",),), scanned=False, sc
 
 
 class ToolTest(unittest.TestCase):
-    def test_pdf_tool_cancels_a_running_subprocess_and_bounds_output(self):
-        stop = monotonic() + 0.2
+    def test_pdf_tool_cancels_a_running_subprocess(self):
+        stop = monotonic() + 0.5
 
         def check():
             if monotonic() >= stop:
@@ -74,8 +75,36 @@ class ToolTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Stopped by the test deadline"):
             pdf_tool(sys.executable, ["-c", "import time; time.sleep(15)"],
                      label="Test", check=check, limit=64)
-        with self.assertRaisesRegex(ValueError, "output limit"):
-            pdf_tool(sys.executable, ["-c", "print('x' * 2000)"], label="Test", check=lambda: None, limit=64)
+
+    def test_pdf_tool_preserves_binary_stdin_stdout_and_diagnostics_at_limit(self):
+        data = bytes(range(64))
+        with TemporaryDirectory() as folder:
+            source = Path(folder) / "fictional scan.bin"
+            source.write_bytes(data)
+            code = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stderr.buffer.write(b'fixture')"
+            with source.open("rb") as file:
+                output, warnings = pdf_tool(sys.executable, ["-c", code], label="Test",
+                                            check=lambda: None, limit=len(data), source=file)
+        self.assertEqual(output, data)
+        self.assertTrue(warnings)
+
+    def test_pdf_tool_rejects_output_one_byte_above_either_limit(self):
+        for stream, size in (("stdout", 65), ("stderr", MAX_DIAGNOSTICS + 1)):
+            with self.subTest(stream=stream):
+                code = f"import sys; sys.{stream}.buffer.write(b'x' * {size})"
+                with self.assertRaisesRegex(ValueError, "output limit"):
+                    pdf_tool(sys.executable, ["-c", code], label="Test", check=lambda: None, limit=64)
+
+    def test_darwin_worker_checks_peak_after_a_short_lived_process(self):
+        native_command = [sys.executable, "-c", "pass"]
+        self.assertEqual(darwin_process(native_command, lambda _: 0, lambda: MEMORY_LIMIT + 1), MEMORY_EXCEEDED)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Requires the macOS process memory API.")
+    def test_darwin_worker_rejects_a_live_process_above_the_memory_limit(self):
+        native_command = [sys.executable, "-c", "import time; data = b'x' * (96 * 1024 * 1024); time.sleep(3)"]
+        with patch("kbforge._pdf_worker.MEMORY_LIMIT", 64 * 1024 * 1024):
+            # Use only live samples so the test cannot pass from the post-exit peak check.
+            self.assertEqual(darwin_process(native_command, darwin_resident_memory(), lambda: 0), MEMORY_EXCEEDED)
 
     def test_pdf_extraction_reports_missing_local_tools(self):
         with patch("kbforge.pdf_import.text_tools", return_value={"pdfinfo": None}):

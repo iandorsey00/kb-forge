@@ -85,31 +85,52 @@ jobs:
           test -f "$chrome"
           printf 'KBFORGE_CHROME=%s\n' "$chrome" >> "$GITHUB_ENV"
       - name: Provision local PDF conversion and OCR for synthetic tests
+        timeout-minutes: 8
         shell: bash
         run: |
+          work="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || printf '%s' "$RUNNER_TEMP")"
           case "$RUNNER_OS" in
             Windows)
               choco_root="$(cygpath -u "$ChocolateyInstall")"
               export PATH="$choco_root/bin:$PATH"
-              if ! command -v pdftotext; then
+              cygpath -m "$choco_root/bin" >> "$GITHUB_PATH"
+              if ! python -c 'import shutil; raise SystemExit(not all(shutil.which(t) for t in ("pdfinfo", "pdftotext", "pdfimages", "pdftoppm")))'; then
                 choco install poppler -y --no-progress
-                pdf_exe="$(find "$choco_root/lib/poppler" -iname pdftotext.exe -print -quit)"
+                pdf_exe="$(find "$choco_root/lib/poppler" -type f -iname pdftotext.exe -print -quit)"
                 test -n "$pdf_exe"
                 pdf_bin="$(dirname "$pdf_exe")"
                 export PATH="$pdf_bin:$PATH"
                 cygpath -m "$pdf_bin" >> "$GITHUB_PATH"
               fi
-              if ! command -v tesseract; then
+              if ! python -c 'import shutil; raise SystemExit(shutil.which("tesseract") is None)'; then
                 choco install tesseract -y --no-progress
-                ocr_bin="$(cygpath -u "$ProgramFiles")/Tesseract-OCR"
+              fi
+              if ! python -c 'import shutil; raise SystemExit(shutil.which("tesseract") is None)'; then
+                # Windows Python reads the native environment case-insensitively.
+                programs="$(python -c 'import os; print(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or os.environ.get("SystemDrive", "C:") + "/Program Files", end="")')"
+                ocr_bin="$(cygpath -u "$programs")/Tesseract-OCR"
+                test -f "$ocr_bin/tesseract.exe"
                 export PATH="$ocr_bin:$PATH"
                 cygpath -m "$ocr_bin" >> "$GITHUB_PATH"
               fi
-              cygpath -m "$choco_root/bin" >> "$GITHUB_PATH"
               ;;
             macOS)
-              command -v pdftotext || brew install poppler
-              command -v tesseract || brew install tesseract
+              if [[ "$RUNNER_ARCH" == X64 ]]; then
+                # Intel Homebrew attempted source builds. Use the conda-forge macOS binaries.
+                mamba="$work/micromamba"
+                curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 --max-time 90 \
+                  https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-osx-64 -o "$mamba"
+                printf '%s  %s\n' 8421462a1ef1df9f7acd114f9e2a24c1332ce4f4e29f44465b4acb44e2755172 "$mamba" | shasum -a 256 -c -
+                chmod u+x "$mamba"
+                native_tools="$work/pdf-tools"
+                "$mamba" --no-rc create --yes --root-prefix "$work/mamba" --prefix "$native_tools" \
+                  --override-channels --channel https://conda.anaconda.org/conda-forge poppler=26.12.0 tesseract=5.5.5
+                export PATH="$native_tools/bin:$PATH"
+                printf '%s\n' "$native_tools/bin" >> "$GITHUB_PATH"
+              else
+                command -v pdftotext || brew install poppler
+                command -v tesseract || brew install tesseract
+              fi
               ;;
             Linux)
               if ! command -v pdftotext || ! command -v tesseract; then
@@ -118,8 +139,17 @@ jobs:
               fi
               ;;
           esac
-          for tool in pdfinfo pdftotext pdfimages pdftoppm tesseract; do command -v "$tool"; done
-          work="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || printf '%s' "$RUNNER_TEMP")"
+          python - <<'PY'
+          import shutil
+          import subprocess
+
+          for name in ("pdfinfo", "pdftotext", "pdfimages", "pdftoppm", "tesseract"):
+              program = shutil.which(name)
+              if program is None:
+                  raise SystemExit(f"Native Python cannot find {name} on PATH")
+              option = "--version" if name == "tesseract" else "-v"
+              subprocess.run([program, option], check=True, timeout=15)
+          PY
           model_dir="$work/pdf-test-tessdata"
           mkdir "$model_dir"
           model_url=https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0

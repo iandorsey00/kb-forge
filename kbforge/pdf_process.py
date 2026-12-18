@@ -8,7 +8,8 @@ import subprocess
 import sys
 from threading import Thread
 
-ISOLATION_ERROR = 78
+from ._pdf_worker import ISOLATION_ERROR, MEMORY_EXCEEDED
+
 MAX_DIAGNOSTICS = 16 * 1024
 
 
@@ -50,6 +51,8 @@ def pdf_tool(program, arguments, *, label, check, limit, source=None):
                 raise ValueError(f"{label} exceeded the conversion output limit. Split the PDF into smaller files.")
             if child.returncode == ISOLATION_ERROR:
                 raise ValueError("The workspace could not create a bounded PDF converter process on this host.")
+            if child.returncode == MEMORY_EXCEEDED:
+                raise ValueError(f"{label} exceeded the converter memory limit. Split the PDF into smaller files.")
             if child.returncode or output.get("data") is None or output.get("diagnostics") is None:
                 raise ValueError(f"{label} could not finish. Check that the PDF is readable, unencrypted and within the conversion limits.")
             return output["data"], bool(output["diagnostics"].strip())

@@ -7,17 +7,64 @@ import sys
 MEMORY_LIMIT = 512 * 1024 * 1024
 FILE_LIMIT = 32 * 1024 * 1024
 ISOLATION_ERROR = 78
+MEMORY_EXCEEDED = 79
 
 
 def limit_posix():
     import resource
 
-    for kind, maximum in (
-        (resource.RLIMIT_AS, MEMORY_LIMIT), (resource.RLIMIT_FSIZE, FILE_LIMIT), (resource.RLIMIT_CORE, 0),
-    ):
+    limits = [(resource.RLIMIT_FSIZE, FILE_LIMIT), (resource.RLIMIT_CORE, 0)]
+    if sys.platform != "darwin":
+        limits.append((resource.RLIMIT_AS, MEMORY_LIMIT))
+    for kind, maximum in limits:
         _, hard = resource.getrlimit(kind)
         bound = maximum if hard == resource.RLIM_INFINITY else min(maximum, hard)
         resource.setrlimit(kind, (bound, bound))
+
+
+def darwin_resident_memory():
+    from ctypes import CDLL, Structure, byref, c_int, c_ubyte, c_uint64, c_void_p, get_errno
+
+    class RusageInfo(Structure):
+        _fields_ = [("uuid", c_ubyte * 16), ("user_time", c_uint64), ("system_time", c_uint64),
+                    ("package_wakeups", c_uint64), ("interrupt_wakeups", c_uint64), ("pageins", c_uint64),
+                    ("wired_size", c_uint64), ("resident_size", c_uint64), ("physical_footprint", c_uint64),
+                    ("start_time", c_uint64), ("exit_time", c_uint64)]
+
+    get_usage = CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pid_rusage
+    get_usage.argtypes = (c_int, c_int, c_void_p)
+    get_usage.restype = c_int
+
+    def resident_bytes(pid):
+        usage = RusageInfo()
+        if get_usage(pid, 0, byref(usage)):  # RUSAGE_INFO_V0
+            raise OSError(get_errno(), "macOS could not measure converter memory")
+        return usage.resident_size
+
+    return resident_bytes
+
+
+def darwin_process(command, resident_bytes, peak_bytes):
+    # A Darwin process can already have more than 512 MiB of virtual mappings at startup.
+    # Monitor the real resident set and check the kernel's recorded peak after exit.
+    resident_bytes(os.getpid())
+    with subprocess.Popen(command) as child:
+        while child.poll() is None:
+            try:
+                over_limit = resident_bytes(child.pid) > MEMORY_LIMIT
+            except OSError:
+                if child.poll() is not None:
+                    break
+                child.kill()
+                raise
+            if over_limit:
+                child.kill()
+                return MEMORY_EXCEEDED
+            try:
+                child.wait(timeout=0.025)
+            except subprocess.TimeoutExpired:
+                continue
+        return MEMORY_EXCEEDED if peak_bytes() > MEMORY_LIMIT else child.returncode
 
 
 def windows_job():
@@ -70,10 +117,19 @@ def main(command):
             windows_job()
         else:
             limit_posix()
+        if sys.platform == "darwin":
+            import resource
+
+            def peak_bytes():
+                return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+
+            return darwin_process(command, darwin_resident_memory(), peak_bytes)
     except (AttributeError, ImportError, OSError, ValueError):
         return ISOLATION_ERROR
     if os.name == "nt":
-        return subprocess.call(command, creationflags=subprocess.CREATE_NO_WINDOW)
+        # CREATE_NO_WINDOW needs explicit standard handles for the native child.
+        return subprocess.call(command, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
     os.execv(command[0], command)
 
 
