@@ -2,7 +2,7 @@
 
 from ipaddress import ip_address
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 from threading import Lock, Thread
 from urllib.request import urlopen
 import base64
@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 from kbforge.app import Handler
 from kbforge.diagrams import RENDER_PROCESS_TIMEOUT, RENDER_QUEUE_TIMEOUT
+from kbforge.local_settings import native_io_path
 from kbforge.network import AddressHTTPServer
 from kbforge.publishing import export_html
 from kbforge.repository import INITIAL_BODY, Repository, load_article, save_article, write_json
@@ -50,9 +51,10 @@ class BrowserNavigating(Exception):
 class BrowserTest(unittest.TestCase):
     def setUp(self):
         self.evidence = BrowserEvidence.install(self)
-        workspace = TemporaryDirectory()
+        temp_root = Path(gettempdir())
+        workspace = TemporaryDirectory(dir=native_io_path(temp_root))
         self.addCleanup(self.clean_workspace, workspace)
-        self.root = Path(workspace.name)
+        self.root = temp_root / Path(workspace.name).name
         collection = self.root / "collection"
         shutil.copytree(EXAMPLE, collection)
         config = Repository(collection).config
@@ -468,6 +470,117 @@ class BrowserTest(unittest.TestCase):
         snapshot = self.repo.path("history", "imports", article_id)
         self.assertEqual([path.read_bytes() for path in snapshot.glob("*/en-US.md")], [intervening])
         self.assertIn(b"Update from imported Markdown.", article.read_bytes())
+
+    def test_docx_batch_uses_the_import_interface_and_confirms_one_file(self):
+        from kbforge.document_batches import DocumentBatch
+        from test_docx_import import fictional_complex_docx, fictional_docx
+
+        store = DocumentBatch(self.repo.root, self.root / "docx")
+        self.enterContext(patch("kbforge.document_ui.open_batch", return_value=store))
+        first = fictional_docx(self.root / "first.docx")
+        second = fictional_complex_docx(self.root / "second.docx", nested=True, opaque=True)
+        original = self.repo.reservations()
+        self.workspace("/import", "!!document.querySelector('a[href=\"/import/documents\"]')")
+        self.click('a[href="/import/documents"]')
+        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('#document-files')"), "DOCX upload")
+        field = self.cdp("Runtime.evaluate", expression="document.querySelector('#document-files')")["result"]["objectId"]
+        self.cdp("DOM.setFileInputFiles", files=[str(first), str(second)], objectId=field)
+        self.click("form[data-document-upload] button")
+        self.wait(lambda: self.js("document.querySelectorAll('tbody tr').length === 2"), "two staged documents")
+        self.click('form:has(input[value="start"]) button')
+        self.wait(lambda: self.js("document.querySelectorAll('tbody a[href*=file]').length === 2"), "converted DOCX files", timeout=40)
+        self.assertEqual(self.repo.reservations(), original)
+        self.click('tbody a[href*="file"]')
+        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('#field-owner_0-input')"),
+                  "DOCX review with owner control")
+        self.js("document.querySelectorAll('details:has(#import-body-0)').forEach(panel => panel.open = true)")
+        self.input('[name="title_0"]', "Reviewed fictional station")
+        self.input('#field-owner_0-input', "Fictional Lab")
+        self.input('[name="type_0"]', "procedure")
+        body = self.js("document.querySelector('#import-body-0').value")
+        self.input('#import-body-0', body.replace('## Procedure', '## Steps'))
+        self.click('button[form="import-settings"]:not([name])')
+        self.wait(lambda: self.js("!!document.querySelector('#import-confirm')"), "saved DOCX review")
+        self.assertTrue(self.js("!!document.querySelector('.publication img[alt=\"Fictional signal panel\"]')"))
+        self.assertEqual(self.repo.reservations(), original)
+        self.click('a.button[href="/import/documents"]')
+        self.wait(lambda: self.js("!!Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'Resume last review')"),
+                  "saved review link")
+        self.click('.actions a[href*="file"]')
+        self.wait(lambda: self.js("document.querySelector('[name=title_0]')?.value === 'Reviewed fictional station' && "
+                                  "!!document.querySelector('#import-confirm')"), "resumed edits")
+        self.assertEqual(self.repo.reservations(), original)
+        self.click('#import-confirm [name="confirm"]')
+        self.click('#import-confirm button')
+        self.wait(lambda: self.js("document.querySelector('tbody')?.textContent.includes('Applied to FIELD-000005')"), "one confirmed draft")
+        saved = self.repo.article_path("FIELD-000005", "en-US")
+        self.assertEqual(load_article(saved)[0]["title"], "Reviewed fictional station")
+        self.assertIn("检查虚构光学状态台", load_article(saved)[1])
+        self.assertEqual(len(list((saved.parent / "assets").glob("docx-*.png"))), 1)
+        self.assertEqual(set(self.repo.reservations()) - set(original), {"FIELD-000005"})
+        self.assertEqual(self.js("document.querySelectorAll('tbody a[href*=file]').length"), 1)
+        self.assertIn("Table content missing", self.js("document.querySelector('tbody').textContent"))
+        self.click('tbody a[href*="file"]')
+        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('#field-owner_0-input')"),
+                  "review for a DOCX with missing table content")
+        self.assertIn("Some original table contents could not be recovered", self.js("document.querySelector('main').textContent"))
+        self.assertIn("Nested valve reading", self.js("document.querySelector('#import-body-0').value"))
+        self.js("document.querySelectorAll('details:has(#import-body-0)').forEach(panel => panel.open = true)")
+        self.input('#field-owner_0-input', "Fictional Lab")
+        self.input('[name="type_0"]', "procedure")
+        body = self.js("document.querySelector('#import-body-0').value")
+        self.input('#import-body-0', body.replace('## Procedure', '## Steps'))
+        self.click('button[form="import-settings"]:not([name])')
+        self.wait(lambda: self.js("document.querySelector('#docx-table-loss')?.required === true"),
+                  "required table contents acknowledgment")
+        self.assertEqual(set(self.repo.reservations()) - set(original), {"FIELD-000005"})
+
+    def test_pdf_batch_review_flags_scan_ocr_before_confirmation(self):
+        from kbforge.document_batches import DocumentBatch
+        from test_pdf_import import OCR_TOOLS, PDF_TOOLS, fictional_pdf, pdf_available
+
+        if not (PDF_TOOLS and OCR_TOOLS and pdf_available()):
+            self.skipTest("PDF batch review requires local Poppler and Tesseract and the fixture dependencies.")
+        store = DocumentBatch(self.repo.root, self.root / "pdf")
+        self.enterContext(patch("kbforge.document_ui.open_batch", return_value=store))
+        source = self.root / "fictional scan.pdf"
+        source.write_bytes(fictional_pdf(scanned=True))
+        original = self.repo.reservations()
+        self.workspace("/import", "!!document.querySelector('a[href=\"/import/documents\"]')")
+        self.click('a[href="/import/documents"]')
+        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('#document-files')"),
+                  "document upload")
+        field = self.cdp("Runtime.evaluate", expression="document.querySelector('#document-files')")["result"]["objectId"]
+        self.cdp("DOM.setFileInputFiles", files=[str(source)], objectId=field)
+        self.click("form[data-document-upload] button")
+        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('#document-ocr')"),
+                  "optional OCR controls for a queued PDF")
+        self.assertEqual(self.js("document.querySelector('#document-ocr').value"), "")
+        self.input("#document-ocr", "eng")
+        self.click("#document-conversion button")
+        self.wait(lambda: self.js("document.querySelector('tbody')?.textContent.includes('Check PDF conversion')"),
+                  "a flagged OCR proposal", timeout=40)
+        self.click('tbody a[href*="file"]')
+        self.wait(lambda: self.js("document.readyState === 'complete' && !!document.querySelector('#field-owner_0-input')"),
+                  "PDF proposal review")
+        self.assertIn("Local OCR (English)", self.js("document.querySelector('main').textContent"))
+        self.assertEqual(self.repo.reservations(), original)
+        self.js("document.querySelectorAll('details:has(#import-body-0)').forEach(panel => panel.open = true)")
+        self.input("#field-owner_0-input", "Fictional Lab")
+        self.input('[name="type_0"]', "procedure")
+        body = self.js("document.querySelector('#import-body-0').value")
+        self.assertIn("FICTIONAL SCANNED RELAY LABEL", body)
+        self.input("#import-body-0", "## Purpose\n\nCheck the fictional relay.\n\n## Steps\n\n" + body)
+        self.click('button[form="import-settings"]:not([name])')
+        self.wait(lambda: self.js("document.querySelector('#pdf-text-loss')?.required === true"),
+                  "required PDF conversion acknowledgment")
+        self.assertEqual(self.repo.reservations(), original)
+        self.click("#pdf-text-loss")
+        self.click('#import-confirm [name="confirm"]')
+        self.click("#import-confirm button")
+        self.wait(lambda: self.js("document.querySelector('tbody')?.textContent.includes('Applied to FIELD-000005')"),
+                  "an explicitly confirmed OCR draft")
+        self.assertEqual(set(self.repo.reservations()) - set(original), {"FIELD-000005"})
 
     def test_update_preflight_warns_and_requires_confirmation(self):
         proposal = StableUpdate("a" * 40, "b" * 40, "v1.2.0", ("requirements-import.txt",), True)
@@ -1077,8 +1190,8 @@ class BrowserTest(unittest.TestCase):
         self.wait(lambda: self.js("document.querySelector('.workspace-title')?.textContent.includes('Northshore')"), "first collection")
         first = self.js("location.origin")
         self.assertFalse(self.js("""!!document.querySelector('.workspace-collection, nav.site a[href="/collections"]')"""))
-        self.assertEqual(self.js("[...document.querySelectorAll('nav.site :is(.workspace-links > a, summary, .workspace-settings)')].map(e => e.textContent)"),
-                         ["Catalog", "Create", "Settings"])
+        self.assertEqual(self.js("[...document.querySelectorAll('nav.site :is(.workspace-links > a, summary)')].map(e => e.textContent)"),
+                         ["Catalog", "Settings", "Create"])
         self.click("nav.site summary")
         self.assertEqual(self.js("[...document.querySelectorAll('nav.site .action-menu-panel a')].map(e => e.textContent)"),
                          ["New article", "Import article"])
@@ -1191,20 +1304,26 @@ class BrowserTest(unittest.TestCase):
     def test_long_workspace_title_keeps_search_in_header_row(self):
         self.repo.config["workspace"] = {"name": "Northshore Technical Support and Field Services Knowledge Base"}
         self.workspace("/", "!!document.querySelector('.workspace-title')")
-        for width in (1200, 1020, 850, 640, 420):
+        for width in (1200, 1020, 850, 640, 420, 320):
             with self.subTest(width=width):
                 self.cdp("Emulation.setDeviceMetricsOverride", width=width, height=860, deviceScaleFactor=1, mobile=False)
                 result = self.js("""(() => {
                     const brand = document.querySelector('.workspace-brand').getBoundingClientRect();
                     const search = document.querySelector('.workspace-search').getBoundingClientRect();
-                    const width = document.querySelector('.workspace-search input').offsetWidth;
-                    return [Math.abs(brand.top + brand.height/2 - search.top - search.height/2), width,
-                            document.documentElement.scrollWidth <= innerWidth];
+                    const catalog = document.querySelector('.workspace-links a[href="/catalog"]').getBoundingClientRect();
+                    const settings = document.querySelector('.workspace-settings').getBoundingClientRect();
+                    return {
+                        searchOffset: Math.abs(brand.top + brand.height/2 - search.top - search.height/2),
+                        searchWidth: document.querySelector('.workspace-search input').offsetWidth,
+                        fitsViewport: document.documentElement.scrollWidth <= innerWidth,
+                        settingsNextToCatalog: catalog.right <= settings.left && Math.abs(catalog.top - settings.top) < 2,
+                    };
                 })()""")
-                self.assertGreater(result[1], 80)
-                self.assertTrue(result[2])
+                self.assertGreater(result["searchWidth"], 80)
+                self.assertTrue(result["fitsViewport"])
+                self.assertTrue(result["settingsNextToCatalog"])
                 if width > 720:
-                    self.assertLess(result[0], 2)
+                    self.assertLess(result["searchOffset"], 2)
                 self.capture_artifact(f"header-{width}")
 
     def test_theme_applies_to_workspace_catalog_and_publication(self):

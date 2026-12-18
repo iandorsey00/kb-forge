@@ -14,7 +14,7 @@ import webbrowser
 
 from kbforge.diagrams import DiagramUnavailable, chrome_path
 from kbforge.svg import RASTER_TYPES
-from run_acceptance import (WALKTHROUGHS, acceptance_cases, archive_report, assisted_workspace,
+from run_acceptance import (WALKTHROUGHS, acceptance_cases, archive_results, assisted_workspace,
                             automate, now, record_result, save_report, update_rehearsal)
 
 ASSETS = Path(__file__).with_name("acceptance_gui")
@@ -265,7 +265,7 @@ class Runner:
             self.report["extra_artifacts"] = [name for name in ("assisted-workspace.log", "artifacts/automated.log")
                                               if self.output_path(name).is_file()]
             self.save()
-            return archive_report(self.output, self.report)
+            return archive_results(self.output, self.report)
 
     def close(self):
         with self.lock:

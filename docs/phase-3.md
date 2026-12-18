@@ -77,14 +77,13 @@ The successful RC1 matrix took about seven minutes on Windows and twelve on Inte
 
 ## Future milestones
 
-### Milestone B · Document migration and discovery
+### Milestone B · Document migration
+
+KB Forge v0.19.0 focuses on bulk DOCX and PDF migration. Search improvements follow in a later version, with separate work on workspace and published search. Published indexes use only published fields. Milestones C and D remain follow-up work.
 
 - **DOCX and PDF import.** Use controlled Pandoc conversion for Word and evaluate local PDF text extraction before optional offline OCR for scanned pages. Cover English and Simplified Chinese. Report page-level conversion problems such as uncertain reading order, weak OCR confidence, and elements requiring manual reconstruction. Preserve provenance so reviewers can locate the original document and page.
 - **Bulk migration.** Stage batches from approved local sources, with progress, duplicate detection, and resumable review. Keep per-document conversion results and diagnostics so a single failure can be retried without repeating a batch. Let reviewers inspect and correct Markdown, metadata, document type, and assets before confirming a new draft or an update.
 - **Import safeguards.** Reuse the existing validation, ID reservations, stale-preview detection, revision snapshots, and explicit confirmation. Maintain a clear boundary between draft imports and publication. Keep source documents, OCR intermediates, and diagnostic output local, and use synthetic fixtures for testing.
-- **Knowledge discovery.** Improve authoring and published search separately, using only published fields in reader indexes.
-
-Milestone B starts after Milestone A acceptance and separate authorization.
 
 ### Milestone C · Localization and installation
 

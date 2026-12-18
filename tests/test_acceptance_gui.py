@@ -81,6 +81,29 @@ class AcceptanceGUITest(unittest.TestCase):
         for archive in files:
             self.assertRegex(archive.name, rf"^kb-forge-{version}-acceptance-{platform}-\d{{8}}-\d{{6}}Z-[\w-]+\.zip$")
 
+    def test_consolidated_export_includes_both_reports_and_console_traceback(self):
+        folder = self.output / "acceptance"
+        folder.mkdir()
+        report = load_report(folder)
+        record_result(report, "assisted", {"id": "collections", "name": "Collections", "status": "PASS",
+                                           "feedback": "Fictional review", "artifacts": []})
+        runner = Runner(folder, report, "assisted")
+        regression = self.output / "regression"
+        regression.mkdir()
+        (regression / "report.json").write_text(json.dumps({"identity": report["identity"]}), encoding="utf-8")
+        (regression / "report.md").write_text("# Fictional regression result\n", encoding="utf-8")
+        console_log = self.output / "automated-console.log"
+        console_log.write_bytes(b"Fictional traceback.\r\n")
+        (self.output / "fixture-secret.txt").write_text("Fictional unrelated fixture\n", encoding="utf-8")
+        package = runner.export()
+        self.assertRegex(package.name, r"-verification-[a-z]+-\d{8}-\d{6}Z-")
+        with ZipFile(package) as bundle:
+            self.assertIsNone(bundle.testzip())
+            self.assertEqual(json.loads(bundle.read("acceptance/report.json"))["assisted"][0]["status"], "PASS")
+            self.assertEqual(json.loads(bundle.read("regression/report.json"))["identity"], report["identity"])
+            self.assertEqual(bundle.read("automated-console.log"), console_log.read_bytes())
+            self.assertNotIn("fixture-secret.txt", bundle.namelist())
+
     def test_rejects_requests_without_session_and_unsafe_artifacts(self):
         for route, data, kwargs, expected in [
             ("/api/state", None, {"token": False}, 403),

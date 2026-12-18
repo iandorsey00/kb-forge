@@ -1,5 +1,6 @@
 """Read bounded article inputs and share one preview/confirmation workflow."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from difflib import SequenceMatcher
@@ -17,6 +18,7 @@ from uuid import uuid4
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
 
 from .catalog import group_values
+from .local_settings import local_process_lock
 from .renumber import LINKS, id_operation
 from .history import write_manifest
 from .repository import (
@@ -40,6 +42,7 @@ TRACKED = {"id", "revision", "updated_on", "status", "previous_ids", INITIAL_BOD
 class Source:
     editions: dict
     assets: dict
+    origin: str = ""
 
 
 @dataclass
@@ -286,13 +289,15 @@ def asset_fingerprints(assets):
     return sorted((name, sha256(data).hexdigest()) for name, data in assets.items())
 
 
-def tree_fingerprint(folder):
+def tree_fingerprint(folder, *, ignore_manifest=False):
     if not folder.exists():
         return ""
     if filesystem_link(folder):
         raise ValueError("Repair the linked article folder before changing it.")
     files = []
     for path in sorted(folder.rglob("*")):
+        if ignore_manifest and path == folder / ".revision.json":
+            continue
         if filesystem_link(path) or not (path.is_file() or path.is_dir()):
             raise ValueError("Repair symbolic links or special files before changing this article.")
         if path.is_file():
@@ -435,6 +440,10 @@ def inspect_import(repo, source, staged, *, mode="new", target="", corrections=N
         sorted((normalized_markdown(portable_markdown(data)[1]), name) for name, data in source.editions.items()),
         asset_fingerprints(source.assets),
     ])
+    if source.origin:
+        existing_receipts[source_fingerprint] = list(dict.fromkeys([
+            *existing_receipts.get(source_fingerprint, []), *existing_receipts.get(source.origin, []),
+        ]))
     reservations = repo.reservations()
     next_id = repo.next_id(reservations) if mode == "new" else ""
     article_id = {"new": next_id, "preserve": target or source_id, "update": target}[mode]
@@ -531,9 +540,114 @@ STALE_ARTICLE = ("The saved article or its assets changed after this preview was
                  "No changes were applied. Refresh the preview and review the changes before confirming.")
 
 
-def install_import(repo, source, *, expected=None, expected_destination=None, separate=False, **options):
+def confirmation_record(path):
+    return read_mapping(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def with_import_receipt(receipts, keys, article_id):
+    return {**receipts, **{key: list(dict.fromkeys([*receipts.get(key, []), article_id]))
+                          for key in keys if key}}
+
+
+def import_owner(intent):
+    token = intent.get("operation", "")
+    if not re.fullmatch(r"[a-f0-9]{32}", token):
+        raise ValueError("The DOCX confirmation record is invalid.")
+    return "kbforge-docx:" + token
+
+
+def owns_import_lock(repo, intent):
+    lock = repo.path("registry", "allocate.lock")
+    owner = import_owner(intent).encode("ascii")
+    try:
+        return (lock.is_file() and not filesystem_link(lock) and lock.stat().st_size == len(owner)
+                and lock.read_bytes() == owner)
+    except FileNotFoundError:
+        return False
+
+
+def import_lease(repo):
+    return local_process_lock(repo.path("registry", ".docx-confirmation.lock"),
+                              "A DOCX confirmation is still active. Try again when it finishes.")
+
+
+def recover_import_confirmation(repo, confirmation):
+    """Reconcile one confirmed write. Never apply a proposal from staging on recovery."""
+    with import_lease(repo):
+        intent = confirmation_record(confirmation)
+        if not intent:
+            return intent
+        from .article_changes import require_clean
+
+        require_clean(repo.path("registry"))
+        if owns_import_lock(repo, intent):
+            repo.path("registry", "allocate.lock").unlink()
+        if intent["status"] == "checking":
+            confirmation.unlink()
+            return {}
+        if intent["status"] == "committed":
+            return intent
+        with id_operation(repo, owner=import_owner(intent)):
+            return recover_import_files(repo, confirmation, intent)
+
+
+def recover_import_files(repo, confirmation, intent):
+    if intent["status"] != "applying":
+        raise ValueError("The DOCX confirmation record is invalid.")
+    article_id = intent["article_id"]
+    destination = repo.article_path(article_id, intent["language"]).parent
+    name = intent["snapshot"]
+    if name and not re.fullmatch(r"\d{8}T\d{6}Z-[a-f0-9]{8}", name):
+        raise ValueError("The interrupted import snapshot record is invalid.")
+    snapshot = repo.path("history", "imports", article_id, name) if name else None
+    current = tree_fingerprint(destination)
+    snapshot_exists = snapshot is not None and snapshot.exists()
+    if current == intent["after"]:
+        if snapshot and (not snapshot_exists or not (snapshot / ".revision.json").is_file()
+                         or tree_fingerprint(snapshot, ignore_manifest=True) != intent["before"]):
+            raise ValueError("The recovery snapshot could not be verified. Keep the batch and inspect article history.")
+        if not snapshot:
+            reservations = repo.reservations()
+            if article_id not in reservations:
+                write_json(repo.path("registry", "ids.yaml"), {**reservations, article_id: intent["reserved_on"]})
+        path = repo.path("registry", "imports.json")
+        write_json(path, with_import_receipt(import_receipts(repo), intent["source_keys"], article_id))
+        intent["status"] = "committed"
+        write_json(confirmation, intent)
+        return intent
+    if not current and snapshot_exists and tree_fingerprint(snapshot, ignore_manifest=True) == intent["before"]:
+        (snapshot / ".revision.json").unlink(missing_ok=True)
+        snapshot.rename(destination)
+        current, snapshot_exists = intent["before"], False
+    if current == intent["before"] and not snapshot_exists:
+        confirmation.unlink()
+        return {}
+    raise ValueError("The article changed during the interrupted import. Keep the batch and review the saved article and recovery history.")
+
+
+@contextmanager
+def guard_import(repo, confirmation):
+    if confirmation is None:
+        yield ""
+        return
+    with import_lease(repo):
+        if confirmation.exists():
+            raise ValueError("Check the outcome of the previous confirmation in the DOCX batch.")
+        intent = {"operation": uuid4().hex, "status": "checking"}
+        write_json(confirmation, intent)
+        try:
+            yield intent["operation"]
+        finally:
+            if confirmation_record(confirmation).get("status") == "checking":
+                confirmation.unlink()
+
+
+def install_import(repo, source, *, expected=None, expected_destination=None, separate=False,
+                   confirmation=None, **options):
     """Revalidate inside the collection writer lock and roll back failed installations."""
-    with id_operation(repo), TemporaryDirectory(prefix=".import-", dir=repo.path("registry")) as directory:
+    with (guard_import(repo, confirmation) as operation,
+          id_operation(repo, owner="kbforge-docx:" + operation if operation else ""),
+          TemporaryDirectory(prefix=".import-", dir=repo.path("registry")) as directory):
         staged = Path(directory) / "article"
         plan = inspect_import(repo, source, staged, **options)
         if plan.mode == "update" and expected_destination is not None and plan.destination_fingerprint != expected_destination:
@@ -546,22 +660,30 @@ def install_import(repo, source, *, expected=None, expected_destination=None, se
             if errors:
                 raise ValueError("Article package failed validation:\n" + "\n".join(errors))
             raise ValueError("Possible duplicate. Update an existing article or explicitly confirm a separate import.")
-        if plan.unchanged:
-            return plan
         destination = repo.path("articles", plan.article_id)
         registry = repo.path("registry", "ids.yaml")
         receipts_path = repo.path("registry", "imports.json")
         reservations = repo.reservations()
         receipts = import_receipts(repo)
-        receipt = list(dict.fromkeys([*receipts.get(plan.source_fingerprint, []), plan.article_id]))
+        source_keys = [plan.source_fingerprint, source.origin]
+        receipt = with_import_receipt(receipts, source_keys, plan.article_id)
         old_registry = registry.read_text(encoding="utf-8") if registry.exists() else None
         old_receipts = receipts_path.read_text(encoding="utf-8") if receipts_path.exists() else None
         snapshot = None
+        if plan.mode == "update" and not plan.unchanged:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            snapshot = repo.path("history", "imports", plan.article_id, f"{stamp}-{uuid4().hex[:8]}")
+        if confirmation is not None:
+            intent = {"operation": operation, "status": "committed" if plan.unchanged else "applying", "article_id": plan.article_id,
+                      "language": next(iter(plan.editions)), "before": plan.destination_fingerprint,
+                      "after": tree_fingerprint(staged), "snapshot": snapshot.name if snapshot else "",
+                      "source_keys": source_keys, "reserved_on": date.today().isoformat(), "signature": plan.signature}
+            write_json(confirmation, intent)
+        if plan.unchanged:
+            return plan
         registry_installed = receipts_installed = False
         try:
-            if plan.mode == "update":
-                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-                snapshot = repo.path("history", "imports", plan.article_id, f"{stamp}-{uuid4().hex[:8]}")
+            if snapshot:
                 snapshot.parent.mkdir(parents=True, exist_ok=True)
                 destination.rename(snapshot)
                 # External editors do not use the collection lock. Check the
@@ -573,7 +695,7 @@ def install_import(repo, source, *, expected=None, expected_destination=None, se
             if plan.mode != "update":
                 write_json(registry, {**reservations, plan.article_id: date.today().isoformat()})
                 registry_installed = True
-            write_json(receipts_path, {**receipts, plan.source_fingerprint: receipt})
+            write_json(receipts_path, receipt)
             receipts_installed = True
         except BaseException:
             if receipts_installed:
@@ -591,5 +713,10 @@ def install_import(repo, source, *, expected=None, expected_destination=None, se
             if snapshot and snapshot.exists():
                 (snapshot / ".revision.json").unlink(missing_ok=True)
                 snapshot.rename(destination)
+            if confirmation is not None:
+                confirmation.unlink()
             raise
+        if confirmation is not None:
+            intent["status"] = "committed"
+            write_json(confirmation, intent)
         return plan

@@ -254,6 +254,28 @@ def verify_acceptance_package(folder, bundle, report, expected):
     return all(row["status"] == "PASS" for row in rows)
 
 
+def run_workers(output, plan):
+    workers = []
+    with (output / "automated-console.log").open("w", encoding="utf-8") as log:
+        for group in GROUPS:
+            label = f"## {group} ({len(plan['groups'][group])} cases)"
+            print(label, flush=True)
+            log.write(label + "\n")
+            started = perf_counter()
+            with subprocess.Popen([sys.executable, "-B", __file__, "--output", str(output), "--worker", group],
+                                  cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  encoding="utf-8", errors="replace",
+                                  env={**os.environ, "PYTHONIOENCODING": "utf-8"}) as child:
+                for line in child.stdout:
+                    log.write(line)
+                    print(line, end="", flush=True)
+                status = child.wait()
+            details = output / f"{group}.json"
+            data = read_json(details) if details.is_file() else {"started": [], "scope_issues": [], "cases": []}
+            workers.append({"group": group, "exit": status, "seconds": round(perf_counter() - started, 3), **data})
+    return workers
+
+
 def run(output):
     plan = make_plan([case.id() for case in regression_cases()],
                      [case.id() for case in acceptance.acceptance_cases()])
@@ -264,17 +286,7 @@ def run(output):
         report = acceptance.load_report(folder)
         initial_identity = report["identity"]
 
-    workers = []
-    for group in GROUPS:
-        print(f"## {group} ({len(plan['groups'][group])} cases)", flush=True)
-        started = perf_counter()
-        status = subprocess.run([sys.executable, "-B", __file__, "--output", str(output), "--worker", group],
-                                cwd=ROOT, check=False).returncode
-        details = output / f"{group}.json"
-        data = read_json(details) if details.is_file() else {"started": [], "scope_issues": [], "cases": []}
-        workers.append({"group": group, "exit": status, "seconds": round(perf_counter() - started, 3), **data})
-
-    regression = combine(plan, workers)
+    regression = combine(plan, run_workers(output, plan))
     regression["identity"] = initial_identity
     write_regression(output, regression)
     with acceptance.report_session(folder):
@@ -284,6 +296,7 @@ def run(output):
         acceptance.save_report(folder, report)
         package = acceptance.archive_report(folder, report)
         print(f"Acceptance evidence: {package}", flush=True)
+        print(f"Combined verification evidence: {acceptance.archive_results(folder, report)}", flush=True)
         accepted = verify_acceptance_package(folder, package, report, plan["acceptance"])
     if not accepted:
         print("One or more required automated acceptance checks did not pass.", file=sys.stderr)
@@ -295,13 +308,21 @@ def run(output):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="New report directory outside the checkout.")
+    parser.add_argument("--assisted", action="store_true", help="Open the graphical runner after the automated checks.")
     parser.add_argument("--worker", choices=GROUPS, help="Internal verification subprocess.")
     args = parser.parse_args()
     output = args.output.resolve()
     if output.is_relative_to(ROOT) or ROOT.is_relative_to(output):
         parser.error("Choose a report directory outside the checkout.")
     try:
-        return worker(output, args.worker) if args.worker else run(output)
+        if args.worker:
+            return worker(output, args.worker)
+        sys.stdout.reconfigure(errors="backslashreplace")
+        status = run(output)
+        if args.assisted:
+            assisted_status = acceptance.main(["--mode", "assisted", "--gui", "--output", str(output / "acceptance")])
+            return status or assisted_status
+        return status
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

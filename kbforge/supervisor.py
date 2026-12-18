@@ -1,6 +1,6 @@
 """Opt-in local launcher for verified replacement and rollback of a Git installation."""
 
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from argparse import ArgumentParser
 from hashlib import sha256
 import json
@@ -16,7 +16,7 @@ from time import monotonic, sleep, time
 from urllib.request import ProxyHandler, Request, build_opener
 
 from .collection_manager import CollectionWorkspaces, outside_checkout
-from .local_settings import user_config_directory
+from .local_settings import local_process_lock, user_config_directory
 from .repository import read_mapping, write_json
 from .update import SOURCE_ROOT, git, stable_update
 
@@ -37,22 +37,8 @@ def record(path):
         return None
 
 
-@contextmanager
 def installation_lock(path):
-    with path.open("a+b") as stream:
-        try:
-            if os.name == "nt":
-                from msvcrt import LK_NBLCK, locking
-
-                stream.seek(0)
-                locking(stream.fileno(), LK_NBLCK, 1)
-            else:
-                from fcntl import LOCK_EX, LOCK_NB, flock
-
-                flock(stream.fileno(), LOCK_EX | LOCK_NB)
-        except OSError as error:
-            raise ValueError("Stop the other supervised KB Forge instance for this checkout first.") from error
-        yield
+    return local_process_lock(path, "Stop the other supervised KB Forge instance for this checkout first.")
 
 
 class ChildSession:

@@ -1,5 +1,16 @@
 # Changelog · 更新日志
 
+## v0.19.0 · Bulk document migration · 批量文档迁移
+
+- Added a collection-scoped DOCX batch behind Import article, with local bounded conversion, cancellation and saved review. Each draft or article update requires confirmation. [DOCX migration guide](docs/docx-migration.md)
+- 在导入文章中新增按知识库隔离的 DOCX 批次，支持本机限额转换、取消及保存审核进度。创建草稿或更新文章均需逐项确认。[DOCX 迁移指南](docs/docx-migration.zh-CN.md)
+- The document batch extracts editable PDF text with page references. Optional local OCR reads scan pages, and Import review flags missing or uncertain content before confirmation. [PDF migration guide](docs/pdf-migration.md)
+- 文档批次可提取带页码的可编辑 PDF 文本。可选的本机 OCR 用于扫描页，导入审核会在确认前提示缺失或不确定的内容。[PDF 迁移指南](docs/pdf-migration.zh-CN.md)
+- Moved Settings next to Catalog in the workspace navigation.
+- 工作区导航中的“设置”已移到“目录”旁边。
+- The verification runner exports a timestamped ZIP with both reports and the console log. On Windows, DOCX staging and verification fixture cleanup support long paths.
+- 验证运行器会导出带时间戳的 ZIP，其中包含两份报告和控制台日志。在 Windows 上，DOCX 暂存和测试文件清理支持长路径。
+
 ## v0.18.0 · Stable release · 稳定版
 
 - Simplified workspace navigation around the collection name, Catalog, Create, Search, and Settings. A local launch can reopen the last collection, and each open collection keeps its own workspace and drafts.

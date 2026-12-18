@@ -191,9 +191,9 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
 <form class="workspace-search" action="/catalog" role="search">
 <input type="search" name="q" aria-label="Search articles" placeholder="Search articles">
 <button>Search</button></form>"""
-        links = (f'<a href="/catalog"{catalog_current}>Catalog</a>' +
+        links = (f'<a href="/catalog"{catalog_current}>Catalog</a>'
+                 f'<a class="workspace-settings" href="/settings"{settings_current}>Settings</a>' +
                  action_menu("Create", (("New article", "/create"), ("Import article", "/import")))) if self.repo else ""
-        settings = f'<a class="workspace-settings" href="/settings"{settings_current}>Settings</a>' if self.repo else ""
         if not self.repo:
             search = ""
         self.send_content(
@@ -203,7 +203,7 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
 <body data-collection="{collection_key}"{' data-supervised="yes"' if manager and manager.supervisor else ''} style="{esc(css)}">
 <nav class="site" aria-label="Workspace"><strong class="workspace-brand"><a href="/"{brand_current}>{logo}<span class="workspace-title" title="{name}">{name}</span></a></strong>
 <div class="workspace-links">{links}</div>
-{search}{settings}</nav>
+{search}</nav>
 <main{layout}>{body}</main><footer class="workspace-footer"><span>KB Forge {esc(release_version())}</span>
 <a href="{RELEASES_URL.removesuffix('/releases')}" rel="noreferrer">GitHub</a></footer>
 {recovery_script}<script src="/app.js" defer></script></body></html>""",
@@ -280,7 +280,7 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
             if method == "POST":
                 # Keep form mutations tied to this server process and bound upload size.
                 size = int(self.headers.get("Content-Length", "0"))
-                limit = 24 * 1024 * 1024 if target.path == "/import" else 12 * 1024 * 1024
+                limit = 24 * 1024 * 1024 if target.path in ("/import", "/import/docx", "/import/documents") else 12 * 1024 * 1024
                 if not 0 < size <= limit:
                     raise ValueError("The form is empty or exceeds the upload limit.")
                 if (
@@ -332,6 +332,13 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
                 ("POST", "/create"): self.create,
                 ("GET", "/import"): self.import_start,
                 ("POST", "/import"): self.import_progress,
+                ("GET", "/import/docx"): self.document_batch_page,
+                ("GET", "/import/documents"): self.document_batch_page,
+                ("POST", "/import/docx"): self.document_batch_action,
+                ("POST", "/import/documents"): self.document_batch_action,
+                ("GET", "/document-import.js"): lambda _: self.send_content(
+                    Path(__file__).with_name("document-import.js").read_bytes(), content_type="text/javascript; charset=utf-8"
+                ),
                 ("GET", "/authoring-spec"): self.download_authoring_spec,
                 ("GET", "/trash"): self.trash_index,
                 ("GET", "/history"): self.revision_history,
@@ -414,6 +421,8 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
                 back = f'<p><a href="{esc(href)}">Return to the Publication manager</a></p>'
             elif target.path.startswith("/collection"):
                 back = f'<p><a href="{esc(target.path)}">Return to the collection tool</a></p>'
+            elif target.path in ("/import/docx", "/import/documents"):
+                back = '<p><a href="/import/documents">Return to the saved document batch</a></p>'
             self.page(
                 "Request could not be completed",
                 f"<h1>Request could not be completed</h1><p>{esc(error)}</p>{back}",

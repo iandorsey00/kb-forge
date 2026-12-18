@@ -120,6 +120,11 @@ class CollectionWorkspaces:
         if any(session.sources and session.until > now for server in self.servers.values()
                for session in getattr(server, "import_sessions", {}).values()):
             return "An article import is staged. Finish or cancel it before updating."
+        from .document_batches import DocumentBatch
+
+        profile = self.scope / ".docx-staging" if self.scope else None
+        if any(DocumentBatch(root, profile).converting() for root in self.servers if root):
+            return "A document conversion is running. Wait for it to finish or cancel it before updating."
         return ""
 
     def recent(self):

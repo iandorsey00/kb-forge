@@ -39,6 +39,8 @@ python3 -m kbforge demo-work
 
 导入草稿时，打开 **Import article**（导入文章），选择 Markdown 或 ZIP，检查预览后确认。从主页工具菜单中选择语言，即可下载知识库专用的编写规范。有关导入、回收站与恢复，请参阅[知识库维护](docs/maintenance.zh-CN.md)。
 
+迁移 Word 文档或 PDF 时，请打开 **Import article → Convert or resume a document batch**。本机转换、可选 OCR、保存审核进度及逐个文件确认的操作请参阅 [DOCX 迁移指南](docs/docx-migration.zh-CN.md)和 [PDF 迁移指南](docs/pdf-migration.zh-CN.md)。
+
 ### 体验演示流程
 
 1. 打开 **Create → New article**（新建 → 新建文章）。选择 **Procedure**（操作规程），将来源保持为 **New article**，填写标题和负责人。展开 **Additional details**（其他详细信息），设置未来的复审日期，再添加一个便于搜索的标签，例如 `demo-cable`。点击 **Create draft**（创建草稿）。在刚复制的演示资料中，新文章编号为 `FIELD-000005`。
@@ -48,6 +50,8 @@ python3 -m kbforge demo-work
 5. 用文本编辑器打开 `demo-work/articles/FIELD-000005/en-US.md`，查看文件开头的元数据和图片相对链接。直接打开该文章 `assets` 目录中的图片。
 
 可通过 `python3 -m kbforge demo-work --validate` 在终端中校验知识库。退出状态码 1 表示存在错误。运行 `python3 -m unittest discover -s tests` 可执行自动化测试。浏览器回归测试还需安装 `websocket-client`，并将 `KBFORGE_CHROME` 设为 Chrome 或 Chromium 可执行文件的路径，再运行同一命令。
+
+运行 `python3 -B tests/run_ci.py --output /path/to/new-test-results` 可执行回归测试和自动验收，并生成带时间戳的 ZIP，包含两份报告和控制台日志。请在 Git 工作副本之外指定一个新文件夹。添加 `--assisted` 可在自动测试结束后打开图形验收工具。在 **Results → Download report ZIP** 中可下载包含人工验收结果的新版 ZIP。分享前请检查本地文件路径及附件。
 
 ## 参考资料
 
