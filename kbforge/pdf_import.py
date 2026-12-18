@@ -73,8 +73,9 @@ def read_pdf(path, programs, check):
     if not pages or not 1 <= int(pages[1]) <= MAX_PAGES:
         raise ValueError(f"Use a readable PDF with 1 to {MAX_PAGES} pages. Split longer documents before importing.")
     count = int(pages[1])
+    # Preserve visible rows for Markdown escaping. Default reading order can join and dehyphenate lines.
     contents, text_warning = pdf_tool(
-        programs["pdftotext"], ["-f", "1", "-l", str(count), "-enc", "UTF-8", "-eol", "unix", str(path), "-"],
+        programs["pdftotext"], ["-layout", "-f", "1", "-l", str(count), "-enc", "UTF-8", "-eol", "unix", str(path), "-"],
         label="PDF text extraction", check=check, limit=MAX_MARKDOWN,
     )
     pieces = contents.split(b"\f")

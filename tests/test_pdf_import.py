@@ -145,11 +145,25 @@ class PDFImportTest(unittest.TestCase):
         self.assertFalse(loss)
         self.assertTrue(any("reading order" in warning for warning in warnings))
         first, second = body.index("## PDF page 1"), body.index("## PDF page 2")
-        self.assertIn("检查测试面板", body[first:second])
-        self.assertIn(r"\# No imported heading", body[first:second])
-        self.assertIn(r"\<script\>", body[first:second])
-        self.assertIn(r"--\-", body[first:second])
-        self.assertIn("Confirm the amber light.", body[second:])
+        self.assertEqual([line for line in body[first:second].splitlines() if line], [
+            "## PDF page 1", "Fictional relay check", "检查测试面板。", r"\# No imported heading",
+            r"\<script\>panel check\</script\>", r"--\-",
+        ])
+        self.assertEqual([line for line in body[second:].splitlines() if line], [
+            "## PDF page 2", "Confirm the amber light.", "Stage 2",
+        ])
+
+    def test_text_keeps_visible_line_breaks_around_a_literal_separator(self):
+        # Default extraction can consume a dash and join the separator to the next line.
+        source, _, loss = self.convert(fictional_pdf(text_pages=((
+            "One fictional relay", "Two fictional draw", "---", "Three fictional relay", "Four fictional relay",
+        ),)))
+        _, body = portable_markdown(source.editions["source.md"])
+        self.assertFalse(loss)
+        self.assertEqual([line for line in body.splitlines() if line], [
+            "## PDF page 1", "One fictional relay", "Two fictional draw", r"--\-",
+            "Three fictional relay", "Four fictional relay",
+        ])
 
     def test_scanned_page_and_image_loss_are_reported_by_page(self):
         source, warnings, loss = self.convert(fictional_pdf(scanned=True))
