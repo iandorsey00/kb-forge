@@ -460,11 +460,12 @@ class Repository:
         raise ValueError("Too many images with that name.")
 
     def validate(self, *, only_id=None, reservations_override=None, staged=None, publication=False,
-                 render_diagrams=True):
+                 render_diagrams=True, replacements=None, only_paths=None):
         from collections import Counter
         from urllib.parse import unquote, urlsplit
 
-        articles = list(self.scan())
+        articles = [(path, *replacements[path], "") if replacements and path in replacements
+                    else (path, metadata, body, error) for path, metadata, body, error in self.scan()]
         if staged is not None:
             article_folder = self.path("articles", only_id)
             articles = [entry for entry in articles if entry[0].parent != article_folder]
@@ -479,7 +480,8 @@ class Repository:
         findings = []
 
         def report(severity, path, message):
-            if only_id is None or path.is_relative_to(self.path("articles", only_id)):
+            if ((only_id is None or path.is_relative_to(self.path("articles", only_id)))
+                    and (only_paths is None or path in only_paths)):
                 findings.append(
                     (severity, path.relative_to(self.root).as_posix(), message)
                 )
@@ -515,6 +517,7 @@ class Repository:
         }
         for path, metadata, body, error in articles:
             if (error or (only_id is not None and path.parent.name != only_id)
+                    or (only_paths is not None and path not in only_paths)
                     or (publication and metadata.get("status") != "published")):
                 continue
             article_id, language = metadata.get("id"), metadata.get("language")
@@ -723,10 +726,10 @@ class Repository:
                     if (
                         not candidate.is_relative_to(self.root)
                         or not physical.is_file()
-                        or (staged is not None and (
+                        or ((staged is not None or replacements and path in replacements) and (
                             parts.netloc or Path(target).is_absolute()
                             or candidate.parent.parent != self.path("articles")
-                                and candidate.parent != article_folder / "assets"
+                                and candidate.parent != path.parent / "assets"
                             or kind == "Link" and candidate.suffix != ".md"
                         ))
                     ):
@@ -766,7 +769,7 @@ class Repository:
                 except (ValueError, OSError) as failure:
                     report("Error", path, f"Invalid reference {url}: {failure}")
 
-        if publication:
+        if publication or only_paths is not None:
             return findings
         assets = (self.path("articles").glob("*/assets/*") if staged is None
                   else (article_folder / "assets" / path.name for path in staged.glob("assets/*")))

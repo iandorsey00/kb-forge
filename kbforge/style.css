@@ -480,6 +480,10 @@ button:disabled { cursor:not-allowed; opacity:.6; }
 .article-review {margin:.75rem 0 .15rem;padding-block-start:.55rem;border-top:1px solid var(--line)}
 .article-review dd {color:var(--ink)}
 .history-timeline {list-style:none;margin:0;padding:0}
+.proposal-diff {max-height:65vh;overflow:auto;margin-block-end:0}
+.proposal-diff span {display:block}
+.proposal-added {background:color-mix(in srgb, #278348 15%, transparent)}
+.proposal-removed {background:color-mix(in srgb, #ba503e 15%, transparent)}
 .timeline-row {display:flex;flex-wrap:wrap;gap:.45rem 1rem;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:.55rem 0;overflow-wrap:anywhere}
 .timeline-row:first-child {border-top:1px solid var(--line)}
 .timeline-row p,.timeline-row form {margin:.13rem 0}

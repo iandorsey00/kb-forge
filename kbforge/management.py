@@ -129,7 +129,8 @@ class Management:
 <p role="status" data-import-status></p>
 <button type="submit">Inspect source</button><a class="button secondary" href="/catalog">Cancel</a>
 <noscript><p>Enable JavaScript to upload here or use the command line.</p></noscript></form>
-<p><a href="/import/documents">Convert or resume a document batch</a></p></div>""")
+<p><a href="/import/documents">Convert or resume a document batch</a></p>
+<p><a href="/revision-proposals">Import or resume a revision proposal batch</a></p></div>""")
 
     def import_sessions(self):
         stages = self.server.__dict__.setdefault("import_sessions", {})
