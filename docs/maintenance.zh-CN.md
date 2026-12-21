@@ -76,6 +76,19 @@ python -m kbforge work-collection --authoring-spec --spec-language zh-CN
 
 在 **Catalog**（目录）中最多选择 40 个语言版本，然后点击 **Edit selected metadata**（编辑选中版本的元数据）。选择字段并预览修改前后的值。列表支持 **Add**（添加）、**Remove**（移除）和 **Replace**（替换），单值字段使用 **Replace**。类别别名按规范名称匹配。日期采用 YYYY-MM-DD，布尔值填写 true 或 false，整数字段填写整数。替换时留空可清除可选字段。确认显示的范围，若选中的文章已发生变化，请重新预览。搜索与目录设置按浏览器和知识库分别保存，可通过 **Reset filters and view**（重置筛选和视图）清除。
 
+## 审核 Markdown 修订批次
+
+1. 在 **Catalog**（目录）中选择语言版本，然后点击 **Export selected Markdown**（导出选中的 Markdown）。如需导出整个知识库，请打开 **Revision proposals**（修订提案），点击 **Export all editions**（导出所有版本）。完整导出包含草稿和已停用的版本。
+2. 在私有副本中编辑 Markdown 正文，保留原始的 `manifest.json`、版本文件路径和文件开头的元数据。打包时将 `manifest.json` 与 `markdown/` 文件夹放在一起。可以选中两者压缩，也可以压缩它们所在的父文件夹。可以省略未修改的 Markdown 文件。图片和附件仍保存在知识库中。
+3. 返回 **Revision proposals**（修订提案），选择已保存的导出批次并上传修改后的 ZIP。查看每篇文章的 Markdown 差异和校验结果。批准一篇文章时，会同时批准该文章中本次修改的各个语言版本。审核决定保存在知识库中，重启 KB Forge 后可继续审核。
+4. 点击 **Apply approved revisions**（应用已批准的修订）。如果某篇已批准的文章在导出后发生了变化，或提案未通过校验，本次批准的修订都不会应用。打开受阻的提案，选择 **Reject article**（拒绝文章）或 **Mark as pending review**（标记为待审核），即可继续应用其他已批准的修订。需要基于文章当前版本重新提出修改时，请导出新批次。源版本和译文仍按各自的修订规则更新。
+
+已应用的更改可在 **Revision history**（修订历史）中查看。在准备好向读者发布时，使用 **Publication manager**（发布管理）。已保存的批次包含原始 Markdown 和拟议修改，并随知识库备份保存。**Delete saved batch**（删除已保存的批次）可移除审核副本。已应用的修订保存在知识库中。
+
+每批最多可导出 4,096 个语言版本。每个 Markdown 文件不得超过 512 KiB。ZIP 压缩后不得超过 16 MiB，解压后不得超过 48 MiB。
+
+如需使用虚构文章演练，请以组合模式启动[验收运行器](#维护人员使用的验收工具)。运行器会执行修订提案的自动化检查，并提供审核批次与处理修订冲突两项人工验收任务。
+
 ## 发布与回滚
 
 打开 **Tools → Publication manager**（工具 → 发布管理），选择已配置的发布目标，以及可选的品牌 PDF 和仅含已发布内容的 JSON API。每个发布版本都包含 HTML 和搜索。通过 **Run publication preflight**（运行发布前检查）查看版本与译文变更，并验证所选输出能否生成。修正阻止项，查看警告，再确认 **Publish release**（发布版本）。构建失败时，先前版本继续生效。编辑后请重新运行检查。

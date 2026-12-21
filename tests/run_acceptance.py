@@ -98,7 +98,7 @@ WALKTHROUGHS = (
     ("revision-conflict", "Resolve a revision proposal conflict", "/revision-proposals",
      "1. Choose Export all editions and check that markdown/FIELD-000004/en-US.md is included. Add a short fictional sentence to the English Markdown bodies for FIELD-000001 and FIELD-000002. Repack the ZIP and upload it to the new batch.\n"
      "2. Approve both articles. In another tab, use the Catalog and editor to save a different sentence to FIELD-000001.\n"
-     "3. Return to the batch and choose Apply 2 approved articles. Open the flagged proposal and return it to pending. Go back to the batch and apply the remaining approved article.",
+     "3. Return to the batch and choose Apply 2 approved articles. Open the flagged proposal and choose Mark as pending review. Go back to the batch and apply the remaining approved article.",
      "The first apply identifies FIELD-000001 and leaves both proposals unapplied. After you remove its approval, FIELD-000002 receives a revision and the intervening edit to FIELD-000001 is preserved."),
 )
 

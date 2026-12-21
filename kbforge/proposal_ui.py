@@ -192,7 +192,7 @@ Keep the <code>markdown</code> folder beside <code>manifest.json</code> when you
             if decision != "rejected":
                 buttons += '<button type="submit" name="decision" value="rejected" class="secondary">Reject article</button>'
             if decision != "pending":
-                buttons += '<button type="submit" name="decision" value="pending" class="secondary">Return to pending</button>'
+                buttons += '<button type="submit" name="decision" value="pending" class="secondary">Mark as pending review</button>'
             controls = f"""<form method="post" action="{PAGE}" class="toolbar">
 {batch_fields(self, batch)}{hidden("article", article_id)}{hidden("action", "decide")}{buttons}</form>"""
         next_pending = next((key for key, row in sorted(batch["articles"].items())

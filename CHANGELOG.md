@@ -1,5 +1,14 @@
 # Changelog · 更新日志
 
+## v0.20.0 · Revision proposals · 修订提案
+
+- Export selected language editions or the full collection as editable Markdown. Import edited ZIPs, including ZIPs with an enclosing folder from Windows Compress to. [Revision batch guide](docs/maintenance.md#review-a-markdown-revision-batch)
+- 导出所选语言版本或整个知识库的可编辑 Markdown。导入编辑后的 ZIP，支持 Windows 压缩时添加的外层文件夹。[修订批次指南](docs/maintenance.zh-CN.md#审核-markdown-修订批次)
+- Review diffs and save approval decisions by article. Apply approved revisions together after validation and conflict checks, with recovery snapshots available in revision history.
+- 按文章查看差异并保存审核决定。通过校验和冲突检查后批量应用已批准的修订，并可在修订历史中查看恢复快照。
+- Aligned the workspace header and footer with page content. The acceptance runner includes automated proposal checks and two assisted walkthroughs.
+- 将工作区页眉和页脚与页面内容对齐。验收运行器新增修订提案自动检查和两项辅助验收任务。
+
 ## v0.19.0 · Bulk document migration · 批量文档迁移
 
 - Added a collection-scoped DOCX batch behind Import article, with local bounded conversion, cancellation and saved review. Each draft or article update requires confirmation. [DOCX migration guide](docs/docx-migration.md)

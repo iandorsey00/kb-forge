@@ -471,12 +471,26 @@ class BrowserTest(unittest.TestCase):
         self.capture_artifact("revision-proposal-diff")
         self.click('button[value="approved"]')
         self.wait(lambda: self.js("document.querySelector('[role=status]')?.textContent === 'Approved'"), "the saved decision")
+        self.assertEqual(self.js("document.querySelector('button[value=pending]').textContent"), "Mark as pending review")
+        self.click('button[value="pending"]')
+        self.wait(lambda: self.js("location.search.includes('article=FIELD-000001') && "
+                                  "document.querySelector('[role=status]')?.textContent === 'Pending review'"),
+                  "the pending decision on the article review page")
+        self.click('button[value="approved"]')
+        self.wait(lambda: self.js("document.querySelector('[role=status]')?.textContent === 'Approved'"), "the renewed approval")
         self.assertEqual(article.read_bytes(), original)
         self.click('a[href*="batch="]:not([href*="article="])')
         self.wait(lambda: self.js("document.body.textContent.includes('Apply 1 approved article')"), "the approved batch")
         self.click('form:has(input[name=action][value="apply"]) button')
         self.wait(lambda: self.js("document.querySelector('.history-timeline .status-chip')?.textContent === 'Applied'"),
                   "the applied revision")
+        for width in (420, 1440):
+            with self.subTest(width=width):
+                self.cdp("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
+                left = self.js("""['.workspace-title', 'main h1', '.workspace-footer span']
+                    .map(selector => document.querySelector(selector).getBoundingClientRect().left)""")
+                self.assertLess(max(left) - min(left), 1, f"Expected aligned left edges, got {left}")
+                self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))
         self.capture_artifact("revision-proposal-applied")
         self.assertIn("Browser-reviewed fictional guidance", load_article(article)[1])
 
