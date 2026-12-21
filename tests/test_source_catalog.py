@@ -47,7 +47,7 @@ def vector_pdf():
     return output.getvalue()
 
 
-class SourceCatalogTest(unittest.TestCase):
+class SourceCatalogFixture:
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.collection = self.root / "collection"
@@ -70,6 +70,7 @@ class SourceCatalogTest(unittest.TestCase):
 
     def source(self, name, data, *, root=0, duplicate=None):
         path = self.roots[root] / name
+        path.parent.mkdir(parents=True, exist_ok=True)
         if data is None:
             with path.open("wb") as stream:
                 stream.truncate(MAX_SOURCE + 1)
@@ -116,7 +117,7 @@ class SourceCatalogTest(unittest.TestCase):
             headers += "Sec-Fetch-Site: cross-site\r\n"
         data = b""
         if form is not None:
-            data = urlencode({"_token": "fixture-token", **form}).encode()
+            data = urlencode({"_token": "fixture-token", **form}, doseq=True).encode()
             headers += (f"Origin: http://{host}:8765\r\nContent-Length: {len(data)}\r\n"
                         "Content-Type: application/x-www-form-urlencoded\r\n")
         method = "POST" if form is not None else "GET"
@@ -132,6 +133,8 @@ class SourceCatalogTest(unittest.TestCase):
         self.assertEqual(count, 1)
         return records[0]["id"]
 
+
+class SourceCatalogTest(SourceCatalogFixture, unittest.TestCase):
     def test_full_inventory_keeps_distinct_sources_and_all_locations(self):
         for index in range(229):
             suffix = {220: ".doc", 221: ".docm", 223: ".pdf", 225: ".xls", 226: ".pdf", 227: ".pdf"}.get(index, ".docx")

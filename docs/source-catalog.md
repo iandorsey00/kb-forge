@@ -45,3 +45,27 @@ Use **Link existing article** to associate an article ID and language edition wi
 After the three-file pilot passes, run the same `index` command with both source roots and without any `--file-id` options. Add `--ocr-language eng` or `--ocr-language chi_sim` if the scans need OCR. Run the same command after an interruption to resume. Use `--retry` to retry sources with text or fidelity warnings after installing a tool or language pack. Use the same OCR option when rerunning an index.
 
 The index command prints record and original-path totals, text coverage, pending entries, and counts of unavailable locations and sources. It reports fresh scan additions, removals, and updated locations separately. Compare those totals with the inventory reconciliation target and explain any scan changes separately. A `--file-id` run narrows the active view to the selected groups. A full run restores the full inventory view. Use `python -m kbforge source-catalog COLLECTION status` to read the latest coverage totals.
+
+## Configure source profiles
+
+Open **Settings → Manage source profiles** or **Sources → Source profiles** in the local workspace. Give each profile a stable key and a display label. Use the key for durable references such as CSV files. Changing the label preserves assignments.
+
+Choose **Extracted text**, **Original document**, or **Rendered page preview** as the preferred view from search results. Sources without a renderable PDF can open their original from a preview profile. **Source details** remains available for original paths, extracted text, and article links. An optional article template is preselected when you review a new draft.
+
+Filter **Sources** by profile, folder, file format, or indexing status. A folder filter includes its subfolders. Select individual sources on the current page or choose **All matching sources**. Use **Preview assignment** to see each current and proposed assignment before applying it.
+
+**Unassigned** is the default for sources without a profile. **Excluded** keeps the assigned profile and original paths for review and hides the record from ordinary search and draft creation. Choose **Excluded** in the profile filter to review these records. Use **Restore from exclusion** to return them to search with their earlier assignments.
+
+### Preview CSV assignments
+
+Choose a local UTF-8 CSV under **Source profiles**, or paste its contents. Use one row per source. Include a `profile` column and either `record_id` or `original_path`. If the header includes both source columns, fill in exactly one per row.
+
+```csv
+record_id,profile
+17,fictional-guide
+28,Excluded
+```
+
+The profile column accepts a stable key, the current display label, or a review state. Original paths must match saved inventory locations. Two paths for a verified duplicate can refer to the same source. The preview flags unknown labels, unmatched records, and contradictory rows. Correct those errors before applying. Changes to an existing assignment or exclusion require acknowledgment in the preview.
+
+Profile definitions, assignments, and pending previews stay in the collection’s private local source index.

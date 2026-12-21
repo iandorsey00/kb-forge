@@ -22,6 +22,13 @@ from .local_settings import local_process_lock, native_io_path, user_config_dire
 from .pdf_import import extract_pdf
 from .repository import Repository, load_article, pandoc
 from .source_inventory import SourceUnavailable, inventory_members, modified_ns, read_source
+from .source_profiles import EXCLUDED, SCHEMA as PROFILE_SCHEMA, UNASSIGNED, upgrade
+
+RECORDS = (" FROM records r LEFT JOIN source_assignments a ON a.record_id=r.id "
+           "LEFT JOIN source_profiles p ON p.key=a.profile_key ")
+PROFILE_FIELDS = ("coalesce(a.profile_key, '') AS profile_key, coalesce(a.excluded, 0) AS excluded, "
+                  "coalesce(p.label, '') AS profile_label, coalesce(p.preferred_view, 'text') AS preferred_view, "
+                  "coalesce(p.template, '') AS profile_template")
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -55,6 +62,42 @@ CREATE TABLE IF NOT EXISTS article_links (
 
 def searchable(value):
     return " ".join(normalize("NFKC", value).casefold().split())
+
+
+def source_folder(root, relative):
+    return (Path(root) / relative).parent.as_posix()
+
+
+def record_scope(query="", *, coverage="", location_status="", profile="", folder="", file_format="", indexing=""):
+    terms = searchable(query)[:240].split()[:16]
+    conditions = ["r.active = 1", *("instr(r.search_text, ?) > 0" for _ in terms)]
+    parameters = list(terms)
+    conditions.append("a.excluded = 1" if profile == EXCLUDED else "coalesce(a.excluded, 0) = 0")
+    if profile == UNASSIGNED:
+        conditions.append("a.profile_key IS NULL")
+    elif profile and profile != EXCLUDED:
+        conditions.append("a.profile_key = ?")
+        parameters.append(profile)
+    if coverage:
+        conditions.append("r.coverage = ? AND r.pending = 0")
+        parameters.append(coverage)
+    if indexing:
+        conditions.append("r.pending = ?")
+        parameters.append(int(indexing == "pending"))
+    location_filters = []
+    if location_status:
+        location_filters.append("l.status = ?")
+        parameters.append(location_status)
+    if folder:
+        location_filters.append("instr(rtrim(source_folder(l.source_root, l.relative_path), '/') || '/', ?) = 1")
+        parameters.append(folder.rstrip("/") + "/")
+    if file_format:
+        location_filters.append("source_extension(l.relative_path) = ?")
+        parameters.append(file_format)
+    if location_filters:
+        conditions.append("EXISTS (SELECT 1 FROM locations l WHERE l.record_id = r.id AND l.active = 1 AND "
+                          + " AND ".join(location_filters) + ")")
+    return RECORDS + "WHERE " + " AND ".join(conditions), parameters
 
 
 def location_key(row):
@@ -165,43 +208,52 @@ class SourceCatalog:
         mode = "rw" if write else "ro"
         if not self.ready():
             raise ValueError("Index an inventory on this workspace before browsing source documents.")
-        db = sqlite3.connect(self.database.as_uri() + "?mode=" + mode, uri=True)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys = ON")
+        uri = self.database.as_uri()
+        db = sqlite3.connect(uri + "?mode=" + mode, uri=True)
+        try:
+            upgrade(db, uri, write=write)
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys = ON")
+            db.create_function("source_folder", 2, source_folder, deterministic=True)
+            db.create_function("source_extension", 1, lambda path: Path(path).suffix.casefold(), deterministic=True)
+        except BaseException:
+            db.close()
+            raise
         return closing(db)
 
     def initialize(self):
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         with closing(sqlite3.connect(native_io_path(self.database))) as db:
             db.executescript(SCHEMA)
+            if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+                db.executescript(PROFILE_SCHEMA)
 
-    def records(self, db, query="", page=1, *, coverage="", location_status=""):
-        terms = searchable(query)[:240].split()[:16]
-        conditions = ["active = 1", *("instr(search_text, ?) > 0" for _ in terms)]
-        parameters = list(terms)
-        if coverage:
-            conditions.append("coverage = ? AND pending = 0")
-            parameters.append(coverage)
-        if location_status:
-            conditions.append("EXISTS (SELECT 1 FROM locations l WHERE l.record_id = records.id "
-                              "AND l.active = 1 AND l.status = ?)")
-            parameters.append(location_status)
-        where = "WHERE " + " AND ".join(conditions)
-        total = db.execute("SELECT count(*) FROM records " + where, parameters).fetchone()[0]
+    def records(self, db, query="", page=1, **filters):
+        scope, parameters = record_scope(query, **filters)
+        total = db.execute("SELECT count(*)" + scope, parameters).fetchone()[0]
         exact = searchable(query)[:240]
         rows = db.execute(
-            "SELECT id, title, name, coverage, pending, body, notices, "
-            "(SELECT count(*) FROM locations l WHERE l.record_id = records.id AND l.active = 1) AS paths, "
-            "(SELECT count(*) FROM locations l WHERE l.record_id = records.id AND l.active = 1 "
-            "AND l.status = 'available') AS available FROM records " + where +
-            " ORDER BY CASE WHEN ? != '' AND instr(names, ?) > 0 THEN 0 ELSE 1 END, "
-            "name COLLATE NOCASE, id LIMIT 50 OFFSET ?",
+            "SELECT r.id, r.title, r.name, r.coverage, r.pending, r.body, r.notices, " + PROFILE_FIELDS +
+            ", (SELECT count(*) FROM locations l WHERE l.record_id = r.id AND l.active = 1) AS paths, "
+            "(SELECT count(*) FROM locations l WHERE l.record_id = r.id AND l.active = 1 "
+            "AND l.status = 'available') AS available" + scope +
+            " ORDER BY CASE WHEN ? != '' AND instr(r.names, ?) > 0 THEN 0 ELSE 1 END, "
+            "r.name COLLATE NOCASE, r.id LIMIT 50 OFFSET ?",
             (*parameters, exact, exact, (page - 1) * 50),
         ).fetchall()
         return rows, total
 
+    def matching_ids(self, db, query="", **filters):
+        scope, parameters = record_scope(query, **filters)
+        return {row[0] for row in db.execute("SELECT r.id" + scope, parameters)}
+
+    def location_filters(self, db):
+        values = db.execute("SELECT DISTINCT source_folder(source_root, relative_path), source_extension(relative_path) "
+                            "FROM locations WHERE active = 1").fetchall()
+        return sorted({row[0] for row in values}, key=str.casefold), sorted({row[1] for row in values if row[1]})
+
     def record(self, db, record_id):
-        row = db.execute("SELECT * FROM records WHERE id = ? AND active = 1", (record_id,)).fetchone()
+        row = db.execute("SELECT r.*, " + PROFILE_FIELDS + RECORDS + "WHERE r.id = ? AND r.active = 1", (record_id,)).fetchone()
         if not row:
             raise ValueError("Choose an indexed source document.")
         return row
@@ -393,9 +445,12 @@ class SourceCatalog:
             "SELECT count(*) FROM records r WHERE active=1 AND NOT EXISTS (SELECT 1 FROM locations l "
             "WHERE l.active=1 AND l.record_id=r.id AND l.status='available')").fetchone()[0]
         pending = db.execute("SELECT count(*) FROM records WHERE active=1 AND pending=1").fetchone()[0]
+        excluded = db.execute("SELECT count(*) FROM source_assignments a JOIN records r ON r.id=a.record_id "
+                              "WHERE r.active=1 AND a.excluded=1").fetchone()[0]
         return {"records": sum(coverage.values()), "original_paths": sum(locations.values()), "coverage": dict(coverage),
                 "unavailable_paths": sum(count for status, count in locations.items() if status != "available"),
-                "unavailable_records": unavailable_records, "path_status": locations, "pending_records": pending}
+                "unavailable_records": unavailable_records, "path_status": locations, "pending_records": pending,
+                "excluded_records": excluded}
 
 
 def extract(path, filename, ocr):

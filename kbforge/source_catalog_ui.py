@@ -11,23 +11,27 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.parse import quote, urlencode
 
-from .importing import confirmation_record, digest, inspect_import, install_import, portable_markdown, recover_import_confirmation
+from .importing import (MAX_SOURCE, confirmation_record, digest, inspect_import, install_import,
+                        portable_markdown, recover_import_confirmation)
 from .management import hidden, options
 from .pdf_import import PAGE_COUNT
 from .pdf_process import pdf_tool
 from .publishing import article_url, esc
 from .repository import article_source
 from .source_catalog import SourceCatalog, searchable
+from .source_profile_ui import ASSIGNMENTS, PROFILE_SCRIPT, PROFILE_SETTINGS, assignment_action, assignment_form, profile_settings
+from .source_profiles import EXCLUDED, UNASSIGNED, label_for, profiles
 from .workspace_ui import checkbox
 
 PAGE = "/sources"
 ORIGINAL = PAGE + "/original"
 PREVIEW = PAGE + "/page"
 REVIEW = PAGE + "/review"
-ROUTES = {PAGE, ORIGINAL, PREVIEW, REVIEW}
+ROUTES = {PAGE, ORIGINAL, PREVIEW, REVIEW, PROFILE_SETTINGS, PROFILE_SCRIPT, ASSIGNMENTS}
 COVERAGE = {"full": "Full text", "partial": "Partial text", "metadata": "Metadata only"}
 LOCATION_STATUS = {key: key.capitalize() for key in
                    ("available", "missing", "changed", "unreadable", "unverified", "outside roots")}
+INDEXING = {"pending": "Pending extraction", "indexed": "Indexing complete"}
 WORD_FORMATS = {
     ".doc": "application/msword",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -64,6 +68,17 @@ def coverage_label(record):
     return "Indexing pending" if record["pending"] else COVERAGE[record["coverage"]]
 
 
+def source_filters(db, values):
+    filters = {key: values.get(key, "") for key in
+               ("q", "coverage", "location_status", "profile", "folder", "file_format", "indexing")}
+    filters["q"] = filters["q"][:240]
+    known = {profile["key"] for profile in profiles(db)} | {UNASSIGNED, EXCLUDED}
+    permitted = {"coverage": COVERAGE, "location_status": LOCATION_STATUS, "profile": known, "indexing": INDEXING}
+    if any(filters[key] and filters[key] not in choices for key, choices in permitted.items()):
+        raise ValueError("Choose a listed source filter.")
+    return filters
+
+
 def result_snippet(body, query):
     if not body or not query:
         return ""
@@ -79,6 +94,11 @@ def original_type(name):
 
 
 class SourceCatalogPages:
+    def source_profiles_settings_panel(self):
+        if self.repo and private_source_workspace(self):
+            return f'<section class="panel"><h2>Source documents</h2><p>{link("Manage source profiles", PROFILE_SETTINGS)}</p></section>'
+        return ""
+
     def has_source_catalog(self):
         if self.repo and private_source_workspace(self):
             with suppress(OSError, ValueError):
@@ -93,7 +113,19 @@ class SourceCatalogPages:
         catalog = SourceCatalog(self.repo)
         try:
             write = method == "POST"
+            if target == PROFILE_SCRIPT and not write:
+                self.send_content(Path(__file__).with_name("source-profiles.js").read_bytes(),
+                                  content_type="text/javascript; charset=utf-8")
+                return
+            if target == PROFILE_SETTINGS and not catalog.ready():
+                catalog.initialize()
             with (catalog.lock() if write else nullcontext()), catalog.connect(write=write) as db:
+                if target == PROFILE_SETTINGS:
+                    profile_settings(self, db, method, values)
+                    return
+                if write and target == ASSIGNMENTS:
+                    assignment_action(self, catalog, db, values, source_filters, number)
+                    return
                 record_id = values.get("record")
                 if method == "GET" and target == PAGE and not record_id:
                     self.source_search(catalog, db, values)
@@ -119,13 +151,12 @@ class SourceCatalogPages:
                       f"<p>{esc(message)}</p><p>{link('Back to source documents')}</p>", 400)
 
     def source_search(self, catalog, db, values):
-        query = values.get("q", "")[:240]
+        filters = source_filters(db, values)
+        query = filters["q"]
         page = number(values.get("page"), default=1, limit=10000)
-        coverage, location = (values.get(key, "") for key in ("coverage", "location_status"))
-        if (coverage and coverage not in COVERAGE) or (location and location not in LOCATION_STATUS):
-            raise ValueError("Choose a listed text coverage or original status.")
-        records, total = catalog.records(db, query, page, coverage=coverage, location_status=location)
+        records, total = catalog.records(db, page=page, query=query, **{key: val for key, val in filters.items() if key != "q"})
         summary = catalog.summary(db)
+        definitions = {profile["key"]: profile["label"] for profile in profiles(db)}
         cards = []
         for record in records:
             record_id = record["id"]
@@ -135,31 +166,61 @@ class SourceCatalogPages:
                         else "Original unavailable")
             issues = json.loads(record["notices"]) if record["coverage"] == "metadata" and not record["pending"] else []
             excerpt = f'<p>{esc(issues[0])}</p>' if issues else result_snippet(record["body"], query)
+            preferred, details_link = self.source_result_link(catalog, db, record, title)
+            profile = label_for(definitions, record["profile_key"], record["excluded"])
             cards.append(
-                f'<article class="card"><h2>{link(title, record=record_id)}</h2>'
-                f'<p class="muted">{esc(coverage_label(record))}{filename} · '
+                f'<article class="card"><h2>{preferred}</h2>'
+                f'<label class="check-inline"><input type="checkbox" form="bulk-source-assignment" '
+                f'name="source_record" value="{record_id}"> Select source #{record_id}</label>'
+                f'<p class="muted">{esc(profile)} · {esc(coverage_label(record))}{filename} · '
                 f'{record["paths"]} original path{"s" if record["paths"] != 1 else ""}</p>'
-                f'{excerpt}<p>{original}</p></article>'
+                f'{excerpt}<p>{details_link}{original}</p></article>'
             )
-        filters = {"q": query, "coverage": coverage, "location_status": location}
         previous = link("Previous", page=page - 1, **filters) if page > 1 else ""
         following = link("Next", page=page + 1, **filters) if page * 50 < total else ""
-        coverage_options = options([("", "Any text coverage"), *COVERAGE.items()], coverage)
-        status_options = options([("", "Any original status"), *LOCATION_STATUS.items()], location)
+        folders, formats = catalog.location_filters(db)
+        profile_choices = [("", "All included sources"), *definitions.items(),
+                           (UNASSIGNED, "Unassigned"), (EXCLUDED, "Excluded")]
+        selects = (
+            ("profile", "Profile", profile_choices),
+            ("folder", "Folder", [("", "Any folder"), *((value, value) for value in folders)]),
+            ("file_format", "File format", [("", "Any format"), *((value, value) for value in formats)]),
+            ("indexing", "Indexing status", [("", "Any indexing status"), *INDEXING.items()]),
+            ("coverage", "Text coverage", [("", "Any text coverage"), *COVERAGE.items()]),
+            ("location_status", "Original status", [("", "Any original status"), *LOCATION_STATUS.items()]),
+        )
+        filter_controls = "".join(f'<label>{esc(label)} <select name="{key}">{options(choices, filters[key])}</select></label>'
+                                  for key, label, choices in selects)
         counts = summary["coverage"]
-        details = (f'{summary["records"]} sources · {summary["original_paths"]} paths · {counts["full"]} full text · '
+        details = (f'Index totals · {summary["records"]} sources · {summary["original_paths"]} paths · {counts["full"]} full text · '
                    f'{counts["partial"]} partial text · {counts["metadata"]} metadata only · '
-                   f'{summary["unavailable_paths"]} unavailable paths')
-        self.page("Source documents", f'''<h1>Source documents</h1>
+                   f'{summary["unavailable_paths"]} unavailable paths · {summary["excluded_records"]} excluded')
+        bulk = assignment_form(self, db, filter_fields=filters) if records else ""
+        self.page("Source documents", f'''<h1>Source documents</h1><p>{link("Source profiles", PROFILE_SETTINGS)}</p>
 <form action="{PAGE}" role="search">
 <label for="source-query">Search filenames, titles, and text</label>
 <input id="source-query" type="search" name="q" value="{esc(query)}" maxlength="240">
-<label>Text coverage <select name="coverage">{coverage_options}</select></label>
-<label>Original status <select name="location_status">{status_options}</select></label>
+<div class="source-filters">{filter_controls}</div>
 <button>Search sources</button></form><p class="muted">{details}</p>
-<p>{total} {"matching sources" if query or coverage or location else "sources"}</p>
+<p>{total} {"matching sources" if any(filters.values()) else "sources"}</p>{bulk}
 <div class="source-results">{"".join(cards) or "<p>No source documents found.</p>"}</div>
 <nav class="toolbar" aria-label="Source result pages">{previous} {following}</nav>''')
+
+    def source_result_link(self, catalog, db, record, title):
+        record_id = record["id"]
+        detail = link(title, record=record_id)
+        if record["excluded"] or not record["available"]:
+            return detail, ""
+        if record["preferred_view"] == "preview":
+            pdf = next((row for row in catalog.locations(db, record_id)
+                        if row["status"] == "available" and Path(row["relative_path"]).suffix.lower() == ".pdf"), None)
+            if pdf and 0 < pdf["size_bytes"] <= MAX_SOURCE and shutil.which("pdftoppm") and shutil.which("pdfinfo"):
+                return link(title, PREVIEW, record=record_id, location=pdf["id"], page=1), link("Source details", record=record_id) + " · "
+        if record["preferred_view"] in ("original", "preview"):
+            return link(title, ORIGINAL, record=record_id), link("Source details", record=record_id) + " · "
+        if record["profile_key"] and record["body"]:
+            return f'<a href="{esc(url(record=record_id))}#source-text">{esc(title)}</a>', link("Source details", record=record_id) + " · "
+        return detail, ""
 
     def source_detail(self, catalog, db, record):
         record_id = record["id"]
@@ -188,13 +249,16 @@ class SourceCatalogPages:
             if not linked:
                 draft = (f'<form method="post" action="{REVIEW}">{self.form_token()}{hidden("record", record_id)}'
                          '<button name="action" value="recover">Check previous draft creation</button></form>')
-        elif record["proposal"]:
+        elif record["proposal"] and not record["excluded"]:
             draft = f'<p>{link("Review a new draft", REVIEW, record=record_id)}</p>'
-        fidelity = (' · Compare layout or graphics before creating a draft' if record["fidelity"] == "review" else "")
+        fidelity = (' · Compare layout or graphics before creating a draft'
+                    if record["fidelity"] == "review" and not record["excluded"] else "")
         language = options(((lang, lang) for lang in self.repo.config["languages"]), self.repo.config["languages"][0])
         extracted = f'<pre class="source-text">{esc(record["body"])}</pre>' if record["body"] else ""
         self.page("Source document", f'''<p>{link("Source documents")}</p>
 <h1>{esc(record["title"] or record["name"])}</h1><p>{esc(coverage_label(record))}{fidelity}</p>
+<h2>Source profile</h2><p>{esc(label_for({record["profile_key"]: record["profile_label"]}, record["profile_key"], record["excluded"]))}</p>
+{assignment_form(self, db, record=record)}
 {notices(json.loads(record["notices"]))}
 <h2>Original locations</h2><ul>{"".join(locations)}</ul>
 <h2>Linked articles</h2>{related}
@@ -202,7 +266,7 @@ class SourceCatalogPages:
 <label>Article ID <input name="article" required></label>
 <label>Language edition <select name="language">{language}</select></label>
 <button>Link existing article</button></form>{draft}
-{f"<h2>Extracted text</h2>{extracted}" if extracted else ""}''')
+{f'<h2 id="source-text">Extracted text</h2>{extracted}' if extracted else ""}''')
 
     def source_original(self, catalog, db, record, values):
         location = values.get("location")
@@ -264,15 +328,18 @@ class SourceCatalogPages:
                 self.redirect(url(record=record_id))
                 return
         if self.command == "POST" and values.get("action") == "recover":
-            self.redirect(url(REVIEW, record=record_id))
+            self.redirect(url(PAGE if record["excluded"] else REVIEW, record=record_id))
             return
+        if record["excluded"]:
+            raise ValueError("Restore this excluded source before creating a draft.")
         if not record["proposal"]:
             raise ValueError("This source has no editable conversion. Open and review the original.")
         original, body = portable_markdown(record["proposal"])
         config = self.repo.config
         metadata = dict(original)
         metadata.setdefault("language", config["languages"][0])
-        metadata.setdefault("type", next(iter(self.repo.templates), ""))
+        template = record["profile_template"]
+        metadata.setdefault("type", template if template in self.repo.templates else next(iter(self.repo.templates), ""))
         findings = ""
         signature = ""
         permitted = False

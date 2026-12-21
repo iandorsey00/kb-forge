@@ -82,6 +82,7 @@ from .authoring_spec import authoring_spec
 from .diagrams import diagram_status
 from .importing import inspect_import, install_import, load_sources
 from .source_catalog_ui import PAGE as SOURCE_CATALOG, ROUTES as SOURCE_ROUTES, SourceCatalogPages
+from .source_profile_ui import ASSIGNMENTS as SOURCE_ASSIGNMENTS
 
 STYLE = Path(__file__).with_name("style.css")
 PLAIN_TEXT = "text/plain; charset=utf-8"
@@ -300,7 +301,8 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
                     max_num_fields=((14 + len(self.repo.custom_fields)) * 24 if self.repo and target.path == "/import" else 0) + 60 + (
                         len(self.repo.custom_fields)
                         if self.repo and target.path in ("/create", "/edit")
-                        else MAX_PROPOSAL_EDITIONS if target.path == PROPOSAL_EXPORT else 0
+                        else MAX_PROPOSAL_EDITIONS if target.path == PROPOSAL_EXPORT
+                        else 50 if target.path == SOURCE_ASSIGNMENTS else 0
                     ),
                 )
                 params.update(form)
@@ -333,6 +335,8 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
                 values["edition"] = ",".join(params["edition"])
             if target.path == PROPOSAL_EXPORT and method == "POST":
                 values["edition"] = form.get("edition", [])
+            if target.path == SOURCE_ASSIGNMENTS and method == "POST":
+                values["source_records"] = form.get("source_record", [])
             if target.path in SOURCE_ROUTES:
                 self.source_dispatch(method, target.path, values)
                 return

@@ -189,7 +189,7 @@ class CollectionPages:
         label = self.update_label()
         available = ' class="update-available"' if label == "Update app…" else ""
         self.page("Settings", f"""<h1>Settings</h1>
-<div class="workspace-grid">{local}<section class="panel"><h2>Application</h2>
+<div class="workspace-grid">{local}{self.source_profiles_settings_panel()}<section class="panel"><h2>Application</h2>
 <p><a href="/updates" id="updates-link" aria-live="polite"{available}>{esc(label)}</a></p></section></div>""")
 
     def restore_start(self):
