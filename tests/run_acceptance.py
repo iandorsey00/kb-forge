@@ -90,7 +90,7 @@ WALKTHROUGHS = (
      "You can tell what you are confirming, when the workspace is ready again, and which version is running."),
     ("revision-proposals", "Review and resume a Markdown revision batch", "/catalog",
      "1. Select both language editions of FIELD-000001 and the English edition of FIELD-000002. Choose Export selected Markdown.\n"
-     "2. Extract the ZIP and add a short fictional sentence to each Markdown body. Keep the front matter and filenames. Create a ZIP with manifest.json and the markdown folder at its root.\n"
+     "2. Extract the ZIP and add a short fictional sentence to each Markdown body. Keep the front matter and filenames. Compress the enclosing folder with manifest.json and the markdown folder inside.\n"
      "3. Open Revision proposals and upload the edited ZIP to the saved batch. Inspect both diffs for FIELD-000001 and approve that article. Reject FIELD-000002.\n"
      "4. Pause the task, stop the runner, and start it again with the same report directory. Reopen the batch from Revision proposals.\n"
      "5. Confirm the saved decisions. Apply the approved article and check Revision history for each updated edition.",

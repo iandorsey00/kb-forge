@@ -79,7 +79,7 @@ Select up to 40 language editions in **Catalog** and choose **Edit selected meta
 ## Review a Markdown revision batch
 
 1. In **Catalog**, select language editions and choose **Export selected Markdown**. To include the whole collection, open **Revision proposals** and choose **Export all editions**. The full export includes drafts and retired editions.
-2. Work in a private copy of the ZIP. Edit only the Markdown bodies. Keep the original `manifest.json`, `markdown/<id>/<language>.md` paths, and front matter. You can omit unchanged Markdown files. The ZIP contains Markdown source, and image and attachment files stay in the collection.
+2. Work in a private copy of the ZIP. Edit only the Markdown bodies. Keep the original manifest, edition paths, and front matter. Keep `manifest.json` and its `markdown/` folder together when you create the ZIP. You can select both or compress their enclosing folder. You can omit unchanged Markdown files. The ZIP contains Markdown source, and image and attachment files stay in the collection.
 3. Open **Revision proposals**, select the saved export, and upload the edited ZIP. Review each article's Markdown diffs and validation findings. Approving an article includes every changed edition shown for that article. Decisions are saved in the collection so you can leave the screen or restart KB Forge and resume later.
 4. Choose **Apply approved revisions**. If an approved article changed since export or a proposed edit fails validation, the approved set remains unapplied. Reject the blocked proposal or return it to pending to proceed with the other approvals. Export a fresh batch to propose changes against the current article. Source and translation revisions follow the normal edition rules.
 

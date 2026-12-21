@@ -28,13 +28,13 @@ EN = "en-US"
 ZH = "zh-CN"
 
 
-def edited_zip(export, edits, extra=()):
+def edited_zip(export, edits, extra=(), *, prefix=""):
     output = BytesIO()
     with ZipFile(BytesIO(export)) as original, ZipFile(output, "w") as result:
-        result.writestr(proposals.MANIFEST, original.read(proposals.MANIFEST))
+        result.writestr(prefix + proposals.MANIFEST, original.read(proposals.MANIFEST))
         for (article_id, language), revise in edits.items():
             name = f"markdown/{article_id}/{language}.md"
-            result.writestr(name, revise(original.read(name).decode("utf-8")))
+            result.writestr(prefix + name, revise(original.read(name).decode("utf-8")))
         for name, content in extra:
             result.writestr(name, content)
     return output.getvalue()
@@ -152,6 +152,34 @@ class RevisionProposalTest(TestCase):
             self.apply(batch)
         self.assertIn("missing.svg", failure.exception.issues[0][1])
         self.assertEqual(self.article.read_bytes(), original)
+
+    def test_upload_uses_the_folder_containing_the_manifest(self):
+        batch, export = proposals.create_export(self.repo, [f"{FIRST}/{EN}"])
+        prefix = "Windows export (1)/Edited articles/"
+        entries = [(name, b"") for name in ("Windows export (1)/", prefix, prefix + "markdown/",
+                                            prefix + f"markdown/{FIRST}/")]
+        changes = {(FIRST, EN): append}
+        with ZipFile(BytesIO(export)) as archive:
+            manifest = archive.read(proposals.MANIFEST)
+        invalid_uploads = (
+            (edited_zip(export, changes, [(proposals.MANIFEST, manifest)], prefix=prefix), "exactly one manifest"),
+            (edited_zip(export, changes, [("markdown/", b"")], prefix=prefix), "Unexpected proposal ZIP entry"),
+            (edited_zip(export, changes, prefix="../Edited articles/"), "unsafe ZIP path"),
+        )
+        for archive, message in invalid_uploads:
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                proposals.stage_upload(self.repo, batch, "0", archive)
+        other_batch, other_export = proposals.create_export(self.repo, [f"{FIRST}/{EN}"])
+        with self.assertRaisesRegex(ValueError, "upload this ZIP to its export batch"):
+            proposals.stage_upload(self.repo, other_batch, "0", edited_zip(export, changes, prefix=prefix))
+        self.assertEqual(self.state(other_batch)["stage"], "exported")
+
+        proposals.stage_upload(self.repo, batch, "0", edited_zip(export, changes, entries, prefix=prefix))
+        state = self.state(batch)
+        self.assertEqual(state["articles"][FIRST]["decision"], "pending")
+        self.decide(batch, FIRST)
+        self.assertEqual(self.apply(batch), 1)
+        self.assertIn("Proposed guidance", load_article(self.article)[1])
 
     def test_batch_state_and_article_files_roll_back_together(self):
         batch = self.stage({(FIRST, EN): append, (SECOND, EN): append})

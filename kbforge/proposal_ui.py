@@ -113,7 +113,7 @@ class ProposalPages:
             editions = sum(len(article["editions"]) for article in batch["articles"].values())
             scope = f"""<section class="panel"><h2>Import edited Markdown</h2>
 <p>{editions} language editions exported. Edit only the Markdown bodies. Keep the filenames and manifest.
-The returned ZIP may omit unchanged Markdown files.</p>
+Keep the <code>markdown</code> folder beside <code>manifest.json</code> when you ZIP them. You may omit unchanged Markdown files.</p>
 <p><a href="{DOWNLOAD}?batch={batch_id}">Download this export again</a></p>
 <form method="post" action="{PAGE}" data-import-upload="Staging proposals…">{fields}
 {hidden("action", "upload")}{hidden("filename", "")}{hidden("file_data", "")}

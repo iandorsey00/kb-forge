@@ -186,6 +186,19 @@ def create_export(repo, selection, *, all_editions=False):
         return batch_id, data
 
 
+def proposal_zip_prefix(entries):
+    manifests = [entry.orig_filename for entry in entries if not entry.is_dir()
+                 and entry.orig_filename.rsplit("/", 1)[-1] == MANIFEST]
+    if len(manifests) != 1:
+        raise ValueError("Include exactly one manifest.json in the proposal ZIP.")
+    root, separator, _ = manifests[0].rpartition("/")
+    if separator and any(not part or part.endswith((".", " "))
+                         or any(char in '\\<>:"|?*' or ord(char) < 32 for char in part)
+                         for part in root.split("/")):
+        raise ValueError("The folder containing manifest.json has an unsafe ZIP path.")
+    return root + separator
+
+
 def read_upload(data, expected):
     """Read only the manifest and Markdown paths exported for this batch."""
     if not 0 < len(data) <= MAX_SOURCE:
@@ -198,9 +211,11 @@ def read_upload(data, expected):
     total = 0
     try:
         with ZipFile(BytesIO(data)) as archive:
-            if len(archive.infolist()) > len(files) + len(folders):
+            entries = archive.infolist()
+            prefix = proposal_zip_prefix(entries)
+            if len(entries) > len(files) + len(folders) + prefix.count("/"):
                 raise ValueError("The proposal ZIP has unexpected entries.")
-            for entry in archive.infolist():
+            for entry in entries:
                 name = entry.orig_filename.removesuffix("/")
                 mode = S_IFMT(entry.external_attr >> 16)
                 if (name.casefold() in seen or entry.flag_bits & 1
@@ -209,11 +224,14 @@ def read_upload(data, expected):
                         or entry.compress_type not in (ZIP_STORED, ZIP_DEFLATED)):
                     raise ValueError(f"Unsafe or unsupported ZIP entry: {name!r}.")
                 seen.add(name.casefold())
-                if entry.is_dir() and name in folders and entry.file_size == 0:
+                inside = name.startswith(prefix)
+                relative = name.removeprefix(prefix)
+                if (entry.is_dir() and entry.file_size == 0
+                        and (prefix.startswith(name + "/") or (inside and relative in folders))):
                     continue
-                if entry.is_dir() or name not in files:
+                if not inside or entry.is_dir() or relative not in files:
                     raise ValueError(f"Unexpected proposal ZIP entry: {name!r}.")
-                limit = min(MAX_EXPANDED - total, MAX_EXPANDED if name == MANIFEST else MAX_MARKDOWN)
+                limit = min(MAX_EXPANDED - total, MAX_EXPANDED if relative == MANIFEST else MAX_MARKDOWN)
                 if entry.file_size > limit:
                     raise ValueError("The proposal ZIP exceeds the Markdown or expanded size limit.")
                 with archive.open(entry) as stream:
@@ -221,7 +239,7 @@ def read_upload(data, expected):
                 if len(payload) != entry.file_size:
                     raise ValueError("A proposal ZIP entry did not match its declared size.")
                 total += len(payload)
-                results[name] = payload.decode("utf-8")
+                results[relative] = payload.decode("utf-8")
     except (BadZipFile, RuntimeError, NotImplementedError, EOFError, CompressionError) as error:
         raise ValueError("The proposal ZIP could not be read. Use a fresh KB Forge export.") from error
     try:

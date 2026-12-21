@@ -452,10 +452,12 @@ class BrowserTest(unittest.TestCase):
         export = self.wait(lambda: next(downloads.glob("revision-proposals-*.zip"), None), "the Markdown export")
         revised = self.root / "proposed.zip"
         markdown = f"markdown/{article_id}/en-US.md"
+        folder = export.stem + "/"
         with ZipFile(export) as source, ZipFile(revised, "w") as target:
             self.assertEqual(set(source.namelist()), {"manifest.json", markdown})
-            target.writestr("manifest.json", source.read("manifest.json"))
-            target.writestr(markdown, original + b"\nBrowser-reviewed fictional guidance.\n")
+            target.writestr(folder, b"")
+            target.writestr(folder + "manifest.json", source.read("manifest.json"))
+            target.writestr(folder + markdown, original + b"\nBrowser-reviewed fictional guidance.\n")
         self.workspace("/revision-proposals", "document.body.textContent.includes('Awaiting ZIP')")
         self.click('.history-timeline a[href*="batch="]')
         self.wait(lambda: self.js("!!document.querySelector('#proposal-zip')"), "the saved export batch")
