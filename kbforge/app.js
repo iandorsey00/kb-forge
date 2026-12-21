@@ -1039,7 +1039,7 @@ if (importUpload) {
             return;
         }
         button.disabled = true;
-        message.textContent = "Inspecting source…";
+        message.textContent = importUpload.dataset.importUpload || "Inspecting source…";
         const reader = new FileReader();
         reader.onerror = () => {
             message.textContent = "Could not read the selected file.";
@@ -1059,10 +1059,10 @@ if (importUpload) {
 const bulkSelection = document.querySelector("#bulk-selection");
 if (bulkSelection) {
     const choices = [...document.querySelectorAll(".catalog-select")];
-    const button = bulkSelection.querySelector("button");
+    const buttons = bulkSelection.querySelectorAll("button");
     const refresh = () => {
         const count = new Set(choices.filter(choice => choice.checked).map(choice => choice.value)).size;
-        button.disabled = !count;
+        for (const button of buttons) button.disabled = !count;
         bulkSelection.querySelector("[role=status]").textContent = count ? count + " selected" : "";
     };
     document.querySelector(".catalog-results").addEventListener("change", (event) => {

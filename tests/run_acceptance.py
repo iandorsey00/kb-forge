@@ -50,6 +50,7 @@ from test_browser import BrowserTest
 from test_collection_manager import CollectionManagerTest
 from test_governance import GovernanceTest
 from test_import_lifecycle import ImportLifecycleTest
+from test_revision_proposals import RevisionProposalTest
 from test_site_release import SiteReleaseTest
 from test_supervisor import SupervisorTest, assisted_update_fixture
 
@@ -59,6 +60,7 @@ BROWSER_CHECKS = (
     "test_import_preview_confirmation_and_trash_recovery",
     "test_import_mode_recommendation_override_and_stale_browser_plan",
     "test_import_workspace_refuses_an_intervening_edit",
+    "test_markdown_revision_proposal_round_trip",
     "test_destructive_actions_and_checkboxes_keep_their_labels",
     "test_owner_selection_replacement_and_required_value",
     "test_catalog_persists_filters_sort_view_and_resets",
@@ -86,6 +88,18 @@ WALKTHROUGHS = (
     ("update", "Rehearse an update", "/catalog",
      "Prepare the update rehearsal and open it in a separate window. From the catalog, follow Settings → Updates and confirm the fictional release. Wait for the tab to reconnect to the catalog.",
      "You can tell what you are confirming, when the workspace is ready again, and which version is running."),
+    ("revision-proposals", "Review and resume a Markdown revision batch", "/catalog",
+     "1. Select both language editions of FIELD-000001 and the English edition of FIELD-000002. Choose Export selected Markdown.\n"
+     "2. Extract the ZIP and add a short fictional sentence to each Markdown body. Keep the front matter and filenames. Compress the enclosing folder with manifest.json and the markdown folder inside.\n"
+     "3. Open Revision proposals and upload the edited ZIP to the saved batch. Inspect both diffs for FIELD-000001 and approve that article. Reject FIELD-000002.\n"
+     "4. Pause the task, stop the runner, and start it again with the same report directory. Reopen the batch from Revision proposals.\n"
+     "5. Confirm the saved decisions. Apply the approved article and check Revision history for each updated edition.",
+     "The two language diffs are easy to review together. The decisions survive a restart, and only the approved editions acquire a new revision."),
+    ("revision-conflict", "Resolve a revision proposal conflict", "/revision-proposals",
+     "1. Choose Export all editions and check that markdown/FIELD-000004/en-US.md is included. Add a short fictional sentence to the English Markdown bodies for FIELD-000001 and FIELD-000002. Repack the ZIP and upload it to the new batch.\n"
+     "2. Approve both articles. In another tab, use the Catalog and editor to save a different sentence to FIELD-000001.\n"
+     "3. Return to the batch and choose Apply 2 approved articles. Open the flagged proposal and choose Mark as pending review. Go back to the batch and apply the remaining approved article.",
+     "The first apply identifies FIELD-000001 and leaves both proposals unapplied. After you remove its approval, FIELD-000002 receives a revision and the intervening edit to FIELD-000001 is preserved."),
 )
 
 def command_version(name, *args):
@@ -354,7 +368,8 @@ class AcceptanceResult(unittest.TextTestResult):
 
 def acceptance_cases():
     loader = unittest.TestLoader()
-    return [test for case in (ImportLifecycleTest, GovernanceTest, SiteReleaseTest, CollectionManagerTest, SupervisorTest)
+    return [test for case in (ImportLifecycleTest, RevisionProposalTest, GovernanceTest, SiteReleaseTest,
+                              CollectionManagerTest, SupervisorTest)
             for test in loader.loadTestsFromTestCase(case)] + [BrowserTest(name) for name in BROWSER_CHECKS]
 
 

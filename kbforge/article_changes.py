@@ -3,12 +3,15 @@
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 from .repository import ASSET, TOKEN, read_mapping, write_json
 
 JOURNAL = ".article-recovery"
+PROPOSAL_BATCHES = "revision-proposals"
+PROPOSAL_ID = re.compile(r"[a-f0-9]{32}")
 RECOVERY_REQUIRED = (
     "An interrupted article change requires recovery. Stop all KB Forge instances using this collection, "
     "then run python -m kbforge COLLECTION --recover-article-update."
@@ -40,11 +43,22 @@ def article_file(repo, relative):
     return path
 
 
+def transaction_file(repo, relative):
+    parts = relative.split("/")
+    if (len(parts) == 4 and parts[:2] == ["registry", PROPOSAL_BATCHES]
+            and PROPOSAL_ID.fullmatch(parts[2]) and parts[3] == "batch.json"):
+        path = repo.path(*parts)
+        if path.parent.resolve() != path.parent:
+            raise ValueError("Revision proposals require an unlinked storage folder.")
+        return path
+    return article_file(repo, relative)
+
+
 def restore_originals(repo, journal, entries):
     # Verify all preimages and current versions before overwriting any file.
     originals = []
     for index, entry in enumerate(entries):
-        path = article_file(repo, entry["path"])
+        path = transaction_file(repo, entry["path"])
         original = journal / f"{index}.original"
         if file_hash(original) != entry["before"]:
             raise ValueError("An original file in the article recovery record is missing or damaged.")
@@ -64,12 +78,12 @@ def restore_originals(repo, journal, entries):
             os.replace(undo, path)
     for entry in entries:
         if entry["new_parent"]:
-            parent = article_file(repo, entry["path"]).parent
+            parent = transaction_file(repo, entry["path"]).parent
             if parent.is_dir() and not any(parent.iterdir()):
                 parent.rmdir()
 
 
-def install_article_files(repo, updates):
+def install_article_files(repo, updates, *, expected=None):
     """Stage replacements and preimages before changing any file. The caller holds the writer lock."""
     registry = repo.path("registry")
     require_clean(registry)
@@ -80,8 +94,10 @@ def install_article_files(repo, updates):
         entries = []
         for index, (path, data) in enumerate(updates.items()):
             relative = path.relative_to(repo.root).as_posix()
-            article_file(repo, relative)
+            transaction_file(repo, relative)
             before = file_hash(path)
+            if expected is not None and before != expected[path]:
+                raise ValueError(f"{relative} changed before the update could finish.")
             if before is not None:
                 original = staging / f"{index}.original"
                 copyfile(path, original)

@@ -18,6 +18,7 @@ main > section { background: var(--surface); padding: clamp(.85rem, 3vw, 1.5rem)
 #preparation-title { margin-block-start: 0 }
 #preparation-error { overflow-wrap: anywhere; color: #852923 }
 #auto-results { max-block-size: min(52vh, 34rem); overflow: auto; overflow-anchor: none }
+#task-instructions { white-space: pre-line }
 #auto-summary { margin-block-end: 0; font-weight: 650 }
 #follow-state { color: var(--muted); font-size: .9rem }
 #workspace-tools { margin-block-end: .85rem }

@@ -72,6 +72,8 @@ from .renumber import id_operation, renumber, renumber_all
 from .migrate import MIGRATIONS, migrate_articles
 from .management import Management, hidden
 from .governance_ui import Governance
+from .proposal_ui import DOWNLOAD as PROPOSAL_DOWNLOAD, EXPORT as PROPOSAL_EXPORT, PAGE as PROPOSALS, ProposalPages
+from .revision_proposals import MAX_EDITIONS as MAX_PROPOSAL_EDITIONS
 from .article_changes import require_clean, recover_article_update
 from .history import snapshot
 from .governance import OUTCOMES, REVIEWS, assess
@@ -133,7 +135,7 @@ def catalog_rows(repo):
     return [(path, meta) for path, meta, _, error in repo.scan() if not error]
 
 
-class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
+class Handler(CollectionPages, Governance, Management, ProposalPages, BaseHTTPRequestHandler):
     def __init__(self, repo, token, *args):
         self.repo = repo
         self.token = token
@@ -280,7 +282,7 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
             if method == "POST":
                 # Keep form mutations tied to this server process and bound upload size.
                 size = int(self.headers.get("Content-Length", "0"))
-                limit = 24 * 1024 * 1024 if target.path in ("/import", "/import/docx", "/import/documents") else 12 * 1024 * 1024
+                limit = 24 * 1024 * 1024 if target.path in ("/import", "/import/docx", "/import/documents", PROPOSALS) else 12 * 1024 * 1024
                 if not 0 < size <= limit:
                     raise ValueError("The form is empty or exceeds the upload limit.")
                 if (
@@ -294,7 +296,7 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
                     max_num_fields=((14 + len(self.repo.custom_fields)) * 24 if self.repo and target.path == "/import" else 0) + 60 + (
                         len(self.repo.custom_fields)
                         if self.repo and target.path in ("/create", "/edit")
-                        else 0
+                        else MAX_PROPOSAL_EDITIONS if target.path == PROPOSAL_EXPORT else 0
                     ),
                 )
                 params.update(form)
@@ -325,6 +327,8 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
             values = {key: items[0] for key, items in params.items()}
             if target.path == "/bulk" and "edition" in params:
                 values["edition"] = ",".join(params["edition"])
+            if target.path == PROPOSAL_EXPORT and method == "POST":
+                values["edition"] = form.get("edition", [])
             route = {
                 ("GET", "/"): self.dashboard,
                 ("GET", "/catalog"): self.catalog,
@@ -339,6 +343,10 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
                 ("GET", "/document-import.js"): lambda _: self.send_content(
                     Path(__file__).with_name("document-import.js").read_bytes(), content_type="text/javascript; charset=utf-8"
                 ),
+                ("GET", PROPOSALS): self.proposal_page,
+                ("POST", PROPOSALS): self.proposal_action,
+                ("POST", PROPOSAL_EXPORT): self.proposal_export,
+                ("GET", PROPOSAL_DOWNLOAD): self.proposal_download,
                 ("GET", "/authoring-spec"): self.download_authoring_spec,
                 ("GET", "/trash"): self.trash_index,
                 ("GET", "/history"): self.revision_history,
@@ -423,6 +431,9 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
                 back = f'<p><a href="{esc(target.path)}">Return to the collection tool</a></p>'
             elif target.path in ("/import/docx", "/import/documents"):
                 back = '<p><a href="/import/documents">Return to the saved document batch</a></p>'
+            elif target.path in (PROPOSALS, PROPOSAL_EXPORT, PROPOSAL_DOWNLOAD):
+                href = PROPOSALS + ("?" + urlencode({"batch": values["batch"]}) if values.get("batch") else "")
+                back = f'<p><a href="{esc(href)}">Return to revision proposals</a></p>'
             self.page(
                 "Request could not be completed",
                 f"<h1>Request could not be completed</h1><p>{esc(error)}</p>{back}",
@@ -758,8 +769,10 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
                 f'<label class="check-inline"><input type="checkbox" data-catalog-column value="{key}"'
                 f'{" checked" if key in columns else ""}> {label}</label>' for key, label in column_labels.items())
             columns_menu = f'<details class="toolbar-disclosure"><summary>Columns</summary><div class="inline-options">{column_choices}</div></details>'
-        bulk_action = ('<form id="bulk-selection" class="toolbar" action="/bulk">'
-                       '<button class="secondary" type="submit">Edit selected metadata</button><span role="status"></span></form>' if rows else '')
+        bulk_action = (f'<form id="bulk-selection" class="toolbar" action="/bulk" method="post">{self.form_token()}'
+                       '<button class="secondary" type="submit">Edit selected metadata</button>'
+                       f'<button class="secondary" type="submit" formaction="{PROPOSAL_EXPORT}">Export selected Markdown</button>'
+                       '<span role="status"></span></form>' if rows else '')
         self.page(
             "Article catalog",
             f"""<h1>Article catalog</h1>
@@ -774,7 +787,8 @@ class Handler(CollectionPages, Governance, Management, BaseHTTPRequestHandler):
 <div class="catalog-filter-shell"><details class="toolbar-disclosure catalog-filters"><summary>Filters {f'({len(active)})' if active else ''}</summary>
 <div class="grid">{filters}</div><button class="secondary">Apply filters</button></details>
 <div class="filter-summary">{"".join(active)}<a href="/catalog?reset=1" data-reset-catalog>Reset filters and view</a></div></div>
-</form><div class="results-heading"><p>{len(rows)} {"edition" if len(rows)==1 else "editions"}</p>{bulk_action}</div>
+</form><div class="results-heading"><p>{len(rows)} {"edition" if len(rows)==1 else "editions"}</p>{bulk_action}
+<a href="{PROPOSALS}">Revision proposals</a></div>
 <div class="catalog-results">{results}</div>""",
         )
 

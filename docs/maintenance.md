@@ -76,6 +76,19 @@ Restore a collection backup into a new directory. Open the restored copy and ver
 
 Select up to 40 language editions in **Catalog** and choose **Edit selected metadata**. Select a field and preview the current and proposed values. Lists allow **Add**, **Remove**, and **Replace**. Single fields use **Replace**. Category aliases match their canonical categories. Use YYYY-MM-DD for dates, true or false for Boolean fields, and whole numbers for integers. Leave a replacement blank to clear an optional field. Confirm the displayed scope, and use **Refresh preview** on the conflict screen if a selected article changed. The proposed operation and selection carry over. Search and catalog settings are per browser and collection. Use **Reset filters and view** to clear them.
 
+## Review a Markdown revision batch
+
+1. In **Catalog**, select language editions and choose **Export selected Markdown**. To include the whole collection, open **Revision proposals** and choose **Export all editions**. The full export includes drafts and retired editions.
+2. Work in a private copy of the ZIP. Edit only the Markdown bodies. Keep the original manifest, edition paths, and front matter. Keep `manifest.json` and its `markdown/` folder together when you create the ZIP. You can select both or compress their enclosing folder. You can omit unchanged Markdown files. The ZIP contains Markdown source, and image and attachment files stay in the collection.
+3. Open **Revision proposals**, select the saved export, and upload the edited ZIP. Review each article's Markdown diffs and validation findings. Approving an article includes every changed edition shown for that article. Decisions are saved in the collection so you can leave the screen or restart KB Forge and resume later.
+4. Choose **Apply approved revisions**. If an approved article changed since export or a proposed edit fails validation, the approved set remains unapplied. Open the blocked proposal and choose **Reject article** or **Mark as pending review** to proceed with the other approvals. Export a fresh batch to propose changes against the current article. Source and translation revisions follow the normal edition rules.
+
+Applied changes appear in **Revision history**. Use the **Publication manager** when you are ready to publish. Saved batches contain source and proposed Markdown and are included in collection backups. **Delete saved batch** removes the saved review copy. Applied revisions remain in the collection.
+
+For larger collections, split the export into batches of up to 4,096 language editions. Each Markdown file can be up to 512 KiB. ZIPs are limited to 16 MiB compressed and 48 MiB expanded.
+
+To rehearse on fictional articles, open the [acceptance runner](#acceptance-runner-for-maintainers) in combined mode. It runs the automated proposal checks and offers two assisted tasks for reviewing a batch and resolving a conflict.
+
 ## Publish and roll back releases
 
 Choose **Tools → Publication manager**, a configured destination, and any optional branded PDFs or published JSON API. HTML and search are included. Use **Run publication preflight** to review edition and translation changes and verify the selected artifacts can build. Correct blocking issues, review warnings, then confirm **Publish release**. If the build fails, the previous release stays active. Run preflight again after edits.

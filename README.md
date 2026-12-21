@@ -41,6 +41,8 @@ To import a draft, open **Import article**, choose a Markdown file or ZIP, and r
 
 For Word documents and PDFs, open **Import article → Convert or resume a document batch**. The [DOCX migration guide](docs/docx-migration.md) and [PDF migration guide](docs/pdf-migration.md) cover local conversion, optional OCR, saved review, and per-file confirmation.
 
+To review Markdown edits across multiple articles, export from **Catalog** and upload the edited ZIP in **Revision proposals**. Review each article’s diffs and apply the approved set when ready. [Revision batch guide](docs/maintenance.md#review-a-markdown-revision-batch)
+
 ### Try the demo
 
 1. Open **Create → New article**. Choose **Procedure**, keep **New article** as the source, enter a title and owner. Open **Additional details**, set a future review date, and enter a distinctive tag such as `demo-cable`. Select **Create draft**. On a fresh copy, the new ID is `FIELD-000005`.

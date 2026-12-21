@@ -4,6 +4,7 @@
   --surface:#fff; --tint:#f0f0f0; --raised:#f5f5f5; --table-fill:#ededed;
   --accent:#313131; --accent-action:#313131; --accent-on:#fff; --focus:#313131;
   --workspace-background:#f5f5f5; --workspace-navigation:#242424; --nav-ink:#fff; --nav-focus:#fff;
+  --workspace-width:1100px; --workspace-gutter:1.2rem;
   --quote:var(--tint); --code-fill:var(--raised); --danger-text:#942d29;
   font:16px/1.55 system-ui,sans-serif;
 }
@@ -11,12 +12,17 @@
 /* The workspace palette is set on body by the app. */
 body { margin:0; color-scheme:var(--ui-scheme,light); color:var(--ink); background:var(--workspace-background); }
 a { color:var(--accent); }
-.site { background:var(--workspace-navigation); color:var(--nav-ink); padding:1rem max(1rem, calc((100vw - 1100px)/2)); display:flex; flex-wrap:wrap; gap:1.4rem; align-items:center; }
+.site {
+  background:var(--workspace-navigation); color:var(--nav-ink);
+  padding-block:1rem;
+  padding-inline:max(var(--workspace-gutter), calc((100% - var(--workspace-width))/2 + var(--workspace-gutter)));
+  display:flex; flex-wrap:wrap; gap:1.4rem; align-items:center;
+}
 .site a { color:var(--nav-ink); text-decoration:none; }
 .site a:hover { text-decoration:underline; }
 .site a.update-available { padding:.2rem .55rem; border:1px solid color-mix(in srgb,var(--nav-ink) 47%, transparent); border-radius:6px; background:color-mix(in srgb,var(--nav-ink) 13%, transparent); }
 .site strong { font-size:1.2rem; margin-right:auto; }
-main { max-width:1100px; margin:2.5rem auto; padding:0 1.2rem; }
+main { max-width:var(--workspace-width); margin:2.5rem auto; padding-inline:var(--workspace-gutter); }
 h1,h2,h3 { line-height:1.18; }
 h1 { margin-top:0; font-size:clamp(1.9rem,4vw,2.8rem); letter-spacing:-.025em; }
 .muted, small { color:var(--muted); }
@@ -182,10 +188,14 @@ pre { padding:.8rem; white-space:pre-wrap; }
 }
 
 /* The editing workspace gives the document and its settings separate columns. */
+body:has(> .editor-page) {
+  --workspace-width:1440px;
+  --workspace-gutter:clamp(1rem,3.5vw,3.25rem);
+}
 .editor-page {
   --editor-surface:var(--surface); --editor-tint:var(--raised);
   --editor-edge:var(--line); --editor-radius:13px;
-  max-width:1440px; margin:1.75rem auto 3rem; padding-inline:clamp(1rem,3.5vw,3.25rem);
+  margin:1.75rem auto 3rem;
 }
 .editor-page [hidden] { display:none !important; }
 .editor-breadcrumb {
@@ -480,6 +490,10 @@ button:disabled { cursor:not-allowed; opacity:.6; }
 .article-review {margin:.75rem 0 .15rem;padding-block-start:.55rem;border-top:1px solid var(--line)}
 .article-review dd {color:var(--ink)}
 .history-timeline {list-style:none;margin:0;padding:0}
+.proposal-diff {max-height:65vh;overflow:auto;margin-block-end:0}
+.proposal-diff span {display:block}
+.proposal-added {background:color-mix(in srgb, #278348 15%, transparent)}
+.proposal-removed {background:color-mix(in srgb, #ba503e 15%, transparent)}
 .timeline-row {display:flex;flex-wrap:wrap;gap:.45rem 1rem;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:.55rem 0;overflow-wrap:anywhere}
 .timeline-row:first-child {border-top:1px solid var(--line)}
 .timeline-row p,.timeline-row form {margin:.13rem 0}
@@ -536,7 +550,7 @@ nav.site:not(:has(.workspace-search)) {grid-template-columns:minmax(0,1fr) max-c
 }
 
 .workspace-footer {color:var(--muted);overflow-wrap:anywhere}
-.workspace-footer {display:flex;flex-wrap:wrap;gap:.25rem .85rem;max-width:1440px;margin:2rem auto 1rem;padding-inline:clamp(1rem,3.5vw,3.25rem);font-size:.85rem}
+.workspace-footer {display:flex;flex-wrap:wrap;gap:.25rem .85rem;max-width:var(--workspace-width);margin:2rem auto 1rem;padding-inline:var(--workspace-gutter);font-size:.85rem}
 .collection-path {overflow-wrap:anywhere}
 .collection-recents {padding:0;list-style:none}
 .collection-recents form {display:flex;flex-wrap:wrap;align-items:center;gap:.45rem .7rem}

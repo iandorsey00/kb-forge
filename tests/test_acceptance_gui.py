@@ -14,8 +14,11 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from acceptance_gui import BrowserHandler, Runner
+from kbforge import revision_proposals
 from kbforge.collection_restore import preview_restore
+from kbforge.repository import Repository
 from run_acceptance import ROOT, assisted_workspace, load_report, record_result, report_session
+from test_revision_proposals import append, edited_zip
 
 
 class AcceptanceGUITest(unittest.TestCase):
@@ -68,7 +71,8 @@ class AcceptanceGUITest(unittest.TestCase):
             report = json.loads(report_zip.read("report.json"))
             self.assertEqual(report["assisted"][0]["status"], "PASS")
             self.assertFalse(report["summary"]["acceptance_complete"])
-            self.assertEqual(report["summary"]["assisted_counts"], {"PASS": 1, "PENDING": 2})
+            self.assertEqual(report["summary"]["assisted_counts"],
+                             {"PASS": 1, "PENDING": len(report["expected"]["assisted"]) - 1})
             self.assertEqual(report["history"][0]["result"]["feedback"], "中文反馈")
             self.assertEqual(report_zip.read(first), raw)
             self.assertIn("artifacts/automated.log", report_zip.namelist())
@@ -80,6 +84,20 @@ class AcceptanceGUITest(unittest.TestCase):
         version = report["configuration"]["candidate"].replace(".", r"\.")
         for archive in files:
             self.assertRegex(archive.name, rf"^kb-forge-{version}-acceptance-{platform}-\d{{8}}-\d{{6}}Z-[\w-]+\.zip$")
+
+    def test_revision_proposals_appear_in_runner_and_report(self):
+        state = self.call("/api/state")
+        cases = {"test_browser.BrowserTest.test_markdown_revision_proposal_round_trip"}
+        for method in ("test_full_export_includes_draft_and_retired_editions",
+                       "test_conflict_after_review_blocks_entire_set_then_allows_unaffected_article",
+                       "test_interrupted_batch_recovers_with_approvals_intact"):
+            cases.add(f"test_revision_proposals.RevisionProposalTest.{method}")
+        self.assertLessEqual(cases, set(state["case_names"]))
+        self.assertLessEqual(cases, set(state["expected"]["automated"]))
+        tasks = {task["id"]: task["route"] for task in state["tasks"]}
+        self.assertEqual(tasks["revision-proposals"], "/catalog")
+        self.assertEqual(tasks["revision-conflict"], "/revision-proposals")
+        self.assertLessEqual({"revision-proposals", "revision-conflict"}, set(state["expected"]["assisted"]))
 
     def test_consolidated_export_includes_both_reports_and_console_traceback(self):
         folder = self.output / "acceptance"
@@ -151,12 +169,19 @@ class AcceptanceGUITest(unittest.TestCase):
                 urlopen(base + "/updates", timeout=5)
             self.assertEqual(error.exception.code, 405)
             error.exception.close()
+            repo = Repository(package.parent / "collection")
+            batch, export = revision_proposals.create_export(repo, ["FIELD-000001/en-US"])
+            proposal = edited_zip(export, {("FIELD-000001", "en-US"): append})
+            revision_proposals.stage_upload(repo, batch, "0", proposal)
+            revision_proposals.decide(repo, batch, "1", "FIELD-000001", "approved")
         with assisted_workspace(self.output, load_report(self.output), frame_origin=self.base) as (base, same_package):
             self.assertEqual(same_package, package)
             self.runner.package = package
             self.assertEqual(self.call("/api/fixture"), package.read_bytes())
             with urlopen(base + "/health", timeout=5) as response:
                 self.assertTrue(response.headers["Content-Security-Policy"].endswith("frame-ancestors " + self.base))
+            with urlopen(base + f"/revision-proposals?batch={batch}", timeout=5) as response:
+                self.assertIn(b"Apply 1 approved article", response.read())
         with self.assertRaisesRegex(ValueError, "loopback runner"):
             with assisted_workspace(self.output, self.runner.report, frame_origin="https://example.invalid"):
                 self.fail("An external origin could embed the test workspace.")
