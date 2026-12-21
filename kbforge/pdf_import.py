@@ -18,6 +18,8 @@ MAX_OCR_PAGES = 20
 MAX_OCR_IMAGE = 8 * 1024 * 1024
 MAX_OCR_RESULT = 2 * 1024 * 1024
 OCR_LANGUAGES = {"": "Off", "eng": "English", "chi_sim": "Simplified Chinese"}
+PDF_TEXT_NOTE = ("PDF conversion retains text. Check reading order, columns and tables against the source. "
+                 "Rebuild any needed graphics, formatting and link targets in the proposal.")
 TSV_HEADER = b"level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"
 FOLIO = re.compile(r"(?:page[ \t]+)?[0-9]{1,4}(?:\s*(?:of|/)\s*[0-9]{1,4})?", re.I)
 PAGE_COUNT = re.compile(rb"^Pages:[ \t]+([0-9]+)[ \t]*\r?$", re.M)
@@ -179,8 +181,7 @@ def convert_pdf(path, filename, *, cancelled, ocr_language=""):
         if len(needs_ocr) > MAX_OCR_PAGES:
             raise ValueError(f"Local OCR supports up to {MAX_OCR_PAGES} pages per file. Split the scanned PDF and retry.")
         ocr = ocr_programs(ocr_language, check)
-    warnings = ["PDF conversion retains text. Check reading order, columns and tables against the source. "
-                "Rebuild any needed graphics, formatting and link targets in the proposal."]
+    warnings = [PDF_TEXT_NOTE]
     missing, damaged, sections, recognized, failures, weak_pages = [], [], [], [], [], []
     for number, (text, is_damaged) in enumerate(extracted, 1):
         check()

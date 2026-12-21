@@ -30,6 +30,7 @@ RELS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 MEDIA = "word/media/"
 REQUIRED = {"[Content_Types].xml", "word/document.xml", "_rels/.rels"}
 LIMIT = "The DOCX exceeds the 256-entry or 48 MiB expanded package limit."
+DOCX_LAYOUT_NOTE = "Word page layout, headers and footers are outside the Markdown proposal."
 WIDTH = re.compile(r"([0-9]{1,8}(?:\.[0-9]{1,16})?)(px|in|cm|mm|pt|pc|%)?")
 PIXELS_PER_UNIT = {"px": 1, "in": 96, "cm": 96 / 2.54, "mm": 96 / 25.4, "pt": 96 / 72, "pc": 16}
 
@@ -114,7 +115,9 @@ def inspect_xml(name, data, check, warnings, budget):
         if node.tag in (OOXML + "commentRangeStart", OOXML + "commentReference"):
             warnings.add("Word comments are omitted.")
         if node.tag == OOXML + "sectPr" and name == "word/document.xml":
-            warnings.add("Word page layout, headers and footers are outside the Markdown proposal.")
+            warnings.add(DOCX_LAYOUT_NOTE)
+        if node.tag in (OOXML + "headerReference", OOXML + "footerReference"):
+            warnings.add("The document uses headers or footers. Check them for content to carry into Markdown.")
 
 
     return has_tables

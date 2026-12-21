@@ -25,6 +25,28 @@ BUSY = "A document conversion is already running. Try again when it finishes."
 FORMATS = {".docx", ".pdf"}
 
 
+def convert_document(source, filename, *, program, cancelled, ocr_language=""):
+    if Path(filename).suffix.lower() == ".pdf":
+        from .pdf_import import convert_pdf
+
+        proposal, warnings, loss = convert_pdf(source, filename, cancelled=cancelled, ocr_language=ocr_language)
+        return proposal, warnings, "", loss
+    if program is None:
+        raise ValueError("Local Pandoc is unavailable. Install a compatible Pandoc and retry this file.")
+    proposal, warnings, table_review = convert_docx(source, filename, program=program, cancelled=cancelled)
+    return proposal, warnings, table_review, False
+
+
+def write_document_proposal(folder, proposal):
+    folder.mkdir()
+    for name, content in proposal.editions.items():
+        (folder / name).write_bytes(content)
+    assets = folder / "assets"
+    assets.mkdir()
+    for name, content in proposal.assets.items():
+        (assets / name).write_bytes(content)
+
+
 class DocumentBatch:
     """One saved batch per collection, outside articles, backups and exports."""
 
@@ -236,19 +258,9 @@ class DocumentBatch:
                     def cancelled():
                         return self.load()["items"][key]["state"] == "stopping"
 
-                    table_review, pdf_loss = "", False
-                    if suffix == ".pdf":
-                        from .pdf_import import convert_pdf
-
-                        proposal, warnings, pdf_loss = convert_pdf(
-                            source, item["name"], cancelled=cancelled, ocr_language=ocr_language,
-                        )
-                    else:
-                        if program is None:
-                            raise ValueError("Local Pandoc is unavailable. Install a compatible Pandoc and retry this file.")
-                        proposal, warnings, table_review = convert_docx(
-                            source, item["name"], program=program, cancelled=cancelled,
-                        )
+                    proposal, warnings, table_review, pdf_loss = convert_document(
+                        source, item["name"], program=program, cancelled=cancelled, ocr_language=ocr_language,
+                    )
                     self.finish(batch_id, key, proposal=proposal, warnings=warnings,
                                 table_review=table_review, pdf_loss=pdf_loss)
                 except ConversionCancelled:
@@ -273,13 +285,7 @@ class DocumentBatch:
                     item.update(state="failed", message="The batch reached its 256 MiB staging limit.")
                 else:
                     shutil.rmtree(folder, ignore_errors=True)
-                    folder.mkdir()
-                    for name, content in proposal.editions.items():
-                        (folder / name).write_bytes(content)
-                    assets = folder / "assets"
-                    assets.mkdir()
-                    for name, content in proposal.assets.items():
-                        (assets / name).write_bytes(content)
+                    write_document_proposal(folder, proposal)
                     item.update(state="ready", warnings=list(warnings), table_review=table_review,
                                 pdf_loss=pdf_loss, proposal_size=size)
             self.save(batch)

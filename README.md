@@ -41,6 +41,8 @@ To import a draft, open **Import article**, choose a Markdown file or ZIP, and r
 
 For Word documents and PDFs, open **Import article → Convert or resume a document batch**. The [DOCX migration guide](docs/docx-migration.md) and [PDF migration guide](docs/pdf-migration.md) cover local conversion, optional OCR, saved review, and per-file confirmation.
 
+Use the [inventory migration command](docs/inventory-migration.md) to convert a larger SQLite source inventory, approve drafts as a set, and record which article represents each original path.
+
 To review Markdown edits across multiple articles, export from **Catalog** and upload the edited ZIP in **Revision proposals**. Review each article’s diffs and apply the approved set when ready. [Revision batch guide](docs/maintenance.md#review-a-markdown-revision-batch)
 
 ### Try the demo

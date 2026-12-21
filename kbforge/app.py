@@ -1404,9 +1404,14 @@ def main(argv=None):
         from .network import main as network_main
 
         return network_main(argv[1:])
+    if argv[:1] == ["inventory-migration"]:
+        from .inventory_migration import main as inventory_migration_main
+
+        return inventory_migration_main(argv[1:])
     parser = argparse.ArgumentParser(
         description="Open a portable KB Forge collection.",
-        epilog="Run python -m kbforge network --help for optional read-only network access.",
+        epilog="See python -m kbforge inventory-migration --help for local migration or "
+               "python -m kbforge network --help for optional read-only network access.",
     )
     parser.add_argument(
         "collection", nargs="?", type=Path, help="Path to the collection directory"

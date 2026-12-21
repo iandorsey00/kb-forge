@@ -50,6 +50,7 @@ from test_browser import BrowserTest
 from test_collection_manager import CollectionManagerTest
 from test_governance import GovernanceTest
 from test_import_lifecycle import ImportLifecycleTest
+from test_inventory_migration import InventoryMigrationTest
 from test_revision_proposals import RevisionProposalTest
 from test_site_release import SiteReleaseTest
 from test_supervisor import SupervisorTest, assisted_update_fixture
@@ -368,7 +369,7 @@ class AcceptanceResult(unittest.TextTestResult):
 
 def acceptance_cases():
     loader = unittest.TestLoader()
-    return [test for case in (ImportLifecycleTest, RevisionProposalTest, GovernanceTest, SiteReleaseTest,
+    return [test for case in (ImportLifecycleTest, InventoryMigrationTest, RevisionProposalTest, GovernanceTest, SiteReleaseTest,
                               CollectionManagerTest, SupervisorTest)
             for test in loader.loadTestsFromTestCase(case)] + [BrowserTest(name) for name in BROWSER_CHECKS]
 

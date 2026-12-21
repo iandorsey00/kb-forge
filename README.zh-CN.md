@@ -41,6 +41,8 @@ python3 -m kbforge demo-work
 
 迁移 Word 文档或 PDF 时，请打开 **Import article → Convert or resume a document batch**。本机转换、可选 OCR、保存审核进度及逐个文件确认的操作请参阅 [DOCX 迁移指南](docs/docx-migration.zh-CN.md)和 [PDF 迁移指南](docs/pdf-migration.zh-CN.md)。
 
+如需迁移较大的 SQLite 源文档清单，可使用[清单迁移命令](docs/inventory-migration.zh-CN.md)转换文档、批量批准草稿，并记录每个原始路径对应的文章。
+
 如需批量审核多篇文章的 Markdown 修改，请从 **Catalog**（目录）导出，在 **Revision proposals**（修订提案）中上传修改后的 ZIP。逐篇查看差异，确认后批量应用已批准的修订。[修订批次指南](docs/maintenance.zh-CN.md#审核-markdown-修订批次)
 
 ### 体验演示流程
