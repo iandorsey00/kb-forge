@@ -87,6 +87,8 @@ Applied changes appear in **Revision history**. Use the **Publication manager** 
 
 For larger collections, split the export into batches of up to 4,096 language editions. Each Markdown file can be up to 512 KiB. ZIPs are limited to 16 MiB compressed and 48 MiB expanded.
 
+To rehearse on fictional articles, open the [acceptance runner](#acceptance-runner-for-maintainers) in combined mode. It runs the automated proposal checks and offers two assisted tasks for reviewing a batch and resolving a conflict.
+
 ## Publish and roll back releases
 
 Choose **Tools → Publication manager**, a configured destination, and any optional branded PDFs or published JSON API. HTML and search are included. Use **Run publication preflight** to review edition and translation changes and verify the selected artifacts can build. Correct blocking issues, review warnings, then confirm **Publish release**. If the build fails, the previous release stays active. Run preflight again after edits.

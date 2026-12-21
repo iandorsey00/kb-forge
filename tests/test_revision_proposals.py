@@ -2,6 +2,7 @@
 
 import base64
 from io import BytesIO
+import json
 import os
 from pathlib import Path
 import re
@@ -67,6 +68,23 @@ class RevisionProposalTest(TestCase):
     def apply(self, batch):
         generation = str(self.state(batch)["generation"])
         return proposals.apply_approved(self.repo, batch, generation, "Reviewed fictional guidance")
+
+    def test_full_export_includes_draft_and_retired_editions(self):
+        retired = self.repo.article_path("FIELD-000003", ZH)
+        metadata, body = load_article(retired)
+        save_article(retired, {**metadata, "status": "retired"}, body, raw_body=True)
+        batch, export = proposals.create_export(self.repo, [], all_editions=True)
+        editions = {f"markdown/{path.parent.name}/{path.name}": (path.read_bytes(), metadata["revision"])
+                    for path, metadata, _, _ in self.repo.scan()}
+        self.assertIn("markdown/FIELD-000004/en-US.md", editions)
+        self.assertIn("markdown/FIELD-000003/zh-CN.md", editions)
+        with ZipFile(BytesIO(export)) as archive:
+            self.assertCountEqual(archive.namelist(), [proposals.MANIFEST, *editions])
+            manifest = json.loads(archive.read(proposals.MANIFEST))
+            self.assertEqual(manifest["batch"], batch)
+            self.assertEqual(manifest["editions"], {name: revision for name, (_, revision) in editions.items()})
+            for name, (source, _) in editions.items():
+                self.assertEqual(archive.read(name), source)
 
     def test_persists_review_and_applies_only_approved_articles(self):
         originals = {path: load_article(path) for path in (self.article, self.translation, self.other)}

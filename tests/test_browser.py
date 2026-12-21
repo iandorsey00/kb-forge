@@ -466,6 +466,7 @@ class BrowserTest(unittest.TestCase):
         self.click('.history-timeline a[href*="article="]')
         self.wait(lambda: self.js("document.querySelector('.proposal-diff')?.textContent.includes('Browser-reviewed fictional guidance')"),
                   "the Markdown diff")
+        self.capture_artifact("revision-proposal-diff")
         self.click('button[value="approved"]')
         self.wait(lambda: self.js("document.querySelector('[role=status]')?.textContent === 'Approved'"), "the saved decision")
         self.assertEqual(article.read_bytes(), original)
@@ -474,6 +475,7 @@ class BrowserTest(unittest.TestCase):
         self.click('form:has(input[name=action][value="apply"]) button')
         self.wait(lambda: self.js("document.querySelector('.history-timeline .status-chip')?.textContent === 'Applied'"),
                   "the applied revision")
+        self.capture_artifact("revision-proposal-applied")
         self.assertIn("Browser-reviewed fictional guidance", load_article(article)[1])
 
     def test_import_workspace_refuses_an_intervening_edit(self):
