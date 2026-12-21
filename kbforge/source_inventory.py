@@ -90,9 +90,8 @@ def inventory_rows(database):
     return locations, verified
 
 
-def plan_inventory(database):
+def inventory_members(database):
     locations, verified = inventory_rows(database)
-    groups = {}
     for row in locations:
         file_id = row["file_id"]
         if type(file_id) is not int:
@@ -111,6 +110,13 @@ def plan_inventory(database):
         group = ("verified", size, fingerprint) if fingerprint else ("file", file_id)
         suffix = str(row["extension"]).lower()
         suffix = "." + suffix.lstrip(".")
+        yield group, row, path, suffix, fingerprint
+
+
+def plan_inventory(database):
+    groups = {}
+    for group, row, path, suffix, fingerprint in inventory_members(database):
+        file_id, size = row["file_id"], row["size_bytes"]
         status, message, timestamp, actual = "eligible", "", None, ""
         if row["status"] != "present":
             status, message = ("missing" if row["status"] == "missing" else "unverified"), "Check the inventory scan status."

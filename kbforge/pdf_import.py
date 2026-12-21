@@ -1,9 +1,12 @@
 """Extract editable, page-labeled text with local Poppler and optional Tesseract."""
 
+from dataclasses import dataclass
 import json
 from math import isfinite
+from pathlib import Path
 import re
 import shutil
+import sys
 from tempfile import TemporaryFile
 from time import monotonic
 from unicodedata import category
@@ -20,6 +23,7 @@ MAX_OCR_RESULT = 2 * 1024 * 1024
 OCR_LANGUAGES = {"": "Off", "eng": "English", "chi_sim": "Simplified Chinese"}
 PDF_TEXT_NOTE = ("PDF conversion retains text. Check reading order, columns and tables against the source. "
                  "Rebuild any needed graphics, formatting and link targets in the proposal.")
+PDF_UNVERIFIED_GRAPHICS = "PDF graphics could not be checked. Compare the proposal with the original pages."
 TSV_HEADER = b"level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"
 FOLIO = re.compile(r"(?:page[ \t]+)?[0-9]{1,4}(?:\s*(?:of|/)\s*[0-9]{1,4})?", re.I)
 PAGE_COUNT = re.compile(rb"^Pages:[ \t]+([0-9]+)[ \t]*\r?$", re.M)
@@ -68,7 +72,7 @@ def read_pdf(path, programs, check):
     with path.open("rb") as stream:
         if b"%PDF-" not in stream.read(1024):
             raise ValueError("The staged file does not have a PDF header.")
-    info, info_warning = pdf_tool(programs["pdfinfo"], [str(path)], label="PDF inspection", check=check, limit=64 * 1024)
+    info, info_warning = pdf_tool(programs["pdfinfo"], ["-enc", "UTF-8", str(path)], label="PDF inspection", check=check, limit=64 * 1024)
     pages = PAGE_COUNT.search(info)
     if re.search(rb"^Encrypted:[ \t]+yes\b", info, re.M | re.I):
         raise ValueError("Choose an unencrypted PDF.")
@@ -86,7 +90,10 @@ def read_pdf(path, programs, check):
     images, image_warning = pdf_tool(programs["pdfimages"], ["-list", str(path)],
                                      label="PDF image inspection", check=check, limit=256 * 1024)
     image_pages = sorted({int(number) for number in IMAGE_PAGE.findall(images)})
-    return pieces[:-1], image_pages, info_warning or text_warning or image_warning
+    title = re.search(rb"^Title:[ \t]*(.*)$", info, re.M)
+    return pieces[:-1], image_pages, info_warning or text_warning or image_warning, (
+        normalize_page(title[1])[0][:200] if title else ""
+    )
 
 
 def ocr_programs(language, check):
@@ -158,7 +165,35 @@ def ocr_page(path, number, language, programs, check):
     return text, weak, damaged or render_warning or ocr_warning
 
 
-def convert_pdf(path, filename, *, cancelled, ocr_language=""):
+@dataclass
+class PDFExtraction:
+    proposal: Source | None
+    warnings: list
+    loss: bool
+    text: str
+    coverage: str
+    title: str
+
+
+def graphics_warnings(path, count, check):
+    try:
+        output, uncertain = pdf_tool(
+            sys.executable, ["-I", str(Path(__file__).with_name("_pdf_graphics.py")), str(path), str(count)],
+            label="PDF graphics inspection", check=check, limit=4096,
+        )
+        pages = json.loads(output)
+    except (ValueError, OSError):
+        return [PDF_UNVERIFIED_GRAPHICS]
+    warnings = []
+    if pages:
+        warnings.append("Drawings, vector graphics, or other visual elements on PDF pages " + page_numbers(pages)
+                        + " may be missing from Markdown. Compare the rendered original pages.")
+    if uncertain:
+        warnings.append(PDF_UNVERIFIED_GRAPHICS)
+    return warnings
+
+
+def extract_pdf(path, filename, *, cancelled, ocr_language=""):
     if ocr_language not in OCR_LANGUAGES:
         raise ValueError("Choose a supported local OCR language.")
     programs = text_tools()
@@ -172,7 +207,7 @@ def convert_pdf(path, filename, *, cancelled, ocr_language=""):
         if monotonic() >= deadline:
             raise ValueError(f"PDF conversion exceeded {MAX_SECONDS} seconds. Split the PDF and retry.")
 
-    pages, image_pages, tool_warning = read_pdf(path, programs, check)
+    pages, image_pages, tool_warning, title = read_pdf(path, programs, check)
     extracted = [normalize_page(raw) for raw in pages]
     needs_ocr = {number for number, (text, _) in enumerate(extracted, 1)
                  if not usable(text) or (number in image_pages and sum(c.isalnum() for c in text) < 32)}
@@ -183,6 +218,7 @@ def convert_pdf(path, filename, *, cancelled, ocr_language=""):
         ocr = ocr_programs(ocr_language, check)
     warnings = [PDF_TEXT_NOTE]
     missing, damaged, sections, recognized, failures, weak_pages = [], [], [], [], [], []
+    searchable = []
     for number, (text, is_damaged) in enumerate(extracted, 1):
         check()
         if ocr and number in needs_ocr:
@@ -201,6 +237,7 @@ def convert_pdf(path, filename, *, cancelled, ocr_language=""):
                     portions = [f"## PDF page {number} (OCR)"]
                     if text:
                         portions.extend(("Embedded PDF text", literal_markdown(text), "Local OCR text"))
+                    searchable.append("\n".join(filter(None, (text, scanned))))
                     portions.append(literal_markdown(scanned))
                     sections.append("\n\n".join(portions))
                     if is_damaged:
@@ -211,11 +248,13 @@ def convert_pdf(path, filename, *, cancelled, ocr_language=""):
             damaged.append(number)
         if not usable(text):
             missing.append(number)
+        else:
+            searchable.append(text)
         sections.append(f"## PDF page {number}\n\n" + (literal_markdown(text) or "No text was recovered from this page."))
     if len(missing) == len(pages):
-        if ocr:
-            raise ValueError("No usable text was recovered by local OCR. Check the scan and selected language or provide a text PDF.")
-        raise ValueError("No usable text was recovered. Choose a PDF with a text layer or enable local OCR and retry.")
+        message = ("No usable text was recovered by local OCR. Check the scan and selected language or provide a text PDF."
+                   if ocr else "No usable text was recovered. Choose a PDF with a text layer or enable local OCR and retry.")
+        return PDFExtraction(None, [message], True, "", "metadata", title)
     if image_pages:
         warnings.append("Raster images on PDF pages " + page_numbers(image_pages) + " were omitted.")
     if missing:
@@ -234,9 +273,22 @@ def convert_pdf(path, filename, *, cancelled, ocr_language=""):
                         " have raster images and little embedded text. Check them for scanned text.")
     if tool_warning:
         warnings.append("The local PDF tools reported a problem. Compare all pages with the original.")
+    graphics = graphics_warnings(path, len(pages), check)
+    warnings.extend(graphics)
     metadata = json.dumps({"title": filename.rsplit(".", 1)[0][:200]}, ensure_ascii=False)
     edition = ("---\n" + metadata + "\n---\n\n" + "\n\n".join(sections) + "\n").encode("utf-8")
-    if len(edition) > MAX_MARKDOWN:
+    proposal = Source({"source.md": edition}, {}) if len(edition) <= MAX_MARKDOWN else None
+    if proposal is None:
+        warnings.append("The extracted Markdown exceeds the 512 KiB article import limit.")
+    loss = bool(missing or damaged or image_pages or tool_warning or recognized or failures or graphics)
+    coverage = "partial" if missing or damaged or tool_warning or recognized or failures else "full"
+    return PDFExtraction(proposal, warnings, loss, "\n\n".join(searchable), coverage, title)
+
+
+def convert_pdf(path, filename, *, cancelled, ocr_language=""):
+    result = extract_pdf(path, filename, cancelled=cancelled, ocr_language=ocr_language)
+    if result.coverage == "metadata":
+        raise ValueError(result.warnings[0])
+    if result.proposal is None:
         raise ValueError("The PDF proposal exceeds the 512 KiB Markdown limit. Split the PDF before importing.")
-    loss = bool(missing or damaged or image_pages or tool_warning or recognized or failures)
-    return Source({"source.md": edition}, {}), warnings, loss
+    return result.proposal, result.warnings, result.loss

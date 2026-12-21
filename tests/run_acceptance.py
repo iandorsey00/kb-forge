@@ -53,6 +53,7 @@ from test_import_lifecycle import ImportLifecycleTest
 from test_inventory_migration import InventoryMigrationTest
 from test_revision_proposals import RevisionProposalTest
 from test_site_release import SiteReleaseTest
+from test_source_catalog import SourceCatalogTest
 from test_supervisor import SupervisorTest, assisted_update_fixture
 
 BROWSER_CHECKS = (
@@ -369,7 +370,7 @@ class AcceptanceResult(unittest.TextTestResult):
 
 def acceptance_cases():
     loader = unittest.TestLoader()
-    return [test for case in (ImportLifecycleTest, InventoryMigrationTest, RevisionProposalTest, GovernanceTest, SiteReleaseTest,
+    return [test for case in (ImportLifecycleTest, InventoryMigrationTest, SourceCatalogTest, RevisionProposalTest, GovernanceTest, SiteReleaseTest,
                               CollectionManagerTest, SupervisorTest)
             for test in loader.loadTestsFromTestCase(case)] + [BrowserTest(name) for name in BROWSER_CHECKS]
 

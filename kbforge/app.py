@@ -81,6 +81,7 @@ from .workspace_ui import action_menu, checkbox, classification_control, custom_
 from .authoring_spec import authoring_spec
 from .diagrams import diagram_status
 from .importing import inspect_import, install_import, load_sources
+from .source_catalog_ui import PAGE as SOURCE_CATALOG, ROUTES as SOURCE_ROUTES, SourceCatalogPages
 
 STYLE = Path(__file__).with_name("style.css")
 PLAIN_TEXT = "text/plain; charset=utf-8"
@@ -135,7 +136,7 @@ def catalog_rows(repo):
     return [(path, meta) for path, meta, _, error in repo.scan() if not error]
 
 
-class Handler(CollectionPages, Governance, Management, ProposalPages, BaseHTTPRequestHandler):
+class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCatalogPages, BaseHTTPRequestHandler):
     def __init__(self, repo, token, *args):
         self.repo = repo
         self.token = token
@@ -196,6 +197,9 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, BaseHTTPRe
         links = (f'<a href="/catalog"{catalog_current}>Catalog</a>'
                  f'<a class="workspace-settings" href="/settings"{settings_current}>Settings</a>' +
                  action_menu("Create", (("New article", "/create"), ("Import article", "/import")))) if self.repo else ""
+        if self.has_source_catalog():
+            current = ' aria-current="page"' if route in SOURCE_ROUTES else ""
+            links += f'<a href="{SOURCE_CATALOG}"{current}>Sources</a>'
         if not self.repo:
             search = ""
         self.send_content(
@@ -329,6 +333,9 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, BaseHTTPRe
                 values["edition"] = ",".join(params["edition"])
             if target.path == PROPOSAL_EXPORT and method == "POST":
                 values["edition"] = form.get("edition", [])
+            if target.path in SOURCE_ROUTES:
+                self.source_dispatch(method, target.path, values)
+                return
             route = {
                 ("GET", "/"): self.dashboard,
                 ("GET", "/catalog"): self.catalog,
@@ -1408,9 +1415,14 @@ def main(argv=None):
         from .inventory_migration import main as inventory_migration_main
 
         return inventory_migration_main(argv[1:])
+    if argv[:1] == ["source-catalog"]:
+        from .source_catalog import main as source_catalog_main
+
+        return source_catalog_main(argv[1:])
     parser = argparse.ArgumentParser(
         description="Open a portable KB Forge collection.",
-        epilog="See python -m kbforge inventory-migration --help for local migration or "
+        epilog="See python -m kbforge source-catalog --help for local document search, "
+               "python -m kbforge inventory-migration --help for local migration, or "
                "python -m kbforge network --help for optional read-only network access.",
     )
     parser.add_argument(
