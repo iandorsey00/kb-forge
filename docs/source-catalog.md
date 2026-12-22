@@ -46,6 +46,19 @@ After the three-file pilot passes, run the same `index` command with both source
 
 The index command prints record and original-path totals, text coverage, pending entries, and counts of unavailable locations and sources. It reports fresh scan additions, removals, and updated locations separately. Compare those totals with the inventory reconciliation target and explain any scan changes separately. A `--file-id` run narrows the active view to the selected groups. A full run restores the full inventory view. Use `python -m kbforge source-catalog COLLECTION status` to read the latest coverage totals.
 
+## Refresh original locations and publish nearby copies
+
+Refresh the SQLite inventory for all configured roots, refresh its verified duplicate checks, and run the full `source-catalog COLLECTION index` command with the same roots and OCR setting. When a completed scan confirms that an indexed original is missing and exactly one newly available location contains the same bytes, KB Forge keeps the source ID, profile, and article links. **Original locations** shows the current path and **Former locations** shows the previous path. The index reports `moved_paths` and `move_matches_needing_review`. An ambiguous match or a document with changed bytes needs manual review. A newly indexed original needs a verified fingerprint before future scans can recognize it after a move.
+
+To provide a PDF for an existing folder-based workflow, publish the reviewed language edition in KB Forge and preview the export. Choose the source profile explicitly and optionally repeat `--article-id` to limit the batch.
+
+```text
+python -m kbforge source-catalog COLLECTION publish-beside --profile Article
+python -m kbforge source-catalog COLLECTION publish-beside --profile Article --apply
+```
+
+Review the original and destination paths and type `PUBLISH` at the confirmation prompt. KB Forge writes a separate PDF for each published edition beside its available linked originals. Each name includes the article ID, language, and revision. Existing files keep their contents. Rerunning the batch skips previously saved copies and reports occupied destinations. A future scan recognizes unchanged PDFs produced by this collection and keeps them out of its source catalog. Keep engineering drawing PDFs as original files in Sources. Folder publication reports the local writes. Verify any cloud sync through the sync client.
+
 ## Configure source profiles
 
 Open **Settings → Manage source profiles** or **Sources → Source profiles** in the local workspace. Give each profile a stable key and a display label. Use the key for durable references such as CSV files. Changing the label preserves assignments.

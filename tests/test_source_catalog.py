@@ -167,7 +167,7 @@ class SourceCatalogTest(SourceCatalogFixture, unittest.TestCase):
             result = self.index()
             self.assertEqual(converted.count("F000.docx"), 1)
             self.assertEqual(converted.count("F001.docx"), 2)
-            self.assertEqual(result["fresh_scan_changes"], {"new_paths": 0, "removed_paths": 0, "updated_paths": 0})
+            self.assertFalse(any(result["fresh_scan_changes"].values()))
             self.source("Additional-fictional.docx", b"New inventory entry")
             second = self.index()
             self.assertEqual(second["fresh_scan_changes"]["new_paths"], 1)

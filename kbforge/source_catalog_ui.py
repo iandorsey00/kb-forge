@@ -233,6 +233,8 @@ class SourceCatalogPages:
                     preview = f' · {link("Preview PDF page", PREVIEW, record=record_id, location=row["id"], page=1)}'
             locations.append(f'<li><span>{esc(row["original_path"])}</span> · {esc(row["status"])} '
                              f'{original}{preview}<p>{esc(row["issue"])}</p></li>')
+        former_paths = [row["original_path"] for row in catalog.former_locations(db, record_id)]
+        former = ("<h2>Former locations</h2>" + notices(former_paths)) if former_paths else ""
         links = []
         for article_id, language in db.execute("SELECT article_id, language FROM article_links WHERE record_id = ? "
                                                 "ORDER BY article_id, language", (record_id,)):
@@ -261,6 +263,7 @@ class SourceCatalogPages:
 {assignment_form(self, db, record=record)}
 {notices(json.loads(record["notices"]))}
 <h2>Original locations</h2><ul>{"".join(locations)}</ul>
+{former}
 <h2>Linked articles</h2>{related}
 <form method="post" action="{PAGE}">{self.form_token()}{hidden("record", record_id)}
 <label>Article ID <input name="article" required></label>

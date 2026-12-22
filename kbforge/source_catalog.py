@@ -1,10 +1,10 @@
 """Index local originals separately from the collection and its published articles."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from io import BytesIO
 import json
 import os
@@ -56,6 +56,15 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE TABLE IF NOT EXISTS article_links (
     record_id INTEGER NOT NULL REFERENCES records(id), article_id TEXT NOT NULL, language TEXT NOT NULL,
     PRIMARY KEY(record_id, article_id, language)
+);
+CREATE TABLE IF NOT EXISTS former_source_locations (
+    record_id INTEGER NOT NULL REFERENCES records(id),
+    location_id INTEGER NOT NULL REFERENCES locations(id),
+    PRIMARY KEY(record_id, location_id)
+);
+CREATE TABLE IF NOT EXISTS source_folder_exports (
+    destination TEXT PRIMARY KEY, sha256 TEXT NOT NULL, article_id TEXT NOT NULL,
+    language TEXT NOT NULL, revision INTEGER NOT NULL
 );
 """
 
@@ -185,7 +194,98 @@ def inspect_location(row, name, extension, verified, roots, previous):
     except SourceUnavailable as error:
         location.status = "unreadable" if error.status == "unavailable" else error.status
         location.issue = str(error)
+        earlier = previous.get(location_key(row))
+        if earlier and location.status in ("missing", "unverified"):
+            location.fingerprint = earlier["sha256"]
     return location
+
+
+def confirmed_missing(location):
+    if location.inventory["status"] != "missing" or not location.root:
+        return False
+    try:
+        resolved_original(location.root, location.inventory["relative_path"])
+    except SourceUnavailable as error:
+        return error.status == "missing"
+    return False
+
+
+def source_folder_exports(db):
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'source_folder_exports'").fetchone():
+        return {}
+    return {path: checksum for path, checksum in db.execute("SELECT destination, sha256 FROM source_folder_exports")}
+
+
+def export_key(path):
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def exclude_folder_exports(db, inspected):
+    exports = source_folder_exports(db)
+    if not exports:
+        return 0
+    omitted = 0
+    for locations in inspected.values():
+        kept = []
+        for location in locations:
+            key = export_key(native_io_path(Path(location.root) / location.inventory["relative_path"]))
+            saved = exports.get(key)
+            current = location.fingerprint
+            if saved and location.status == "available" and not current:
+                try:
+                    with open_original(location.root, location.inventory["relative_path"]) as (stream, before):
+                        checksum = file_digest(stream, "sha256").hexdigest()
+                        if state(before) == state(os.fstat(stream.fileno())):
+                            current = checksum
+                except (OSError, SourceUnavailable):
+                    pass
+            if location.status == "available" and saved and saved == current:
+                omitted += 1
+            else:
+                kept.append(location)
+        locations[:] = kept
+    return omitted
+
+
+def relocate_sources(db, inspected, previous):
+    """Keep the source ID when a complete scan identifies a unique byte-identical move."""
+    old = defaultdict(list)
+    current = defaultdict(list)
+    present = Counter()
+    groups = {}
+    for group, locations in inspected.items():
+        for location in locations:
+            key = location_key(location.inventory)
+            earlier = previous.get(key)
+            if location.status == "available":
+                if earlier:
+                    present[earlier["record_id"]] += 1
+                if location.fingerprint:
+                    current[location.fingerprint].append((group, location, earlier))
+            elif earlier and earlier["sha256"] and confirmed_missing(location):
+                old[earlier["sha256"]].append(earlier)
+        groups[group] = db.execute("SELECT id FROM records WHERE source_key = ?", (digest(group),)).fetchone()
+
+    moved = ambiguous = 0
+    for fingerprint, origins in old.items():
+        matches = current.get(fingerprint, [])
+        arrivals = [match for match in matches if match[2] is None or match[2]["status"] != "available"]
+        if not arrivals:
+            continue
+        if len(origins) != 1 or len(matches) != 1 or present[origins[0]["record_id"]]:
+            ambiguous += 1
+            continue
+        origin = origins[0]
+        record_id = origin["record_id"]
+        group, _, _ = arrivals[0]
+        existing = groups[group]
+        if existing and existing["id"] != record_id:
+            ambiguous += 1
+            continue
+        db.execute("UPDATE records SET source_key = ? WHERE id = ?", (digest(group), record_id))
+        db.execute("INSERT OR IGNORE INTO former_source_locations VALUES (?, ?)", (record_id, origin["id"]))
+        moved += 1
+    return moved, ambiguous
 
 
 class SourceCatalog:
@@ -262,6 +362,15 @@ class SourceCatalog:
         return db.execute("SELECT * FROM locations WHERE record_id = ? AND active = 1 ORDER BY "
                           "CASE WHEN status = 'available' THEN 0 ELSE 1 END, id", (record_id,)).fetchall()
 
+    def former_locations(self, db, record_id):
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'former_source_locations'").fetchone():
+            return []
+        return db.execute(
+            "SELECT DISTINCT l.original_path FROM former_source_locations f JOIN locations l ON l.id = f.location_id "
+            "WHERE f.record_id = ? AND (l.active = 0 OR l.record_id != f.record_id) ORDER BY l.original_path",
+            (record_id,),
+        ).fetchall()
+
     def location(self, db, record_id, location_id=None):
         rows = self.locations(db, record_id)
         if location_id is None:
@@ -333,12 +442,21 @@ class SourceCatalog:
         previous = {location_key(row): row for row in db.execute("SELECT * FROM locations WHERE active = 1")}
         inspected = {group: [inspect_location(*member, roots, previous) for member in members]
                      for group, members in groups.items()}
+        omitted = exclude_folder_exports(db, inspected)
         compared = ("record_id", "status", "size_bytes", "modified_ns", "sha256")
         current = {}
         with db:
+            moved, ambiguous = relocate_sources(db, inspected, previous) if not selected else (0, 0)
+            former = {location_key(row) for row in db.execute(
+                "SELECT l.* FROM locations l JOIN former_source_locations f ON f.location_id = l.id"
+            )}
             db.execute("UPDATE records SET active = 0")
             db.execute("UPDATE locations SET active = 0")
             for group, locations in inspected.items():
+                locations = [location for location in locations if
+                             location.inventory["status"] == "present" or location_key(location.inventory) not in former]
+                if not locations:
+                    continue
                 record_id = self.seed_record(db, group, locations, ocr)
                 for location in locations:
                     row = location.inventory
@@ -356,6 +474,8 @@ class SourceCatalog:
                     )
         return {"new_paths": len(current.keys() - previous.keys()),
                 "removed_paths": 0 if selected else len(previous.keys() - current.keys()),
+                "moved_paths": moved, "move_matches_needing_review": ambiguous,
+                "published_copies_skipped": omitted,
                 "updated_paths": sum(tuple(previous[key][field] for field in compared) != current[key]
                                      for key in current.keys() & previous.keys())}
 
@@ -376,6 +496,8 @@ class SourceCatalog:
             ).lastrowid
         record_id = previous["id"]
         if previous["fingerprint"] != fingerprint:
+            former_names = " ".join(Path(row["original_path"]).name for row in self.former_locations(db, record_id))
+            names = searchable(f"{names} {former_names}")
             db.execute("DELETE FROM assets WHERE record_id = ?", (record_id,))
             db.execute("UPDATE records SET fingerprint=?, name=?, names=?, extension=?, search_text=?, title='', body='', "
                        "coverage='metadata', fidelity='unavailable', pending=1, notices='[]', proposal=NULL, "
@@ -496,6 +618,10 @@ def main(argv):
     index.add_argument("--ocr-language", choices=("off", "eng", "chi_sim"), default="off")
     index.add_argument("--retry", action="store_true", help="Retry extraction for sources with text or fidelity warnings")
     actions.add_parser("status", help="Print catalog and coverage counts")
+    publish = actions.add_parser("publish-beside", help="Export published article PDFs beside their originals")
+    publish.add_argument("--profile", required=True, help="Source profile key or label")
+    publish.add_argument("--article-id", action="append", default=[], help="Limit the batch to these article IDs")
+    publish.add_argument("--apply", action="store_true", help="Prompt to publish the previewed batch")
     args = parser.parse_args(argv)
     try:
         catalog = SourceCatalog(Repository(args.collection.expanduser()))
@@ -504,6 +630,10 @@ def main(argv):
             language = "" if args.ocr_language == "off" else args.ocr_language
             summary, changes = catalog.index(inventory, args.source_root, set(args.file_id), language, args.retry)
             print(json.dumps({**summary, "fresh_scan_changes": changes}, indent=2))
+        elif args.action == "publish-beside":
+            from .source_folder_publication import publish_beside
+
+            publish_beside(catalog, args.profile, set(args.article_id), apply=args.apply)
         else:
             with catalog.connect() as db:
                 print(json.dumps(catalog.summary(db), indent=2))
