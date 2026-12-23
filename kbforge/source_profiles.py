@@ -92,6 +92,18 @@ def profiles(db):
     return db.execute("SELECT * FROM source_profiles ORDER BY normalized_label, key").fetchall()
 
 
+def default_profile(db):
+    row = db.execute("SELECT value FROM source_review_settings WHERE name='default-profile'").fetchone()
+    return row[0] if row else ""
+
+
+def save_default_profile(db, key):
+    with db:
+        if key and not db.execute("SELECT 1 FROM source_profiles WHERE key=?", (key,)).fetchone():
+            raise ValueError("Choose a configured default profile.")
+        db.execute("INSERT OR REPLACE INTO source_review_settings VALUES ('default-profile', ?)", (key,))
+
+
 def assignment_options(db):
     return [*((p["key"], p["label"]) for p in profiles(db)),
             (UNASSIGNED, "Unassigned"), (EXCLUDED, "Excluded"), (RESTORE, "Restore from exclusion")]

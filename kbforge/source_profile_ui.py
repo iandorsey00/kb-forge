@@ -2,8 +2,9 @@
 
 from .management import hidden, options, table
 from .publishing import esc
-from .source_profiles import (EXCLUDED, STRATEGIES, VIEWS, apply_preview, assignment_options, csv_targets, label_for, plan_assignments,
-                              preview, profiles, save_profile)
+from .source_profiles import (EXCLUDED, STRATEGIES, VIEWS, apply_preview, assignment_options, csv_targets,
+                              default_profile, label_for, plan_assignments, preview, profiles, save_default_profile,
+                              save_profile)
 from .workspace_ui import checkbox
 from .source_editorial import ai_review_enabled, set_ai_policy
 
@@ -48,20 +49,31 @@ def profile_settings(handler, db, method, values):
             set_ai_policy(db, values.get("enabled") == "yes")
             handler.redirect(PROFILE_SETTINGS)
             return
+        if action == "default-profile":
+            save_default_profile(db, values.get("default_profile", ""))
+            handler.redirect(PROFILE_SETTINGS)
+            return
         if action not in ("create", "update"):
             raise ValueError("Choose a profile action.")
         save_profile(db, handler.repo, values.get("key", ""), values.get("label", ""), values.get("preferred_view", ""),
                      values.get("template", ""), create=action == "create", strategy=values.get("strategy"))
         handler.redirect(PROFILE_SETTINGS)
         return
+    configured = profiles(db)
     definitions = "".join(
         f'<details class="panel"><summary>{esc(profile["label"])} · {esc(VIEWS[profile["preferred_view"]])}</summary>'
-        f'{profile_form(handler, profile)}</details>' for profile in profiles(db)
+        f'{profile_form(handler, profile)}</details>' for profile in configured
     )
+    defaults = options([("", "Choose each time"), *((item["key"], item["label"]) for item in configured)],
+                       default_profile(db))
     ai_enabled = ' checked' if ai_review_enabled(db) else ""
     handler.page("Source profiles", f'''<p><a href="/sources">Source documents</a></p>
 <h1>Source profiles</h1>{definitions}
 <section><h2>Add a profile</h2>{profile_form(handler)}</section>
+<section><h2>Default assignment</h2>
+<form method="post" action="{PROFILE_SETTINGS}">{handler.form_token()}{hidden("action", "default-profile")}
+<label>Preselect a profile when previewing assignments <select name="default_profile">{defaults}</select></label>
+<button>Save default profile</button></form></section>
 <section><h2>Import assignments from CSV</h2>{csv_form(handler)}</section>
 <section><h2>AI eligibility review</h2>
 <p>Eligibility decisions stay inside this private catalog.</p>
@@ -71,7 +83,8 @@ def profile_settings(handler, db, method, values):
 
 
 def assignment_form(handler, db, *, filter_fields=None, record=None):
-    controls = options([("", "Choose an assignment"), *assignment_options(db)], "")
+    suggested = default_profile(db) if record is None or (not record["profile_key"] and not record["excluded"]) else ""
+    controls = options([("", "Choose an assignment"), *assignment_options(db)], suggested)
     if record is None:
         identifier = ' id="bulk-source-assignment"'
         fields = "".join(hidden(key, value) for key, value in filter_fields.items())

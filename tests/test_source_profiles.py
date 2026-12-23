@@ -54,6 +54,8 @@ class SourceProfilesTest(SourceCatalogFixture, unittest.TestCase):
         self.put_profile("bench", "Bench manuals", "original", "lab-note")
         self.put_profile("drawings", "Signal drawings", "preview")
         self.put_profile("text-notes", "Fictional text notes")
+        self.request("/sources/profiles", {"action": "default-profile", "default_profile": "missing"}, status=400)
+        self.request("/sources/profiles", {"action": "default-profile", "default_profile": "bench"}, status=303)
         self.assertIn(b"already exists", self.put_profile("bench", "Another label", status=400))
         self.assertIn(b"existing collection article template", self.put_profile("other", "Fictional", template="missing", status=400))
         self.assertIn(b"distinct from the other", self.put_profile("copy", "BENCH MANUALS", status=400))
@@ -66,6 +68,8 @@ class SourceProfilesTest(SourceCatalogFixture, unittest.TestCase):
         manual = self.record("Fixture-Manual")
         drawing = self.record("Fixture-Drawing")
         note = self.record("Fixture-Note")
+        self.assertIn(b'<option value="bench" selected>Bench manuals</option>',
+                      self.request(f"/sources?record={manual}")[1])
         preview = self.preview("bench", manual)
         self.assertIn(b"Fixture-Manual", preview)
         self.assertNotIn(b"Fixture-Note", preview)
