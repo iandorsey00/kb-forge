@@ -200,6 +200,42 @@ with patch("kbforge.article_changes.os.replace", crash):
         translated, _ = load_article(self.destination.article_path("REF-00001", "zh-CN"))
         self.assertEqual((translated["translation_of"], translated["source_revision"]), ("en-US", 2))
 
+    def test_verified_legacy_staging_metadata_is_ignored(self):
+        from kbforge.package import export_packages
+        from kbforge.transfer import archive_hash
+        from test_source_catalog import vector_pdf
+
+        self.article(self.source, "INT-00001", article_type="drawing", asset=vector_pdf(),
+                     metadata={"original_pdf": "original.pdf"})
+        export_packages(self.source, self.archive)
+        supplemental = "KBForge-Transfer.json"
+        metadata = json.dumps({"id_map": {"INT-00001": "REF-99999"}, "files": {}, "articles": 0})
+        legacy = self.root / "fictional-staging.zip"
+        with ZipFile(self.archive) as package, ZipFile(legacy, "w") as archive:
+            archive.writestr(supplemental, metadata)
+            for name in package.namelist():
+                archive.writestr(name, package.read(name))
+
+        with self.assertRaisesRegex(ValueError, "differs from the verified digest"):
+            save_preview(self.destination, legacy, self.approval, "0" * 64)
+        with self.assertRaisesRegex(ValueError, "Unexpected transfer entry"):
+            save_preview(self.destination, legacy, self.approval)
+        plan = save_preview(self.destination, legacy, self.approval, archive_hash(legacy))
+        self.assertEqual((plan["articles"], plan["editions"], plan["id_map"]), (1, 1, {"INT-00001": "REF-00001"}))
+        self.assertFalse(list(self.destination.scan()))
+
+        with ZipFile(legacy, "a") as archive:
+            archive.writestr("fictional-extra.json", "{}")
+        with self.assertRaisesRegex(ValueError, "Unexpected transfer entry: fictional-extra.json"):
+            save_preview(self.destination, legacy, self.root / "extra.json", archive_hash(legacy))
+
+        modern = self.root / "verified-transfer.zip"
+        write_archive(self.source, modern, set())
+        with ZipFile(modern, "a") as archive:
+            archive.writestr(supplemental, metadata)
+        with self.assertRaisesRegex(ValueError, "Unexpected transfer entry: KBForge-Transfer.json"):
+            save_preview(self.destination, modern, self.root / "modern.json", archive_hash(modern))
+
     @unittest.skipUnless(pdf_available() and which("pdftoppm") and which("pdfinfo"), "PDF libraries and Poppler are required")
     def test_original_drawing_preview_and_static_pdf_retain_bytes(self):
         from test_source_catalog import vector_pdf

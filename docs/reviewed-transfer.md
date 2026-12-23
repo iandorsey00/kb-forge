@@ -12,7 +12,7 @@ Use a reviewed version of KB Forge on the source and destination. The transfer c
 
 Export with `python -m kbforge transfer SOURCE export ARCHIVE`. Repeat `--article ID` to select complete draft articles. With no selection, the command exports the draft groups. A group that mixes draft and non-draft editions requires a deliberate source review before export. The ZIP includes Markdown, article-local assets, and the used template and custom-field definitions, with a digest for each file. Local source folders, profiles, evidence, and source-folder receipts stay in the private source catalog.
 
-Run the following from the **reviewed code checkout** on Windows, using the private archive and the restored destination collection. Use the independent SHA-256 values from the verified snapshots or approved preflight. A legacy KB Forge Markdown ZIP uses the verified archive SHA-256 in place of a transfer manifest.
+Run the following from the **reviewed code checkout** on Windows, using the private archive and the restored destination collection. Use the independent SHA-256 values from the verified snapshots or approved preflight. A legacy KB Forge Markdown ZIP uses the verified archive SHA-256 in place of a transfer manifest. The legacy importer ignores the contents of a supplemental `KBForge-Transfer.json` file.
 
 ```powershell
 & {

@@ -23,6 +23,7 @@ from .repository import ARTICLE_ASSET, BUILTIN_FIELDS, LANGUAGE, TOKEN, Reposito
 from .svg import MAX_IMAGE_BYTES
 
 MANIFEST = "transfer.json"
+LEGACY_METADATA = "KBForge-Transfer.json"
 FORMAT = "kbforge-draft-transfer"
 OWNER = "kbforge-transfer:"
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -199,6 +200,9 @@ def read_archive(path, stage, *, legacy_digest=""):
             if not 1 <= len(files) <= MAX_ENTRIES:
                 raise ValueError("The transfer has an invalid entry count.")
             wrapper = legacy_wrapper(files) if legacy_digest else ""
+            allow_legacy_metadata = bool(legacy_digest) and not any(
+                item.filename.removeprefix(wrapper) == MANIFEST for item in files
+            )
             total = 0
             for item in files:
                 name = item.filename.removeprefix(wrapper)
@@ -224,7 +228,10 @@ def read_archive(path, stage, *, legacy_digest=""):
                     if spellings.setdefault(prefix.casefold(), prefix) != prefix:
                         raise ValueError(f"Case-insensitive transfer collision: {name}.")
                 artifact = bool(legacy_digest and legacy_artifact(name))
-                limit = MAX_ORIGINAL_PDF if artifact else path_info(name)
+                if allow_legacy_metadata and name == LEGACY_METADATA:
+                    limit = MAX_MANIFEST
+                else:
+                    limit = MAX_ORIGINAL_PDF if artifact else path_info(name)
                 total += item.file_size
                 if name in entries or not 0 < item.file_size <= limit or total > MAX_ARCHIVE:
                     raise ValueError(f"Duplicate, empty or oversized transfer entry: {name}.")
@@ -258,6 +265,7 @@ def read_archive(path, stage, *, legacy_digest=""):
         if not legacy_digest:
             raise ValueError("Transfer manifest missing. A legacy Markdown ZIP requires its independently verified SHA-256.")
         manifest = {}
+        entries.pop(LEGACY_METADATA, None)
         entries = {name: item for name, item in entries.items() if not legacy_artifact(name)}
     else:
         manifest = read_mapping(manifest_path.read_text(encoding="utf-8"))
