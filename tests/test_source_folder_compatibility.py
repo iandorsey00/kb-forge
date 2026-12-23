@@ -88,7 +88,7 @@ class SourceFolderCompatibilityTest(SourceCatalogFixture, unittest.TestCase):
         with self.catalog.connect() as db:
             planned, _, _ = plan_exports(self.catalog, db, "Article", set())
         entry, = planned.values()
-        self.assertEqual(entry.destination.parent, original.parent)
+        self.assertTrue(entry.destination.parent.samefile(original.parent))
         entry.destination.write_bytes(b"Existing file")
         with self.assertRaisesRegex(ValueError, "destination changed"):
             apply_exports(self.catalog, "Article", set(), planned)
