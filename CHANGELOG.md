@@ -1,6 +1,6 @@
 # Changelog · 更新日志
 
-## v0.21.0-rc.1 · Reviewed document migration · 文档迁移审核
+## v0.21.0 · Reviewed document migration · 文档迁移审核
 
 - Scan and classify originals in place. Review source revisions, conversion fidelity, and original-first drafts in the private source catalog.
 - 就地扫描和分类原始文档。在本地源目录中审核源版本、转换保真度和原始 PDF 草稿。
