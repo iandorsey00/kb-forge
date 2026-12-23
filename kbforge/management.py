@@ -130,6 +130,7 @@ class Management:
 <button type="submit">Inspect source</button><a class="button secondary" href="/catalog">Cancel</a>
 <noscript><p>Enable JavaScript to upload here or use the command line.</p></noscript></form>
 <p><a href="/import/documents">Convert or resume a document batch</a></p>
+<p>For a reviewed transfer into another collection, use <code>python -m kbforge transfer --help</code>.</p>
 <p><a href="/revision-proposals">Import or resume a revision proposal batch</a></p></div>""")
 
     def import_sessions(self):

@@ -10,6 +10,7 @@ from shutil import copyfileobj
 
 from .importing import tree_fingerprint
 from .pdf import export_pdf, pdf_filename
+from .presentation import original_mode
 from .renumber import id_operation
 from .repository import load_article
 from .source_catalog import export_key, resolved_original, source_folder_exports
@@ -35,7 +36,7 @@ def checked_export(path, fingerprint):
         return file_digest(stream, "sha256").hexdigest() == fingerprint
 
 
-def plan_exports(catalog, db, profile, article_ids):
+def plan_exports(catalog, db, profile, article_ids, *, include_originals=False):
     label = normalized_label(profile)
     key = next((row["key"] for row in profiles(db) if label in (row["key"], row["normalized_label"])), None)
     if key is None:
@@ -53,6 +54,8 @@ def plan_exports(catalog, db, profile, article_ids):
             continue
         metadata, _ = load_article(path)
         if metadata.get("status") != "published":
+            continue
+        if original_mode(catalog.repo, metadata) and not include_originals:
             continue
         filename = pdf_filename(article_id, f"{language} r{metadata['revision']} {metadata['title']}")
         fingerprint = tree_fingerprint(path.parent)
@@ -93,13 +96,13 @@ def write_new_pdf(destination, staged):
                 temporary.unlink()
 
 
-def apply_exports(catalog, profile, article_ids, preview):
+def apply_exports(catalog, profile, article_ids, preview, *, include_originals=False):
     repo = catalog.repo
     completed = 0
     with catalog.lock(), id_operation(repo):
         catalog.initialize()
         with catalog.connect(write=True) as db, TemporaryDirectory(dir=catalog.directory) as staging:
-            planned, _, _ = plan_exports(catalog, db, profile, article_ids)
+            planned, _, _ = plan_exports(catalog, db, profile, article_ids, include_originals=include_originals)
             if planned != preview:
                 raise ValueError("The article or destination changed. Run a fresh folder publication preview.")
             rendered = {}
@@ -109,7 +112,7 @@ def apply_exports(catalog, profile, article_ids, preview):
                     temporary = Path(staging) / f"{len(rendered)}.pdf"
                     temporary.write_bytes(data)
                     rendered[entry.article] = temporary, sha256(data).hexdigest()
-            if plan_exports(catalog, db, profile, article_ids)[0] != planned:
+            if plan_exports(catalog, db, profile, article_ids, include_originals=include_originals)[0] != planned:
                 raise ValueError("The article or destination changed while rendering. Run a fresh preview.")
             for entry in planned.values():
                 with catalog.original(catalog.location(db, entry.source_id, entry.location_id)):
@@ -132,14 +135,15 @@ def apply_exports(catalog, profile, article_ids, preview):
     return completed
 
 
-def publish_beside(catalog, profile, article_ids, *, apply):
+def publish_beside(catalog, profile, article_ids, *, apply, include_originals=False):
     with catalog.connect() as db:
-        planned, existing, conflicts = plan_exports(catalog, db, profile, article_ids)
+        planned, existing, conflicts = plan_exports(catalog, db, profile, article_ids, include_originals=include_originals)
     for entry in planned.values():
         print(f"{entry.original} → {entry.destination}")
     for path in sorted(conflicts):
         print(f"Destination already occupied: {path}")
     print(f"{len(planned)} ready, {len(existing)} already exported, {len(conflicts)} occupied destinations.")
     if apply and planned and input("Type PUBLISH to save these PDFs: ").strip() == "PUBLISH":
-        count = apply_exports(catalog, profile, article_ids, planned)
+        count = apply_exports(catalog, profile, article_ids, planned, include_originals=include_originals)
         print(f"Saved {count} PDFs to their local source folders.")
+        print("Cloud synchronization status: unverified.")

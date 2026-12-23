@@ -51,13 +51,16 @@ from test_collection_manager import CollectionManagerTest
 from test_governance import GovernanceTest
 from test_import_lifecycle import ImportLifecycleTest
 from test_inventory_migration import InventoryMigrationTest
+from test_migration_sources import MigrationSourcesTest
 from test_revision_proposals import RevisionProposalTest
 from test_site_release import SiteReleaseTest
 from test_source_catalog import SourceCatalogTest
 from test_source_profiles import SourceProfilesTest
+from test_transfer import TransferTest
 from test_supervisor import SupervisorTest, assisted_update_fixture
 
 BROWSER_CHECKS = (
+    "test_original_pdf_viewer_zoom_pan_and_download",
     "test_revision_preview_related_chips_and_translation",
     "test_insert_preview_and_save_mermaid_and_uploaded_svg",
     "test_import_preview_confirmation_and_trash_recovery",
@@ -371,7 +374,8 @@ class AcceptanceResult(unittest.TextTestResult):
 
 def acceptance_cases():
     loader = unittest.TestLoader()
-    return [test for case in (ImportLifecycleTest, InventoryMigrationTest, SourceCatalogTest, SourceProfilesTest,
+    return [test for case in (ImportLifecycleTest, InventoryMigrationTest, SourceCatalogTest, SourceProfilesTest, TransferTest,
+                              MigrationSourcesTest,
                               RevisionProposalTest, GovernanceTest, SiteReleaseTest,
                               CollectionManagerTest, SupervisorTest)
             for test in loader.loadTestsFromTestCase(case)] + [BrowserTest(name) for name in BROWSER_CHECKS]

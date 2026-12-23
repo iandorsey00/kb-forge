@@ -1,5 +1,14 @@
 # Changelog · 更新日志
 
+## v0.21.0-rc.1 · Reviewed document migration · 文档迁移审核
+
+- Scan and classify originals in place. Review source revisions, conversion fidelity, and original-first drafts in the private source catalog.
+- 就地扫描和分类原始文档。在本地源目录中审核源版本、转换保真度和原始 PDF 草稿。
+- Preserve original PDFs byte for byte, with rendered page previews and optional compact reference layouts.
+- 逐字节保留原始 PDF，提供页面预览和可选的紧凑参考版式。
+- Preview a private draft transfer and sequential destination IDs before applying the batch. Recover interrupted writes through the collection journal.
+- 在导入前审核私有草稿包及目标编号，并通过知识库日志恢复中断的写入。
+
 ## v0.20.0 · Revision proposals · 修订提案
 
 - Export selected language editions or the full collection as editable Markdown. Import edited ZIPs, including ZIPs with an enclosing folder from Windows Compress to. [Revision batch guide](docs/maintenance.md#review-a-markdown-revision-batch)

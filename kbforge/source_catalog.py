@@ -22,13 +22,14 @@ from .local_settings import local_process_lock, native_io_path, user_config_dire
 from .pdf_import import extract_pdf
 from .repository import Repository, load_article, pandoc
 from .source_inventory import SourceUnavailable, inventory_members, modified_ns, read_source
-from .source_profiles import EXCLUDED, SCHEMA as PROFILE_SCHEMA, UNASSIGNED, upgrade
+from .source_profiles import EXCLUDED, UNASSIGNED, upgrade
 
 RECORDS = (" FROM records r LEFT JOIN source_assignments a ON a.record_id=r.id "
-           "LEFT JOIN source_profiles p ON p.key=a.profile_key ")
+           "LEFT JOIN source_profiles p ON p.key=a.profile_key "
+           "LEFT JOIN source_editorial e ON e.record_id=r.id ")
 PROFILE_FIELDS = ("coalesce(a.profile_key, '') AS profile_key, coalesce(a.excluded, 0) AS excluded, "
                   "coalesce(p.label, '') AS profile_label, coalesce(p.preferred_view, 'text') AS preferred_view, "
-                  "coalesce(p.template, '') AS profile_template")
+                  "coalesce(p.template, '') AS profile_template, coalesce(p.strategy, 'editable') AS profile_strategy")
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -77,7 +78,8 @@ def source_folder(root, relative):
     return (Path(root) / relative).parent.as_posix()
 
 
-def record_scope(query="", *, coverage="", location_status="", profile="", folder="", file_format="", indexing=""):
+def record_scope(query="", *, coverage="", location_status="", profile="", folder="", file_format="", indexing="",
+                 eligibility=""):
     terms = searchable(query)[:240].split()[:16]
     conditions = ["r.active = 1", *("instr(r.search_text, ?) > 0" for _ in terms)]
     parameters = list(terms)
@@ -93,6 +95,10 @@ def record_scope(query="", *, coverage="", location_status="", profile="", folde
     if indexing:
         conditions.append("r.pending = ?")
         parameters.append(int(indexing == "pending"))
+    if eligibility:
+        conditions.append("(CASE WHEN e.eligibility_fingerprint=r.fingerprint "
+                          "THEN e.eligibility ELSE 'unreviewed' END) = ?")
+        parameters.append(eligibility)
     location_filters = []
     if location_status:
         location_filters.append("l.status = ?")
@@ -176,7 +182,7 @@ def inspect_location(row, name, extension, verified, roots, previous):
         if not root:
             raise SourceUnavailable("outside roots", "Configure this inventory source root before opening the original.")
         if row["status"] != "present":
-            status = "missing" if row["status"] == "missing" else "unverified"
+            status = row["status"] if row["status"] in ("missing", "changed", "unreadable") else "unverified"
             raise SourceUnavailable(status, "Check the source inventory scan.")
         with open_original(root, row["relative_path"]) as (_, stat):
             if (stat.st_size != row["size_bytes"] or
@@ -288,6 +294,30 @@ def relocate_sources(db, inspected, previous):
     return moved, ambiguous
 
 
+def retain_duplicate_group_ids(db, inspected, previous):
+    """Carry an existing record into a newly discovered exact-copy group."""
+    related = defaultdict(set)
+    groups_by_record = defaultdict(set)
+    for group, locations in inspected.items():
+        for location in locations:
+            earlier = previous.get(location_key(location.inventory))
+            if (earlier and location.status == "available" and location.fingerprint
+                    and earlier["sha256"] == location.fingerprint):
+                related[group].add(earlier["record_id"])
+                groups_by_record[earlier["record_id"]].add(group)
+    conflicts = 0
+    for group, record_ids in related.items():
+        if len(record_ids) != 1:
+            conflicts += 1
+            continue
+        record_id = next(iter(record_ids))
+        signature = digest(group)
+        if (len(groups_by_record[record_id]) == 1
+                and not db.execute("SELECT 1 FROM records WHERE source_key = ?", (signature,)).fetchone()):
+            db.execute("UPDATE records SET source_key = ? WHERE id = ?", (signature, record_id))
+    return conflicts
+
+
 class SourceCatalog:
     def __init__(self, repo):
         self.repo = repo
@@ -325,8 +355,7 @@ class SourceCatalog:
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         with closing(sqlite3.connect(native_io_path(self.database))) as db:
             db.executescript(SCHEMA)
-            if db.execute("PRAGMA user_version").fetchone()[0] < 1:
-                db.executescript(PROFILE_SCHEMA)
+            upgrade(db, self.database.as_uri(), write=True)
 
     def records(self, db, query="", page=1, **filters):
         scope, parameters = record_scope(query, **filters)
@@ -446,6 +475,7 @@ class SourceCatalog:
         compared = ("record_id", "status", "size_bytes", "modified_ns", "sha256")
         current = {}
         with db:
+            regrouping = retain_duplicate_group_ids(db, inspected, previous) if not selected else 0
             moved, ambiguous = relocate_sources(db, inspected, previous) if not selected else (0, 0)
             former = {location_key(row) for row in db.execute(
                 "SELECT l.* FROM locations l JOIN former_source_locations f ON f.location_id = l.id"
@@ -475,6 +505,7 @@ class SourceCatalog:
         return {"new_paths": len(current.keys() - previous.keys()),
                 "removed_paths": 0 if selected else len(previous.keys() - current.keys()),
                 "moved_paths": moved, "move_matches_needing_review": ambiguous,
+                "duplicate_groups_needing_review": regrouping,
                 "published_copies_skipped": omitted,
                 "updated_paths": sum(tuple(previous[key][field] for field in compared) != current[key]
                                      for key in current.keys() & previous.keys())}
@@ -617,15 +648,31 @@ def main(argv):
     index.add_argument("--file-id", type=int, action="append", default=[], help="Index only the selected inventory groups")
     index.add_argument("--ocr-language", choices=("off", "eng", "chi_sim"), default="off")
     index.add_argument("--retry", action="store_true", help="Retry extraction for sources with text or fidelity warnings")
+    scan = actions.add_parser("scan", help="Rescan original folders in place and update their private source catalog")
+    scan.add_argument("--source-root", type=Path, action="append", required=True)
+    scan.add_argument("--ocr-language", choices=("off", "eng", "chi_sim"), default="off")
+    scan.add_argument("--retry", action="store_true", help="Retry incomplete source extractions")
     actions.add_parser("status", help="Print catalog and coverage counts")
     publish = actions.add_parser("publish-beside", help="Export published article PDFs beside their originals")
     publish.add_argument("--profile", required=True, help="Source profile key or label")
     publish.add_argument("--article-id", action="append", default=[], help="Limit the batch to these article IDs")
     publish.add_argument("--apply", action="store_true", help="Prompt to publish the previewed batch")
+    publish.add_argument("--include-originals", action="store_true", help="Also export revision-named copies of original PDFs")
     args = parser.parse_args(argv)
     try:
         catalog = SourceCatalog(Repository(args.collection.expanduser()))
-        if args.action == "index":
+        if args.action == "scan":
+            from .source_scan import approved_roots, scan_inventory
+
+            roots = approved_roots(args.source_root)
+            if any(catalog.directory.is_relative_to(root) for root in roots):
+                raise ValueError("Choose source folders outside the private catalog storage tree.")
+            inventory = catalog.directory / "root-inventory.sqlite"
+            report = scan_inventory(inventory, roots)
+            language = "" if args.ocr_language == "off" else args.ocr_language
+            summary, changes = catalog.index(inventory, roots, set(), language, args.retry)
+            print(json.dumps({**report, **summary, "fresh_scan_changes": changes}, indent=2))
+        elif args.action == "index":
             inventory = (args.inventory or user_config_directory() / "SourceInventory.sqlite").expanduser()
             language = "" if args.ocr_language == "off" else args.ocr_language
             summary, changes = catalog.index(inventory, args.source_root, set(args.file_id), language, args.retry)
@@ -633,7 +680,8 @@ def main(argv):
         elif args.action == "publish-beside":
             from .source_folder_publication import publish_beside
 
-            publish_beside(catalog, args.profile, set(args.article_id), apply=args.apply)
+            publish_beside(catalog, args.profile, set(args.article_id), apply=args.apply,
+                           include_originals=args.include_originals)
         else:
             with catalog.connect() as db:
                 print(json.dumps(catalog.summary(db), indent=2))

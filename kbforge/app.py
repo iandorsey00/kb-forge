@@ -37,6 +37,7 @@ from .network import (
 )
 from .theme import export_theme, import_theme
 from .pdf import IMAGE_SUFFIXES, export_pdf, pdf_available, pdf_filename, theme_asset
+from .presentation import original_mode, valid_source_date
 from .publishing import (
     export_html,
     export_pdfs,
@@ -187,6 +188,7 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
         fonts = '<link rel="stylesheet" href="/fonts.css">' if publication or editor else ""
         layout = ' class="editor-page"' if editor else ""
         recovery_script = '<script src="/editor-recovery.js" defer></script>' if editor else ""
+        viewer_script = '<script src="/image-viewer.js" defer></script>' if "data-image-viewer" in body else ""
         route = urlsplit(self.path).path
         brand_current = ' aria-current="page"' if route == "/" else ""
         catalog_current = ' aria-current="page"' if route == "/catalog" else ""
@@ -213,7 +215,7 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
 {search}</nav>
 <main{layout}>{body}</main><footer class="workspace-footer"><span>KB Forge {esc(release_version())}</span>
 <a href="{RELEASES_URL.removesuffix('/releases')}" rel="noreferrer">GitHub</a></footer>
-{recovery_script}<script src="/app.js" defer></script></body></html>""",
+{recovery_script}{viewer_script}<script src="/app.js" defer></script></body></html>""",
             status,
         )
 
@@ -396,6 +398,9 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
                 ("GET", "/app.js"): lambda _: self.send_content(
                     STYLE.with_name("app.js").read_bytes(),
                     content_type="text/javascript",
+                ),
+                ("GET", "/image-viewer.js"): lambda _: self.send_content(
+                    STYLE.with_name("image-viewer.js").read_bytes(), content_type="text/javascript",
                 ),
                 ("GET", "/editor-recovery.js"): lambda _: self.send_content(
                     STYLE.with_name("editor-recovery.js").read_bytes(),
@@ -1072,6 +1077,14 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
             metadata, ("title", "description", "owner", "review_on"),
             form_id=form_id, suggestions=suggestions,
         )
+        source_fields = (
+            field("author", "Credited author", metadata.get("author", ""), form_id=form_id)
+            + field("source_revision_date", "Confirmed source revision date",
+                    metadata.get("source_revision_date", ""), form_id=form_id)
+            + field("original_pdf", "Original PDF asset", metadata.get("original_pdf", ""), form_id=form_id)
+            + f'<label>Cover note<textarea name="cover_note" form="{form_id}" maxlength="2000">'
+              f'{esc(metadata.get("cover_note", ""))}</textarea></label>'
+        )
         classification = self.standard_metadata_fields(
             metadata, CLASSIFICATION_FIELDS, form_id=form_id, suggestions=suggestions,
         )
@@ -1175,6 +1188,7 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
 </div></details>
 <details class="editor-card editor-details" open><summary>Article details</summary>
 <div class="editor-fields">{basics}{types}{status}{translation}</div></details>
+<details class="editor-card"><summary>Source details</summary><div class="editor-fields">{source_fields}</div></details>
 <details class="editor-card"><summary>Classification</summary>
 <div class="editor-fields">{classification}</div></details>
 {custom_section}
@@ -1221,6 +1235,22 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
                 )
             metadata, body = parse_article(data.decode("utf-8"))
             updates = self.submitted_metadata(values)
+            remove = set()
+            for key in ("author", "source_revision_date", "cover_note", "original_pdf"):
+                if key not in values:
+                    continue
+                value = values[key].strip()
+                if not value:
+                    if key in metadata:
+                        remove.add(key)
+                elif key == "source_revision_date" and not valid_source_date(value):
+                    raise ValueError("Use YYYY, YYYY-MM, or YYYY-MM-DD for the confirmed source revision date.")
+                elif len(value) > 2000:
+                    raise ValueError(f"Keep {key} within 2000 characters.")
+                else:
+                    updates[key] = value
+            if updates["title"] != metadata.get("title") and metadata.get("title"):
+                updates.setdefault("legacy_title", metadata.get("legacy_title") or metadata["title"])
             validate_review_deadline(updates["review_on"], previous=metadata.get("review_on"))
             self.normalize_classification(updates, metadata)
             if (
@@ -1246,7 +1276,7 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
                 key: value for key, value in updates.items()
                 if key in metadata or value not in ("", [])
             }
-            changed = body != new_body or any(
+            changed = bool(remove) or body != new_body or any(
                 metadata.get(key) != value for key, value in updates.items()
             )
             for name, value in self.submitted_custom_metadata(values).items():
@@ -1274,6 +1304,8 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
                     if path.read_bytes() != data:
                         raise ValueError("The file changed while this edit was being saved. Reload the editor.")
                     record_article_edit(metadata, body)
+                    for key in remove:
+                        metadata.pop(key)
                     save_article(path, {**metadata, **updates}, new_body, raw_body=True)
         location = article_url(path)
         if self.headers.get("Accept") == "text/plain":
@@ -1388,13 +1420,16 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
 
     def publish(self, values):
         path = self.path_from(values)
+        article = load_article(path)
+        original = original_mode(self.repo, article[0])
         url = article_url(path, "pdf")
         package = article_url(path, "package")
         pdf_link = ""
         downloads = [("Download Markdown package", package)]
         dependency_help = ""
-        if pdf_available():
-            pdf_link = (f'<a class="button" href="{esc(url)}" target="_blank" rel="noopener">Open branded PDF '
+        if original or pdf_available():
+            label = "Open original PDF" if original else "Open branded PDF"
+            pdf_link = (f'<a class="button" href="{esc(url)}" target="_blank" rel="noopener">{label} '
                         '<span aria-hidden="true">↗</span><span class="visually-hidden"> (opens in a new tab)</span></a>')
             downloads = [("Download PDF", url + "&download=1"), *downloads,
                          ("Download Markdown and PDFs", package + "&pdfs=1")]
@@ -1402,7 +1437,7 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
             dependency_help = '<p class="muted">Install <code>requirements-pdf.txt</code> and restart KB Forge to enable PDFs.</p>'
         self.page("Publish article", f'''<div class="toolbar no-print">
 <a class="button secondary" href="{esc(article_url(path))}">Back to article</a>
-{pdf_link}{action_menu("Download", downloads)}</div>{dependency_help}{branded_article(self.repo, path)}''', publication=True)
+{pdf_link}{action_menu("Download", downloads)}</div>{dependency_help}{branded_article(self.repo, path, article=article)}''', publication=True)
 
 
 def main(argv=None):
@@ -1423,6 +1458,10 @@ def main(argv=None):
         from .source_catalog import main as source_catalog_main
 
         return source_catalog_main(argv[1:])
+    if argv[:1] == ["transfer"]:
+        from .transfer import main as transfer_main
+
+        return transfer_main(argv[1:])
     parser = argparse.ArgumentParser(
         description="Open a portable KB Forge collection.",
         epilog="See python -m kbforge source-catalog --help for local document search, "

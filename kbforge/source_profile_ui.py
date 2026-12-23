@@ -2,9 +2,10 @@
 
 from .management import hidden, options, table
 from .publishing import esc
-from .source_profiles import (EXCLUDED, VIEWS, apply_preview, assignment_options, csv_targets, label_for, plan_assignments,
+from .source_profiles import (EXCLUDED, STRATEGIES, VIEWS, apply_preview, assignment_options, csv_targets, label_for, plan_assignments,
                               preview, profiles, save_profile)
 from .workspace_ui import checkbox
+from .source_editorial import ai_review_enabled, set_ai_policy
 
 PROFILE_SETTINGS = "/sources/profiles"
 ASSIGNMENTS = "/sources/assign"
@@ -25,6 +26,7 @@ def profile_form(handler, profile=None):
 {handler.form_token()}{hidden("action", "update" if key else "create")}{key_field}
 <label>Display label <input name="label" value="{esc(profile.get("label", ""))}" maxlength="120" required></label>
 <label>Preferred view <select name="preferred_view">{views}</select></label>
+<label>Draft conversion <select name="strategy">{options(STRATEGIES.items(), profile.get("strategy", "editable"))}</select></label>
 <label>Article template <select name="template">{options(templates, saved_template)}</select></label>
 <button>{"Save profile" if key else "Add source profile"}</button></form>'''
 
@@ -42,20 +44,30 @@ def csv_form(handler, text=""):
 def profile_settings(handler, db, method, values):
     if method == "POST":
         action = values.get("action")
+        if action == "ai-policy":
+            set_ai_policy(db, values.get("enabled") == "yes")
+            handler.redirect(PROFILE_SETTINGS)
+            return
         if action not in ("create", "update"):
             raise ValueError("Choose a profile action.")
         save_profile(db, handler.repo, values.get("key", ""), values.get("label", ""), values.get("preferred_view", ""),
-                     values.get("template", ""), create=action == "create")
+                     values.get("template", ""), create=action == "create", strategy=values.get("strategy"))
         handler.redirect(PROFILE_SETTINGS)
         return
     definitions = "".join(
         f'<details class="panel"><summary>{esc(profile["label"])} · {esc(VIEWS[profile["preferred_view"]])}</summary>'
         f'{profile_form(handler, profile)}</details>' for profile in profiles(db)
     )
+    ai_enabled = ' checked' if ai_review_enabled(db) else ""
     handler.page("Source profiles", f'''<p><a href="/sources">Source documents</a></p>
 <h1>Source profiles</h1>{definitions}
 <section><h2>Add a profile</h2>{profile_form(handler)}</section>
-<section><h2>Import assignments from CSV</h2>{csv_form(handler)}</section>''')
+<section><h2>Import assignments from CSV</h2>{csv_form(handler)}</section>
+<section><h2>AI eligibility review</h2>
+<p>Eligibility decisions stay inside this private catalog.</p>
+<form method="post" action="{PROFILE_SETTINGS}">{handler.form_token()}{hidden("action", "ai-policy")}
+<label class="check-inline"><input type="checkbox" name="enabled" value="yes"{ai_enabled}>Enable local eligibility review</label>
+<button>Save eligibility policy</button></form></section>''')
 
 
 def assignment_form(handler, db, *, filter_fields=None, record=None):

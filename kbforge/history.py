@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from .article_changes import install_article_files
 from .renumber import LINKS, id_operation
-from .repository import ASSET, INITIAL_BODY, TOKEN, article_source, load_article, read_mapping, record_article_edit, write_json
+from .repository import ARTICLE_ASSET, INITIAL_BODY, TOKEN, article_source, load_article, read_mapping, record_article_edit, write_json
 
 STAMP = re.compile(r"[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}")
 SAFE_FIELDS = ("id", "language", "status", "revision", "updated_on", "previous_ids",
@@ -114,7 +114,7 @@ def asset_changes(old, current):
     def fingerprints(folder):
         values = {}
         for path in (folder / "assets").glob("*"):
-            if path.is_file() and not path.is_symlink() and ASSET.fullmatch(path.name):
+            if path.is_file() and not path.is_symlink() and ARTICLE_ASSET.fullmatch(path.name):
                 with path.open("rb") as stream:
                     values[path.name] = file_digest(stream, "sha256").hexdigest()
         return values
@@ -188,7 +188,7 @@ def restore(repo, article_id, language, ref, expected):
         changed_assets = {}
         for name in image_refs(body):
             old = folder / "assets" / name
-            if not ASSET.fullmatch(name) or old.is_symlink() or not old.is_file():
+            if not ARTICLE_ASSET.fullmatch(name) or old.is_symlink() or not old.is_file():
                 continue
             asset = path.parent / "assets" / name
             with old.open("rb") as stream:

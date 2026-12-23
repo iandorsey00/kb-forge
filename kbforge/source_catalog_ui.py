@@ -2,6 +2,7 @@
 
 import base64
 from contextlib import nullcontext, suppress
+from hashlib import sha256
 from ipaddress import ip_address
 import json
 from pathlib import Path
@@ -11,16 +12,19 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.parse import quote, urlencode
 
-from .importing import (MAX_SOURCE, confirmation_record, digest, inspect_import, install_import,
+from .importing import (MAX_SOURCE, Source, asset_bytes, confirmation_record, digest, inspect_import, install_import,
                         portable_markdown, recover_import_confirmation)
 from .management import hidden, options
 from .pdf_import import PAGE_COUNT
 from .pdf_process import pdf_tool
 from .publishing import article_url, esc
+from .presentation import MAX_ORIGINAL_PDF, original_mode, valid_source_date
 from .repository import article_source
 from .source_catalog import SourceCatalog, searchable
+from .source_editorial import ELIGIBILITY, ai_review_enabled, date_suggestions, editorial_state, save_date, save_eligibility
 from .source_profile_ui import ASSIGNMENTS, PROFILE_SCRIPT, PROFILE_SETTINGS, assignment_action, assignment_form, profile_settings
 from .source_profiles import EXCLUDED, UNASSIGNED, label_for, profiles
+from .source_relations import DECISIONS, candidates, review
 from .workspace_ui import checkbox
 
 PAGE = "/sources"
@@ -70,10 +74,11 @@ def coverage_label(record):
 
 def source_filters(db, values):
     filters = {key: values.get(key, "") for key in
-               ("q", "coverage", "location_status", "profile", "folder", "file_format", "indexing")}
+               ("q", "coverage", "location_status", "profile", "folder", "file_format", "indexing", "eligibility")}
     filters["q"] = filters["q"][:240]
     known = {profile["key"] for profile in profiles(db)} | {UNASSIGNED, EXCLUDED}
-    permitted = {"coverage": COVERAGE, "location_status": LOCATION_STATUS, "profile": known, "indexing": INDEXING}
+    permitted = {"coverage": COVERAGE, "location_status": LOCATION_STATUS, "profile": known, "indexing": INDEXING,
+                 "eligibility": ELIGIBILITY if ai_review_enabled(db) else {}}
     if any(filters[key] and filters[key] not in choices for key, choices in permitted.items()):
         raise ValueError("Choose a listed source filter.")
     return filters
@@ -138,7 +143,16 @@ class SourceCatalogPages:
                 elif target == REVIEW:
                     self.source_review(catalog, db, record, values)
                 elif method == "POST" and target == PAGE:
-                    catalog.link(db, record["id"], values.get("article", ""), values.get("language", ""))
+                    action = values.get("action")
+                    if action == "relate":
+                        review(catalog, db, record["id"], number(values.get("candidate")), values.get("decision", ""))
+                    elif action == "source-date":
+                        save_date(db, record, values.get("source_revision_date", "").strip(),
+                                  values.get("date_evidence", "").strip(), values.get("fingerprint", ""))
+                    elif action == "eligibility":
+                        save_eligibility(db, record, values.get("eligibility", ""), values.get("fingerprint", ""))
+                    else:
+                        catalog.link(db, record["id"], values.get("article", ""), values.get("language", ""))
                     self.redirect(url(record=record["id"]))
                 elif method == "GET" and target == PAGE:
                     self.source_detail(catalog, db, record)
@@ -189,6 +203,8 @@ class SourceCatalogPages:
             ("coverage", "Text coverage", [("", "Any text coverage"), *COVERAGE.items()]),
             ("location_status", "Original status", [("", "Any original status"), *LOCATION_STATUS.items()]),
         )
+        if ai_review_enabled(db):
+            selects += (("eligibility", "AI eligibility", [("", "Any decision"), *ELIGIBILITY.items()]),)
         filter_controls = "".join(f'<label>{esc(label)} <select name="{key}">{options(choices, filters[key])}</select></label>'
                                   for key, label, choices in selects)
         counts = summary["coverage"]
@@ -251,7 +267,7 @@ class SourceCatalogPages:
             if not linked:
                 draft = (f'<form method="post" action="{REVIEW}">{self.form_token()}{hidden("record", record_id)}'
                          '<button name="action" value="recover">Check previous draft creation</button></form>')
-        elif record["proposal"] and not record["excluded"]:
+        elif (record["proposal"] or record["profile_strategy"] == "original-pdf") and not record["excluded"]:
             draft = f'<p>{link("Review a new draft", REVIEW, record=record_id)}</p>'
         fidelity = (' · Compare layout or graphics before creating a draft'
                     if record["fidelity"] == "review" and not record["excluded"] else "")
@@ -269,7 +285,42 @@ class SourceCatalogPages:
 <label>Article ID <input name="article" required></label>
 <label>Language edition <select name="language">{language}</select></label>
 <button>Link existing article</button></form>{draft}
-{f'<h2 id="source-text">Extracted text</h2>{extracted}' if extracted else ""}''')
+{f'<h2 id="source-text">Extracted text</h2>{extracted}' if extracted else ""}
+{self.source_editorial_review(db, record)}
+{self.source_version_review(db, record)}''')
+
+    def source_editorial_review(self, db, record):
+        current = editorial_state(db, record)
+        dates, ambiguous = date_suggestions(record["body"])
+        suggestions = [f"Possible source date {value} on extracted line {line}." for value, line in dates]
+        if ambiguous:
+            suggestions.append("Review ambiguous or conflicting source dates in the originals before confirming one.")
+        common = self.form_token() + hidden("record", record["id"]) + hidden("fingerprint", record["fingerprint"])
+        eligibility = ""
+        if ai_review_enabled(db):
+            eligibility = f'''<form method="post" action="{PAGE}">{common}{hidden("action", "eligibility")}
+<label>AI eligibility <select name="eligibility">{options(ELIGIBILITY.items(), current["eligibility"])}</select></label>
+<button>Save eligibility decision</button></form>'''
+        return f'''<h2>Source revision evidence</h2>{notices(suggestions)}
+<form method="post" action="{PAGE}">{common}{hidden("action", "source-date")}
+<label>Confirmed revision date <input name="source_revision_date" value="{esc(current["revision_date"])}"></label>
+<label>Evidence location <input name="date_evidence" maxlength="2000" value="{esc(current["date_evidence"])}"></label>
+<button>Save source date</button></form>{eligibility}'''
+
+    def source_version_review(self, db, record):
+        suggestions = []
+        for row, reasons, paths, dates in candidates(self.repo, db, record):
+            related = link(row["title"] or row["name"], record=row["id"])
+            choices = options(DECISIONS.items(), "defer")
+            evidence = "; ".join(reasons + [path[0] for path in paths] + dates)
+            suggestions.append(f'''<li>{related}<p>{esc(evidence)}</p>
+<form method="post" action="{PAGE}">{self.form_token()}{hidden("record", record["id"])}
+{hidden("action", "relate")}{hidden("candidate", row["id"])}
+<label>Version decision <select name="decision">{choices}</select></label>
+<button>Save version decision</button></form></li>''')
+        if not suggestions:
+            return ""
+        return f'<h2>Possible alternate editions</h2><ul>{"".join(suggestions)}</ul>'
 
     def source_original(self, catalog, db, record, values):
         location = values.get("location")
@@ -319,7 +370,7 @@ class SourceCatalogPages:
 <form action="{PREVIEW}">{hidden("record", record["id"])}{hidden("location", row["id"])}
 <label>Page <input type="number" name="page" min="1" max="{min(last, 10000)}" value="{page}" required></label>
 <button>Go to page</button></form>
-<img class="source-preview" src="data:image/png;base64,{image}" alt="Original PDF page {page}">''')
+<figure data-image-viewer><img class="source-preview" src="data:image/png;base64,{image}" alt="Original PDF page {page}"></figure>''')
 
     def source_review(self, catalog, db, record, values):
         record_id = record["id"]
@@ -335,14 +386,19 @@ class SourceCatalogPages:
             return
         if record["excluded"]:
             raise ValueError("Restore this excluded source before creating a draft.")
-        if not record["proposal"]:
+        if not record["proposal"] and record["profile_strategy"] != "original-pdf":
             raise ValueError("This source has no editable conversion. Open and review the original.")
-        original, body = portable_markdown(record["proposal"])
+        original, body = (portable_markdown(record["proposal"]) if record["proposal"] else
+                          ({"title": record["title"] or Path(record["name"]).stem}, ""))
         config = self.repo.config
         metadata = dict(original)
         metadata.setdefault("language", config["languages"][0])
+        if self.command != "POST" and (confirmed := editorial_state(db, record)["revision_date"]):
+            metadata.setdefault("source_revision_date", confirmed)
         template = record["profile_template"]
-        metadata.setdefault("type", template if template in self.repo.templates else next(iter(self.repo.templates), ""))
+        copy_credit = config.get("workspace", {}).get("source_author_as_owner") is True
+        default_type = "article" if "article" in self.repo.templates else next(iter(self.repo.templates), "")
+        metadata.setdefault("type", template if template in self.repo.templates else default_type)
         findings = ""
         signature = ""
         permitted = False
@@ -350,10 +406,39 @@ class SourceCatalogPages:
         separate = values.get("separate") == "yes"
         if self.command == "POST":
             metadata.update({key: values.get(key, "") for key in ("title", "owner", "language", "type")})
+            if author := values.get("author", "").strip():
+                metadata["author"] = author
+                if copy_credit and not metadata["owner"].strip():
+                    metadata["owner"] = author
             body = values.get("body", "")
-            if not body.strip():
+            direct = original_mode(self.repo, metadata)
+            if not body.strip() and not direct:
                 raise ValueError("Enter Markdown content for the new draft.")
-            source = catalog.proposal(db, record, article_source(metadata, body, raw_body=True).encode("utf-8"))
+            if value := values.get("source_revision_date", "").strip():
+                if not valid_source_date(value):
+                    raise ValueError("Use YYYY, YYYY-MM, or YYYY-MM-DD for the selected source date.")
+                metadata["source_revision_date"] = value
+            if note := values.get("cover_note", "").strip():
+                metadata["cover_note"] = note
+            if metadata["title"] != original.get("title") and original.get("title"):
+                metadata.setdefault("legacy_title", original["title"])
+            if direct:
+                row = next((loc for loc in catalog.locations(db, record_id) if loc["status"] == "available"
+                            and Path(loc["relative_path"]).suffix.lower() == ".pdf"), None)
+                if not row or not 0 < row["size_bytes"] <= MAX_ORIGINAL_PDF:
+                    raise ValueError("Choose an available original PDF up to 64 MiB.")
+                with catalog.original(row) as (stream, size):
+                    data = stream.read(size + 1)
+                    if len(data) != size:
+                        raise ValueError("The original PDF changed while preparing the preview.")
+                name = "original.pdf"
+                asset_bytes(name, data)
+                metadata["original_pdf"] = name
+                source = Source({"source.md": article_source(metadata, body, raw_body=True).encode("utf-8")},
+                                {name: data}, "pdf:" + sha256(data).hexdigest())
+                requires_review = True
+            else:
+                source = catalog.proposal(db, record, article_source(metadata, body, raw_body=True).encode("utf-8"))
             with TemporaryDirectory(dir=catalog.directory) as temporary:
                 plan = inspect_import(self.repo, source, Path(temporary))
             signature = digest([record["fingerprint"], record["indexed_hash"], record["notices"], plan.signature, separate])
@@ -365,9 +450,10 @@ class SourceCatalogPages:
                     raise ValueError("The draft or collection changed. Open a fresh preview before creating the draft.")
                 if values.get("confirm") != "yes" or (requires_review and values.get("acknowledge") != "yes"):
                     raise ValueError("Confirm the preview and acknowledge any fidelity warnings before creating the draft.")
-                row = catalog.location(db, record_id, record["indexed_location"])
-                with TemporaryDirectory(dir=catalog.directory) as temporary:
-                    catalog.snapshot(row, temporary, fingerprint=record["indexed_hash"])
+                if not direct:
+                    row = catalog.location(db, record_id, record["indexed_location"])
+                    with TemporaryDirectory(dir=catalog.directory) as temporary:
+                        catalog.snapshot(row, temporary, fingerprint=record["indexed_hash"])
                 result = install_import(self.repo, source, expected=plan.signature, separate=separate, confirmation=receipt)
                 catalog.link(db, record_id, result.article_id, next(iter(result.editions)))
                 self.redirect(url(record=record_id))
@@ -387,9 +473,12 @@ class SourceCatalogPages:
 <h1>Review source draft</h1>{notices(json.loads(record["notices"]))}{findings}
 <form method="post" action="{REVIEW}">{self.form_token()}{hidden("record", record_id)}{hidden("signature", signature)}
 <label>Title <input name="title" value="{esc(metadata["title"])}" required></label>
-<label>Owner <input name="owner" value="{esc(metadata.get("owner", ""))}" required></label>
+<label>Credited author <input name="author" value="{esc(metadata.get("author", ""))}"></label>
+<label>Owner <input name="owner" value="{esc(metadata.get("owner", ""))}"{"" if copy_credit else " required"}></label>
 <label>Language <select name="language">{language}</select></label>
 <label>Document type <select name="type">{types}</select></label>
+<label>Confirmed source revision date <input name="source_revision_date" value="{esc(metadata.get("source_revision_date", ""))}"></label>
+<label>Cover note <textarea name="cover_note" rows="3" maxlength="2000">{esc(metadata.get("cover_note", ""))}</textarea></label>
 <label>Draft Markdown <textarea name="body" rows="18">{esc(body)}</textarea></label>
 <label class="check-inline"><input type="checkbox" name="separate" value="yes"{separate_checked}>
 Create a separate draft even if a possible match exists.</label>

@@ -300,3 +300,5 @@ python3 -m kbforge work-collection --run-scheduled-backup
 知识库移交后，已有文章应保留原编号。采用正式编号规则后，可为新文章使用新前缀。如需更改已有文章的编号，可用 `--renumber-all PREFIX DIGITS` [预览整个知识库的编号前缀或位数变更](docs/standard.zh-CN.md#手动迁移文章编号)。请将新旧编号对照表和备份一并保留。更新引用，然后重新生成受影响的导出文件。
 
 应用版本使用 `v0.1.0` 等 Git 标签，并记录在[更新日志](CHANGELOG.md)中。知识库格式与文章修订号独立于应用版本。应用内更新仅安装已配置 Git 上游分支中的稳定发布标签。
+
+有关审核后的批量迁移和原稿 PDF 呈现，请参阅[迁移操作指南](docs/reviewed-transfer.zh-CN.md)。

@@ -207,7 +207,7 @@ class SourceProfilesTest(SourceCatalogFixture, unittest.TestCase):
         self.assertIn(b"Unassigned", self.request("/sources?profile=%40unassigned")[1])
         self.put_profile("retained", "Fictional retained originals")
         with self.catalog.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
             self.assertEqual(self.catalog.summary(db)["records"], 1)
             self.assertEqual(profiles(db)[0]["key"], "retained")
         self.request("/sources/profiles", remote=True, status=404)

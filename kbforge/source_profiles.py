@@ -11,11 +11,14 @@ from time import time
 from unicodedata import normalize
 from uuid import uuid4
 
+from .presentation import MODES
+
 VIEWS = {
     "text": "Extracted text",
     "original": "Original document",
     "preview": "Rendered page preview",
 }
+STRATEGIES = {"editable": "Editable text", "compact": "Compact reference", "original-pdf": "Original PDF"}
 UNASSIGNED, EXCLUDED, RESTORE = "@unassigned", "@excluded", "@restore"
 STATES = {"unassigned": UNASSIGNED, "excluded": EXCLUDED, "restore": RESTORE}
 KEY = re.compile(r"[a-z][a-z0-9_-]{0,47}")
@@ -24,7 +27,6 @@ MAX_ROWS = 5000
 PREVIEW_SECONDS = 60 * 60
 
 SCHEMA = """
-BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS source_profiles (
     key TEXT PRIMARY KEY, label TEXT NOT NULL, normalized_label TEXT NOT NULL UNIQUE,
     preferred_view TEXT NOT NULL, template TEXT NOT NULL DEFAULT ''
@@ -36,19 +38,43 @@ CREATE TABLE IF NOT EXISTS source_assignments (
 CREATE TABLE IF NOT EXISTS source_assignment_previews (
     token TEXT PRIMARY KEY, created REAL NOT NULL, plan TEXT NOT NULL, replaces INTEGER NOT NULL
 );
-PRAGMA user_version = 1;
-COMMIT;
 """
 
 
 def upgrade(db, uri, *, write):
-    if db.execute("PRAGMA user_version").fetchone()[0] >= 1:
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
         return
-    if write:
-        db.executescript(SCHEMA)
-    else:
+    if not write:
         with closing(sqlite3.connect(uri + "?mode=rw", uri=True)) as connection:
-            connection.executescript(SCHEMA)
+            upgrade(connection, uri, write=True)
+        return
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            for statement in SCHEMA.split(";"):
+                if statement.strip():
+                    db.execute(statement)
+        if version < 2:
+            db.execute("ALTER TABLE source_profiles ADD COLUMN strategy TEXT NOT NULL DEFAULT 'editable'")
+            db.execute("""CREATE TABLE IF NOT EXISTS source_relations (
+                first_id INTEGER NOT NULL REFERENCES records(id),
+                second_id INTEGER NOT NULL REFERENCES records(id),
+                decision TEXT NOT NULL, preferred_id INTEGER REFERENCES records(id),
+                PRIMARY KEY(first_id, second_id)
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS source_editorial (
+                record_id INTEGER PRIMARY KEY REFERENCES records(id),
+                eligibility TEXT NOT NULL DEFAULT 'unreviewed',
+                eligibility_fingerprint TEXT NOT NULL DEFAULT '',
+                revision_date TEXT NOT NULL DEFAULT '',
+                date_evidence TEXT NOT NULL DEFAULT '',
+                date_fingerprint TEXT NOT NULL DEFAULT ''
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS source_review_settings (
+                name TEXT PRIMARY KEY, value TEXT NOT NULL
+            )""")
+            db.execute("PRAGMA user_version = 2")
 
 
 def normalized_label(label):
@@ -64,7 +90,7 @@ def assignment_options(db):
             (UNASSIGNED, "Unassigned"), (EXCLUDED, "Excluded"), (RESTORE, "Restore from exclusion")]
 
 
-def save_profile(db, repo, key, label, preferred_view, template, *, create):
+def save_profile(db, repo, key, label, preferred_view, template, *, create, strategy=None):
     label = " ".join(label.split())
     folded = normalized_label(label)
     if not KEY.fullmatch(key) or key in STATES:
@@ -77,17 +103,24 @@ def save_profile(db, repo, key, label, preferred_view, template, *, create):
     if (key in definitions) == create:
         raise ValueError("This key already exists." if create else "Choose an existing profile.")
     previous_template = definitions[key]["template"] if not create else ""
+    strategy = strategy or ("editable" if create else definitions[key]["strategy"])
+    if strategy not in STRATEGIES:
+        raise ValueError("Choose a supported conversion strategy.")
     if template and template not in repo.templates and template != previous_template:
         raise ValueError("Choose an existing collection article template.")
+    mode = repo.templates.get(template, {}).get("presentation", "article")
+    if strategy in MODES and strategy != mode:
+        raise ValueError("Choose a document type that supports the selected conversion strategy.")
     for existing_key, profile in definitions.items():
         if key != existing_key and (folded in (existing_key, profile["normalized_label"])
                                     or key == profile["normalized_label"]):
             raise ValueError("Choose a key and label that are distinct from the other source profiles.")
     with db:
-        db.execute("INSERT INTO source_profiles VALUES (?, ?, ?, ?, ?) "
+        db.execute("INSERT INTO source_profiles (key, label, normalized_label, preferred_view, template, strategy) "
+                   "VALUES (?, ?, ?, ?, ?, ?) "
                    "ON CONFLICT(key) DO UPDATE SET label=excluded.label, normalized_label=excluded.normalized_label, "
-                   "preferred_view=excluded.preferred_view, template=excluded.template",
-                   (key, label, folded, preferred_view, template))
+                   "preferred_view=excluded.preferred_view, template=excluded.template, strategy=excluded.strategy",
+                   (key, label, folded, preferred_view, template, strategy))
 
 
 def label_for(profile_names, key, excluded):

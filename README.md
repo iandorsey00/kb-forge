@@ -299,3 +299,5 @@ Use a [static or variable font family](docs/standard.md#publication-fonts) for c
 Keep existing IDs as ownership changes. Switch the prefix for new articles when an official numbering scheme is adopted. For existing articles, [preview a collection-wide prefix or digit-width change](docs/standard.md#deliberate-id-migration) with `--renumber-all PREFIX DIGITS`. Keep the old-to-new map with your backup. Update references and regenerate the affected exports.
 
 App releases use Git tags such as `v0.1.0` with a [changelog](CHANGELOG.md). Collection format and article revisions are independent of app releases. The in-app updater installs stable tags reachable from the configured Git upstream branch.
+
+For reviewed batch transfers and original-first document presentation, see the [migration operator guide](docs/reviewed-transfer.md).
