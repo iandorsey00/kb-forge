@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS source_assignment_previews (
 
 
 def upgrade(db, uri, *, write):
-    if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 3:
         return
     if not write:
         with closing(sqlite3.connect(uri + "?mode=rw", uri=True)) as connection:
@@ -74,7 +74,14 @@ def upgrade(db, uri, *, write):
             db.execute("""CREATE TABLE IF NOT EXISTS source_review_settings (
                 name TEXT PRIMARY KEY, value TEXT NOT NULL
             )""")
-            db.execute("PRAGMA user_version = 2")
+        if version < 3:
+            db.execute("""CREATE TABLE IF NOT EXISTS source_date_history (
+                id INTEGER PRIMARY KEY,
+                record_id INTEGER NOT NULL REFERENCES records(id),
+                revision_date TEXT NOT NULL, date_evidence TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )""")
+            db.execute("PRAGMA user_version = 3")
 
 
 def normalized_label(label):

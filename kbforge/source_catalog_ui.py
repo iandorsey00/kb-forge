@@ -21,7 +21,8 @@ from .publishing import article_url, esc
 from .presentation import MAX_ORIGINAL_PDF, original_mode, valid_source_date
 from .repository import article_source
 from .source_catalog import SourceCatalog, searchable
-from .source_editorial import ELIGIBILITY, ai_review_enabled, date_suggestions, editorial_state, save_date, save_eligibility
+from .source_editorial import (ELIGIBILITY, ai_review_enabled, credited_source_author, date_history, date_suggestions,
+                               editorial_state, save_date, save_eligibility)
 from .source_profile_ui import ASSIGNMENTS, PROFILE_SCRIPT, PROFILE_SETTINGS, assignment_action, assignment_form, profile_settings
 from .source_profiles import EXCLUDED, UNASSIGNED, label_for, profiles
 from .source_relations import DECISIONS, candidates, review
@@ -291,8 +292,10 @@ class SourceCatalogPages:
 
     def source_editorial_review(self, db, record):
         current = editorial_state(db, record)
-        dates, ambiguous = date_suggestions(record["body"])
-        suggestions = [f"Possible source date {value} on extracted line {line}." for value, line in dates]
+        metadata, markdown = portable_markdown(record["proposal"]) if record["proposal"] else ({}, "")
+        author = credited_source_author(metadata, record["body"])
+        dates, ambiguous = date_suggestions(record["body"], markdown=markdown, author=author)
+        suggestions = [f"Possible source date {value} from {evidence}." for value, evidence in dates]
         if ambiguous:
             suggestions.append("Review ambiguous or conflicting source dates in the originals before confirming one.")
         common = self.form_token() + hidden("record", record["id"]) + hidden("fingerprint", record["fingerprint"])
@@ -301,11 +304,15 @@ class SourceCatalogPages:
             eligibility = f'''<form method="post" action="{PAGE}">{common}{hidden("action", "eligibility")}
 <label>AI eligibility <select name="eligibility">{options(ELIGIBILITY.items(), current["eligibility"])}</select></label>
 <button>Save eligibility decision</button></form>'''
+        history = [f"{value} · {evidence} · archived {archived} UTC"
+                   for value, evidence, archived in date_history(db, record["id"])]
+        previous = (f'<details><summary>Previous source date evidence</summary>{notices(history)}</details>'
+                    if history else "")
         return f'''<h2>Source revision evidence</h2>{notices(suggestions)}
 <form method="post" action="{PAGE}">{common}{hidden("action", "source-date")}
 <label>Confirmed revision date <input name="source_revision_date" value="{esc(current["revision_date"])}"></label>
 <label>Evidence location <input name="date_evidence" maxlength="2000" value="{esc(current["date_evidence"])}"></label>
-<button>Save source date</button></form>{eligibility}'''
+<button>Save source date</button></form>{previous}{eligibility}'''
 
     def source_version_review(self, db, record):
         suggestions = []
@@ -393,6 +400,8 @@ class SourceCatalogPages:
         config = self.repo.config
         metadata = dict(original)
         metadata.setdefault("language", config["languages"][0])
+        if self.command != "POST" and (author := credited_source_author(original, record["body"])):
+            metadata["author"] = author
         if self.command != "POST" and (confirmed := editorial_state(db, record)["revision_date"]):
             metadata.setdefault("source_revision_date", confirmed)
         template = record["profile_template"]

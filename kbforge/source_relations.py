@@ -46,6 +46,10 @@ def candidates(repo, db, source):
         locations = list(db.execute("SELECT original_path FROM locations WHERE active=1 AND record_id=? ORDER BY id LIMIT 2",
                                     (row["id"],)))
         dates = set()
+        reviewed = db.execute("""SELECT e.revision_date FROM source_editorial e JOIN records r ON e.record_id=r.id
+                                 WHERE r.id=? AND r.fingerprint=e.date_fingerprint""", (row["id"],)).fetchone()
+        if reviewed and reviewed[0]:
+            dates.add(reviewed[0])
         for key, language in db.execute("SELECT article_id, language FROM article_links WHERE record_id=?", (row["id"],)):
             try:
                 details, _ = load_article(repo.article_path(key, language))

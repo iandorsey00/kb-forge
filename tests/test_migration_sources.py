@@ -11,10 +11,21 @@ import unittest
 from kbforge.app import main
 from kbforge.pdf import export_pdf, pdf_available
 from kbforge.repository import Repository, load_article, write_json
+from kbforge.source_editorial import credited_source_author, date_suggestions
 from test_source_catalog import SourceCatalogFixture, vector_pdf
 
 
 class MigrationSourcesTest(SourceCatalogFixture, unittest.TestCase):
+    def test_advisory_revision_dates_require_labels_tables_or_matching_credit(self):
+        extracted = ("Author: Fictional Editor\nRelease date: 2025-01\nBy Fictional Editor — 2024-12-16\n"
+                     "By Another Editor — 2026-03-14\nRevision date: 01/02/25")
+        table = "| Revision | Date | Description |\n| --- | --- | --- |\n| 1 | 2024 | Initial drawing |"
+        dates, ambiguous = date_suggestions(extracted, markdown=table, author=credited_source_author({}, extracted))
+        self.assertEqual(dates, [("2024", "revision table, Markdown line 3"), ("2024-12-16", "credited byline"),
+                                 ("2025-01", "labeled date")])
+        self.assertTrue(ambiguous)
+        self.assertEqual(date_suggestions("Filename: drawing-2025-01.pdf"), ([], False))
+
     def scan(self):
         with redirect_stdout(StringIO()) as output:
             self.assertEqual(main(["source-catalog", str(self.collection), "scan", "--source-root",
@@ -81,7 +92,10 @@ class MigrationSourcesTest(SourceCatalogFixture, unittest.TestCase):
         self.request("/sources", {"record": record, "action": "eligibility", "eligibility": "current",
                                   "fingerprint": fingerprint}, status=303)
         self.request("/sources", {"record": record, "action": "source-date", "source_revision_date": "2024-12",
+                                  "date_evidence": "Earlier fictional estimate", "fingerprint": fingerprint}, status=303)
+        self.request("/sources", {"record": record, "action": "source-date", "source_revision_date": "2024-12",
                                   "date_evidence": "Fictional title block on page 1", "fingerprint": fingerprint}, status=303)
+        self.assertIn(b"Earlier fictional estimate", self.request(f"/sources?record={record}")[1])
         _, draft = self.request(f"/sources/review?record={record}")
         self.assertIn(b'name="source_revision_date" value="2024-12"', draft)
         form = {"record": record, "action": "preview", "title": "Fictional draft", "owner": "Fictional owner",
