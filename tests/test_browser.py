@@ -246,6 +246,40 @@ class BrowserTest(unittest.TestCase):
     def click(self, selector):
         self.js(f"document.querySelector({json.dumps(selector)}).click()")
 
+    def test_original_pdf_viewer_zoom_pan_and_download(self):
+        from kbforge.pdf import pdf_available
+        from test_source_catalog import vector_pdf
+
+        if not pdf_available() or not shutil.which("pdftoppm") or not shutil.which("pdfinfo"):
+            self.skipTest("Install the PDF libraries and Poppler for the original page viewer.")
+        self.repo.config["templates"]["drawing"] = {"label": "Fictional drawing", "sections": [],
+                                                     "presentation": "original-pdf"}
+        path = self.repo.article_path("FIELD-000001", "zh-CN")
+        metadata, _ = load_article(path)
+        original = vector_pdf()
+        (path.parent / "assets" / "original.pdf").write_bytes(original)
+        save_article(path, {**metadata, "type": "drawing", "original_pdf": "original.pdf", "cover_note": "虚构说明"},
+                     "This is a fictional reference.")
+        self.workspace("/article?id=FIELD-000001&language=zh-CN", "!!document.querySelector('.drawing-tools')")
+        self.click(".drawing-tools button:nth-child(3)")
+        self.assertGreater(self.js("document.querySelector('.drawing-viewport').scrollWidth"),
+                           self.js("document.querySelector('.drawing-viewport').clientWidth"))
+        self.click(".drawing-tools button:nth-child(4)")
+        x, y = self.js("""(() => { const v = document.querySelector('.drawing-viewport');
+        v.scrollIntoView({block:'center'}); const r = v.getBoundingClientRect();
+        return [Math.round(r.left + r.width / 2), Math.round((Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2)]; })()""")
+        self.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+        self.cdp("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", buttons=1, clickCount=1)
+        self.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=x - 100, y=y, buttons=1)
+        self.cdp("Input.dispatchMouseEvent", type="mouseReleased", x=x - 100, y=y, button="left", clickCount=1)
+        self.wait(lambda: self.js("document.querySelector('.drawing-viewport').scrollLeft > 0"), "drawing drag")
+        self.click(".drawing-tools button:first-child")
+        self.assertEqual(self.js("document.querySelector('.drawing-viewport').scrollLeft"), 0)
+        self.js("""document.querySelector('.drawing-viewport').dispatchEvent(new KeyboardEvent('keydown', {key:'+'}))""")
+        self.assertEqual(self.js("document.querySelector('.drawing-viewport img').style.width"), "125%")
+        with urlopen(self.base + "/pdf?id=FIELD-000001&language=zh-CN", timeout=10) as stream:
+            self.assertEqual(stream.read(), original)
+
     def input(self, selector, value):
         self.js(f"""(() => {{
             const field = document.querySelector({json.dumps(selector)});

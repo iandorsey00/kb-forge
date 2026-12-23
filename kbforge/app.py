@@ -37,6 +37,7 @@ from .network import (
 )
 from .theme import export_theme, import_theme
 from .pdf import IMAGE_SUFFIXES, export_pdf, pdf_available, pdf_filename, theme_asset
+from .presentation import original_mode, valid_source_date
 from .publishing import (
     export_html,
     export_pdfs,
@@ -81,6 +82,8 @@ from .workspace_ui import action_menu, checkbox, classification_control, custom_
 from .authoring_spec import authoring_spec
 from .diagrams import diagram_status
 from .importing import inspect_import, install_import, load_sources
+from .source_catalog_ui import PAGE as SOURCE_CATALOG, ROUTES as SOURCE_ROUTES, SourceCatalogPages
+from .source_profile_ui import ASSIGNMENTS as SOURCE_ASSIGNMENTS
 
 STYLE = Path(__file__).with_name("style.css")
 PLAIN_TEXT = "text/plain; charset=utf-8"
@@ -135,7 +138,7 @@ def catalog_rows(repo):
     return [(path, meta) for path, meta, _, error in repo.scan() if not error]
 
 
-class Handler(CollectionPages, Governance, Management, ProposalPages, BaseHTTPRequestHandler):
+class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCatalogPages, BaseHTTPRequestHandler):
     def __init__(self, repo, token, *args):
         self.repo = repo
         self.token = token
@@ -185,6 +188,7 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, BaseHTTPRe
         fonts = '<link rel="stylesheet" href="/fonts.css">' if publication or editor else ""
         layout = ' class="editor-page"' if editor else ""
         recovery_script = '<script src="/editor-recovery.js" defer></script>' if editor else ""
+        viewer_script = '<script src="/image-viewer.js" defer></script>' if "data-image-viewer" in body else ""
         route = urlsplit(self.path).path
         brand_current = ' aria-current="page"' if route == "/" else ""
         catalog_current = ' aria-current="page"' if route == "/catalog" else ""
@@ -196,6 +200,9 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, BaseHTTPRe
         links = (f'<a href="/catalog"{catalog_current}>Catalog</a>'
                  f'<a class="workspace-settings" href="/settings"{settings_current}>Settings</a>' +
                  action_menu("Create", (("New article", "/create"), ("Import article", "/import")))) if self.repo else ""
+        if self.has_source_catalog():
+            current = ' aria-current="page"' if route in SOURCE_ROUTES else ""
+            links += f'<a href="{SOURCE_CATALOG}"{current}>Sources</a>'
         if not self.repo:
             search = ""
         self.send_content(
@@ -208,7 +215,7 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, BaseHTTPRe
 {search}</nav>
 <main{layout}>{body}</main><footer class="workspace-footer"><span>KB Forge {esc(release_version())}</span>
 <a href="{RELEASES_URL.removesuffix('/releases')}" rel="noreferrer">GitHub</a></footer>
-{recovery_script}<script src="/app.js" defer></script></body></html>""",
+{recovery_script}{viewer_script}<script src="/app.js" defer></script></body></html>""",
             status,
         )
 
@@ -296,7 +303,8 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, BaseHTTPRe
                     max_num_fields=((14 + len(self.repo.custom_fields)) * 24 if self.repo and target.path == "/import" else 0) + 60 + (
                         len(self.repo.custom_fields)
                         if self.repo and target.path in ("/create", "/edit")
-                        else MAX_PROPOSAL_EDITIONS if target.path == PROPOSAL_EXPORT else 0
+                        else MAX_PROPOSAL_EDITIONS if target.path == PROPOSAL_EXPORT
+                        else 50 if target.path == SOURCE_ASSIGNMENTS else 0
                     ),
                 )
                 params.update(form)
@@ -329,6 +337,11 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, BaseHTTPRe
                 values["edition"] = ",".join(params["edition"])
             if target.path == PROPOSAL_EXPORT and method == "POST":
                 values["edition"] = form.get("edition", [])
+            if target.path == SOURCE_ASSIGNMENTS and method == "POST":
+                values["source_records"] = form.get("source_record", [])
+            if target.path in SOURCE_ROUTES:
+                self.source_dispatch(method, target.path, values)
+                return
             route = {
                 ("GET", "/"): self.dashboard,
                 ("GET", "/catalog"): self.catalog,
@@ -385,6 +398,9 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, BaseHTTPRe
                 ("GET", "/app.js"): lambda _: self.send_content(
                     STYLE.with_name("app.js").read_bytes(),
                     content_type="text/javascript",
+                ),
+                ("GET", "/image-viewer.js"): lambda _: self.send_content(
+                    STYLE.with_name("image-viewer.js").read_bytes(), content_type="text/javascript",
                 ),
                 ("GET", "/editor-recovery.js"): lambda _: self.send_content(
                     STYLE.with_name("editor-recovery.js").read_bytes(),
@@ -1061,6 +1077,14 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, BaseHTTPRe
             metadata, ("title", "description", "owner", "review_on"),
             form_id=form_id, suggestions=suggestions,
         )
+        source_fields = (
+            field("author", "Credited author", metadata.get("author", ""), form_id=form_id)
+            + field("source_revision_date", "Confirmed source revision date",
+                    metadata.get("source_revision_date", ""), form_id=form_id)
+            + field("original_pdf", "Original PDF asset", metadata.get("original_pdf", ""), form_id=form_id)
+            + f'<label>Cover note<textarea name="cover_note" form="{form_id}" maxlength="2000">'
+              f'{esc(metadata.get("cover_note", ""))}</textarea></label>'
+        )
         classification = self.standard_metadata_fields(
             metadata, CLASSIFICATION_FIELDS, form_id=form_id, suggestions=suggestions,
         )
@@ -1164,6 +1188,7 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
 </div></details>
 <details class="editor-card editor-details" open><summary>Article details</summary>
 <div class="editor-fields">{basics}{types}{status}{translation}</div></details>
+<details class="editor-card"><summary>Source details</summary><div class="editor-fields">{source_fields}</div></details>
 <details class="editor-card"><summary>Classification</summary>
 <div class="editor-fields">{classification}</div></details>
 {custom_section}
@@ -1210,6 +1235,22 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
                 )
             metadata, body = parse_article(data.decode("utf-8"))
             updates = self.submitted_metadata(values)
+            remove = set()
+            for key in ("author", "source_revision_date", "cover_note", "original_pdf"):
+                if key not in values:
+                    continue
+                value = values[key].strip()
+                if not value:
+                    if key in metadata:
+                        remove.add(key)
+                elif key == "source_revision_date" and not valid_source_date(value):
+                    raise ValueError("Use YYYY, YYYY-MM, or YYYY-MM-DD for the confirmed source revision date.")
+                elif len(value) > 2000:
+                    raise ValueError(f"Keep {key} within 2000 characters.")
+                else:
+                    updates[key] = value
+            if updates["title"] != metadata.get("title") and metadata.get("title"):
+                updates.setdefault("legacy_title", metadata.get("legacy_title") or metadata["title"])
             validate_review_deadline(updates["review_on"], previous=metadata.get("review_on"))
             self.normalize_classification(updates, metadata)
             if (
@@ -1235,7 +1276,7 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
                 key: value for key, value in updates.items()
                 if key in metadata or value not in ("", [])
             }
-            changed = body != new_body or any(
+            changed = bool(remove) or body != new_body or any(
                 metadata.get(key) != value for key, value in updates.items()
             )
             for name, value in self.submitted_custom_metadata(values).items():
@@ -1263,6 +1304,8 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
                     if path.read_bytes() != data:
                         raise ValueError("The file changed while this edit was being saved. Reload the editor.")
                     record_article_edit(metadata, body)
+                    for key in remove:
+                        metadata.pop(key)
                     save_article(path, {**metadata, **updates}, new_body, raw_body=True)
         location = article_url(path)
         if self.headers.get("Accept") == "text/plain":
@@ -1377,13 +1420,16 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
 
     def publish(self, values):
         path = self.path_from(values)
+        article = load_article(path)
+        original = original_mode(self.repo, article[0])
         url = article_url(path, "pdf")
         package = article_url(path, "package")
         pdf_link = ""
         downloads = [("Download Markdown package", package)]
         dependency_help = ""
-        if pdf_available():
-            pdf_link = (f'<a class="button" href="{esc(url)}" target="_blank" rel="noopener">Open branded PDF '
+        if original or pdf_available():
+            label = "Open original PDF" if original else "Open branded PDF"
+            pdf_link = (f'<a class="button" href="{esc(url)}" target="_blank" rel="noopener">{label} '
                         '<span aria-hidden="true">↗</span><span class="visually-hidden"> (opens in a new tab)</span></a>')
             downloads = [("Download PDF", url + "&download=1"), *downloads,
                          ("Download Markdown and PDFs", package + "&pdfs=1")]
@@ -1391,7 +1437,7 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
             dependency_help = '<p class="muted">Install <code>requirements-pdf.txt</code> and restart KB Forge to enable PDFs.</p>'
         self.page("Publish article", f'''<div class="toolbar no-print">
 <a class="button secondary" href="{esc(article_url(path))}">Back to article</a>
-{pdf_link}{action_menu("Download", downloads)}</div>{dependency_help}{branded_article(self.repo, path)}''', publication=True)
+{pdf_link}{action_menu("Download", downloads)}</div>{dependency_help}{branded_article(self.repo, path, article=article)}''', publication=True)
 
 
 def main(argv=None):
@@ -1404,9 +1450,23 @@ def main(argv=None):
         from .network import main as network_main
 
         return network_main(argv[1:])
+    if argv[:1] == ["inventory-migration"]:
+        from .inventory_migration import main as inventory_migration_main
+
+        return inventory_migration_main(argv[1:])
+    if argv[:1] == ["source-catalog"]:
+        from .source_catalog import main as source_catalog_main
+
+        return source_catalog_main(argv[1:])
+    if argv[:1] == ["transfer"]:
+        from .transfer import main as transfer_main
+
+        return transfer_main(argv[1:])
     parser = argparse.ArgumentParser(
         description="Open a portable KB Forge collection.",
-        epilog="Run python -m kbforge network --help for optional read-only network access.",
+        epilog="See python -m kbforge source-catalog --help for local document search, "
+               "python -m kbforge inventory-migration --help for local migration, or "
+               "python -m kbforge network --help for optional read-only network access.",
     )
     parser.add_argument(
         "collection", nargs="?", type=Path, help="Path to the collection directory"

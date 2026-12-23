@@ -2,8 +2,9 @@
 
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from .pdf import export_pdf, pdf_available, theme_asset
-from .repository import ASSET, IMAGE_TYPES, TOKEN
+from .pdf import export_pdf, theme_asset
+from .presentation import PDF_ASSET, validate_original_file
+from .repository import ARTICLE_ASSET, IMAGE_TYPES, TOKEN
 from .svg import MAX_IMAGE_BYTES
 
 
@@ -33,8 +34,6 @@ def write_packages(repo, stream, *, article_id=None, include_pdfs=False):
     """Write reimportable Markdown folders and optional branded PDF editions."""
     if article_id is not None and not TOKEN.fullmatch(article_id):
         raise ValueError("Specify a valid article ID.")
-    if include_pdfs and not pdf_available():
-        raise ValueError("Install PDF support with python -m pip install -r requirements-pdf.txt.")
     packaged = set()
     folded_folders = {}
     paths = set()
@@ -82,11 +81,15 @@ def write_packages(repo, stream, *, article_id=None, include_pdfs=False):
             if assets.is_symlink() or (assets.exists() and not assets.is_dir()):
                 raise ValueError(f"Invalid asset directory for {folder}.")
             for asset in sorted(assets.glob('*')):
-                if not ASSET.fullmatch(asset.name):
+                if not ARTICLE_ASSET.fullmatch(asset.name):
                     continue
                 if asset.is_symlink() or not asset.is_file():
                     raise ValueError(f"Invalid package image: {asset.name}")
-                archive.writestr(f"markdown/{folder}/assets/{asset.name}", package_image(asset))
+                archive_name = f"markdown/{folder}/assets/{asset.name}"
+                if PDF_ASSET.fullmatch(asset.name):
+                    archive.write(validate_original_file(asset), archive_name)
+                else:
+                    archive.writestr(archive_name, package_image(asset))
             packaged.add(folder)
         if not packaged:
             raise ValueError("No Markdown editions found to export.")

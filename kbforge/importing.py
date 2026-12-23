@@ -21,6 +21,7 @@ from .catalog import group_values
 from .local_settings import local_process_lock
 from .renumber import LINKS, id_operation
 from .history import write_manifest
+from .presentation import MAX_ORIGINAL_PDF, PDF_ASSET
 from .repository import (
     ASSET, IMAGE_TYPES, INITIAL_BODY, LIST_FIELDS, TOKEN, atomic_text,
     load_article, markdown_nodes, pandoc, read_mapping, record_article_edit, save_article, write_json,
@@ -128,6 +129,10 @@ def portable_markdown(data):
 
 
 def asset_bytes(name, data):
+    if PDF_ASSET.fullmatch(name):
+        if not 0 < len(data) <= MAX_ORIGINAL_PDF or b"%PDF-" not in data[:1024]:
+            raise ValueError(f"Invalid original PDF: {name}.")
+        return data
     if not ASSET.fullmatch(name) or not 0 < len(data) <= MAX_IMAGE_BYTES:
         raise ValueError(f"Invalid asset name or size: {name}. Use a lowercase image filename up to 8 MiB.")
     if not IMAGE_TYPES[name.rsplit(".", 1)[1]](data):

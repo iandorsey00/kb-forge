@@ -7,13 +7,14 @@ from pathlib import Path
 from datetime import date, timedelta
 
 from .backup import backup_directory
+from .presentation import validate_presentation
 from .repository import read_mapping, validate_identifiers, write_json
 from .renumber import id_operation
 
 ADVANCED_FIELDS = ("languages", "templates", "metadata_fields", "publication_destinations",
                    "default_review_days", "missing_review_dates", "overdue_reviews", "outdated_translations",
                    "workspace_name", "accent", "navigation", "background", "brand_color", "workspace_logo",
-                   "settings_rows")
+                   "settings_rows", "source_author_as_owner")
 
 
 def suggested_review_date(repo):
@@ -49,6 +50,20 @@ def settings_mapping(key, original, rows):
             entry.pop("label", None)
         if key == "templates":
             entry["sections"] = [heading for heading in row["sections"].splitlines() if heading.strip()]
+            if "presentation" in row:
+                if row["presentation"]:
+                    entry["presentation"] = row["presentation"]
+                else:
+                    entry.pop("presentation", None)
+            for field in ("pdf_cover", "pdf_toc"):
+                if field in row:
+                    if row[field] in ("true", "false"):
+                        entry[field] = row[field] == "true"
+                    elif row[field] == "":
+                        entry.pop(field, None)
+                    else:
+                        raise ValueError(f"Choose a valid {field} setting.")
+            validate_presentation(entry)
         else:
             entry["type"] = kind = row["type"]
             value = row["default"]
@@ -96,6 +111,9 @@ def advanced_settings(repo, config, values):
             raise ValueError("Configure at least one document type with a label and a list of required headings.")
         if mapping or key in config:
             config[key] = mapping
+        if key == "templates":
+            for template in mapping.values():
+                validate_presentation(template)
     if interval := review_interval(values["default_review_days"].strip()):
         config["default_review_days"] = interval
     else:
@@ -109,6 +127,8 @@ def advanced_settings(repo, config, values):
                 "branding": {"color": "brand_color"}}
     for section, fields in sections.items():
         current = dict(config.get(section, {}))
+        if section == "workspace" and values.get("source_author_as_owner") in ("yes", "no"):
+            current["source_author_as_owner"] = values["source_author_as_owner"] == "yes"
         for key, field in fields.items():
             value = values[field].strip()
             if value and value != current.get(key) and key in ("accent", "navigation", "background", "color") and not HEX.fullmatch(value):

@@ -153,7 +153,7 @@ class Publication(BaseDocTemplate):
         width, height = self.pagesize
         if doc.page == 1 and self.theme.get("cover_pdf"):
             return
-        if doc.page == 1 and self.theme.get("cover_layout"):
+        if doc.page == 1 and self.theme.get("generated_cover", True) and self.theme.get("cover_layout"):
             self.draw_custom_cover(canvas, self.theme["cover_layout"])
             return
         margin, unit = self.margin, self.unit
@@ -176,7 +176,7 @@ class Publication(BaseDocTemplate):
         canvas.setFillColor(self.colors["muted"])
         canvas.setFont(self.font, 8 * unit)
         article_id = str(self.metadata["id"])
-        if doc.page == 1:
+        if doc.page == 1 and self.theme.get("generated_cover", True):
             style = self.styles["title"]
             title = Paragraph(
                 self.fonts.markup(str(self.metadata["title"]), style.fontWeight), style
@@ -463,7 +463,10 @@ def render_pdf(metadata, theme, blocks):
         doc.author = author
     depth = theme["toc_depth"]
     flow = make_story(doc, blocks, depth)
-    story = [Spacer(1, 1), PageBreak()]
+    story = [Spacer(1, 1), PageBreak()] if cover is not None or theme.get("generated_cover", True) else []
+    if not story:
+        style = doc.styles["title"]
+        story.append(Paragraph(fonts.markup(str(metadata["title"]), style.fontWeight), style))
     levels = max(1, depth - 1)
     if any(block.get("level", 0) in range(1, depth + 1) for block in blocks):
         toc = TableOfContents(dotsMinLevel=0)
@@ -502,6 +505,9 @@ def render_pdf(metadata, theme, blocks):
     ):
         style = ParagraphStyle("byline", parent=doc.styles["body"], keepWithNext=True)
         story.append(Paragraph(fonts.markup(byline, style.fontWeight), style))
+    if note := metadata.get("cover_note"):
+        if isinstance(note, str):
+            story.append(Paragraph(fonts.markup(note, fonts.weights["body"]), doc.styles["body"]))
     story.extend(flow or [Spacer(1, 1)])
     # Reflow until the contents entries and page numbers agree.
     doc.multiBuild(story)

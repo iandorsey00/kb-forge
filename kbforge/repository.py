@@ -11,15 +11,18 @@ from pathlib import Path
 
 from .catalog import catalog_settings
 from .diagrams import DiagramUnavailable, is_mermaid, render_mermaid
+from .presentation import PDF_ASSET, original_pdf, valid_source_date, validate_presentation
 from .svg import MAX_IMAGE_BYTES, RASTER_TYPES, read_svg, sanitize_svg
 
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 LANGUAGE = re.compile(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*")
 ASSET = re.compile(r"[a-z0-9][a-z0-9-]*\.(?:png|jpg|gif|webp|svg)")
+ARTICLE_ASSET = re.compile(rf"(?:{ASSET.pattern}|{PDF_ASSET.pattern})")
 IMAGE_TYPES = {**RASTER_TYPES, "svg": sanitize_svg}
 STATUSES = ("draft", "published", "retired")
 LIST_FIELDS = ("products", "categories", "regions", "countries", "tags")
 INITIAL_BODY = "_kbforge_initial_body_sha256"
+MIGRATION_FIELDS = {"cover_note", "original_pdf", "source_id", "source_revision_date", "legacy_title"}
 BUILTIN_FIELDS = {
     "id",
     "language",
@@ -38,6 +41,7 @@ BUILTIN_FIELDS = {
     "source_revision",
     "previous_ids",
     "cover_pdf",
+    *MIGRATION_FIELDS,
     "release_note",
     *LIST_FIELDS,
     INITIAL_BODY,
@@ -61,7 +65,7 @@ def custom_field_definitions(config):
     if not isinstance(fields, dict):
         raise ValueError("metadata_fields must be an object.")
     for name, definition in fields.items():
-        if not TOKEN.fullmatch(name) or name in BUILTIN_FIELDS:
+        if not TOKEN.fullmatch(name) or (name in BUILTIN_FIELDS and name not in MIGRATION_FIELDS):
             raise ValueError(f"Invalid or reserved custom metadata field name: {name}.")
         if not isinstance(definition, dict) or definition.keys() - {
             "type", "label", "default"
@@ -70,6 +74,8 @@ def custom_field_definitions(config):
         kind = definition.get("type")
         if not isinstance(kind, str) or kind not in CUSTOM_TYPES:
             raise ValueError(f"{name}: choose type boolean, integer, or string.")
+        if name in MIGRATION_FIELDS and kind != "string":
+            raise ValueError(f"{name}: the migration field uses text. Rename the former custom field first.")
         label = definition.get("label", name)
         if not isinstance(label, str) or not label.strip():
             raise ValueError(f"{name}: use a nonempty label.")
@@ -77,7 +83,8 @@ def custom_field_definitions(config):
             kind, definition["default"]
         ):
             raise ValueError(f"{name}: the default must match type {kind}.")
-    return fields
+    # Existing collections may already have declared these fields as custom text.
+    return {name: definition for name, definition in fields.items() if name not in MIGRATION_FIELDS}
 
 
 def atomic_text(path, content):
@@ -310,6 +317,7 @@ class Repository:
                 isinstance(section, str) for section in template["sections"]
             ):
                 raise ValueError("Template sections must be an array of strings.")
+            validate_presentation(template)
 
     def path(self, *parts):
         candidate = self.root.joinpath(*parts)
@@ -460,16 +468,20 @@ class Repository:
         raise ValueError("Too many images with that name.")
 
     def validate(self, *, only_id=None, reservations_override=None, staged=None, publication=False,
-                 render_diagrams=True, replacements=None, only_paths=None):
+                 render_diagrams=True, replacements=None, only_paths=None, staged_articles=None):
         from collections import Counter
         from urllib.parse import unquote, urlsplit
 
         articles = [(path, *replacements[path], "") if replacements and path in replacements
                     else (path, metadata, body, error) for path, metadata, body, error in self.scan()]
+        staged_articles = dict(staged_articles or {})
         if staged is not None:
-            article_folder = self.path("articles", only_id)
-            articles = [entry for entry in articles if entry[0].parent != article_folder]
-            for edition in sorted(staged.glob("*.md")):
+            staged_articles[only_id] = staged
+        if staged_articles:
+            articles = [entry for entry in articles if entry[0].parent.name not in staged_articles]
+        for article_id, incoming in staged_articles.items():
+            article_folder = self.path("articles", article_id)
+            for edition in sorted(incoming.glob("*.md")):
                 metadata, body = load_article(edition)
                 articles.append((article_folder / edition.name, metadata, body, ""))
         editions = Counter()
@@ -581,6 +593,15 @@ class Repository:
                 report("Error", path, "Set status to draft, published, or retired.")
             if type(metadata.get("revision")) is not int or metadata["revision"] < 1:
                 report("Error", path, "Set revision to a positive integer.")
+            if "source_revision_date" in metadata and not valid_source_date(metadata["source_revision_date"]):
+                report("Error", path, "Use YYYY, YYYY-MM, or YYYY-MM-DD for the source revision date.")
+            if "source_id" in metadata and (
+                not isinstance(metadata["source_id"], str) or not TOKEN.fullmatch(metadata["source_id"])
+            ):
+                report("Error", path, "Use a valid source article ID.")
+            for field in ("legacy_title", "cover_note"):
+                if field in metadata and (not isinstance(metadata[field], str) or len(metadata[field]) > 2000):
+                    report("Error", path, f"Use text of up to 2000 characters for {field}.")
             for field in ("updated_on", "review_on"):
                 value = metadata.get(field)
                 if field == "review_on" and (value is None or value == ""):
@@ -670,6 +691,12 @@ class Repository:
             )
             if template is None:
                 report("Error", path, "Set type to a configured document type.")
+            try:
+                attached = original_pdf(self, path, metadata, staged=staged_articles.get(path.parent.name))
+                if attached is not None:
+                    used_images.add(path.parent / "assets" / attached.name)
+            except (ValueError, OSError) as failure:
+                report("Error", path, str(failure))
 
             try:
                 ast = json.loads(pandoc(body, "json"))
@@ -721,12 +748,20 @@ class Repository:
                         continue
                     candidate = (path.parent / target).resolve()
                     physical = candidate
-                    if staged is not None and candidate.is_relative_to(article_folder):
-                        physical = staged / candidate.relative_to(article_folder)
+                    relative = candidate.relative_to(self.root) if candidate.is_relative_to(self.root) else None
+                    if relative is not None and len(relative.parts) >= 3 and relative.parts[0] == "articles":
+                        incoming = staged_articles.get(relative.parts[1])
+                        if incoming is not None:
+                            physical = incoming.joinpath(*relative.parts[2:])
+                    if (kind == "Link" and template and template.get("presentation") == "original-pdf"
+                            and candidate.parent == (path.parent / "assets").resolve()
+                            and candidate.name == metadata.get("original_pdf") and physical.is_file()
+                            and not Path(target).is_absolute()):
+                        continue  # The declared attachment is validated above and served by the article PDF route.
                     if (
                         not candidate.is_relative_to(self.root)
                         or not physical.is_file()
-                        or ((staged is not None or replacements and path in replacements) and (
+                        or ((path.parent.name in staged_articles or replacements and path in replacements) and (
                             parts.netloc or Path(target).is_absolute()
                             or candidate.parent.parent != self.path("articles")
                                 and candidate.parent != path.parent / "assets"

@@ -22,13 +22,16 @@ from .svg import MAX_IMAGE_BYTES
 from .pdf import IMAGE_SUFFIXES, export_pdf, pdf_available, pdf_filename, pdf_theme, theme_asset
 from .fonts import font_notices, web_fonts
 from .palette import css, paper_palette, workspace_palette
+from .presentation import original_mode, original_pages, original_pdf, presentation
 from .site_api import API_VERSION, CATALOG_PATH, write_catalog, write_document
 from .repository import (
+    ARTICLE_ASSET,
     ASSET,
     LIST_FIELDS,
     article_author,
     image_width,
     load_article,
+    inline_text,
     pandoc,
 )
 
@@ -74,7 +77,8 @@ def svg_url(data):
     return "data:image/svg+xml;base64," + base64.b64encode(data).decode("ascii")
 
 
-def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False, staged=None):
+def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False, staged=None,
+                hide_generated_captions=False, attachment_name=None, attachment_url=None):
     """Rewrite local links and images at the AST level before generating HTML."""
     ast = json.loads(pandoc(body, "json"))
 
@@ -153,6 +157,12 @@ def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False
                     raise ValueError
                 elif relative:
                     candidate = (path.parent / relative).resolve()
+                    if (attachment_name and candidate.name == attachment_name
+                            and candidate.parent == (path.parent / "assets").resolve()):
+                        if not attachment_url:
+                            raise ValueError
+                        content[-1][0] = attachment_url
+                        return {"t": kind, "c": rewrite(content)}
                     if (
                         not candidate.is_relative_to(repo.path("articles").resolve())
                         or candidate.parent.parent != repo.path("articles").resolve()
@@ -179,7 +189,19 @@ def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False
             return {"t": kind, "c": rendered}
         return {key: rewrite(child) for key, child in value.items()}
 
-    ast["blocks"] = rewrite(ast["blocks"])
+    blocks = ast["blocks"]
+    if hide_generated_captions:
+        filtered = []
+        for index, block in enumerate(blocks):
+            previous = blocks[index - 1] if index else {}
+            if (block["t"] in ("Para", "Plain") and previous.get("t") in ("Para", "Plain")
+                    and any(node["t"] == "Image" for node in previous["c"])
+                    and re.fullmatch(r"(?:figure|image|page|图|第)\s*[0-9]+(?:\s*页)?[.:]?",
+                                     inline_text(block["c"]).strip(), re.I)):
+                continue
+            filtered.append(block)
+        blocks = filtered
+    ast["blocks"] = rewrite(blocks)
     try:
         rendered = subprocess.run(
             ["pandoc", "--sandbox", "--from=json", "--to=html5", "--wrap=none"],
@@ -199,10 +221,35 @@ def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False
     )
 
 
-def branded_article(repo, path, link_for=article_url, *, article=None, rendered=None, document_detail=""):
+def original_document(repo, path, metadata, link):
+    if not original_mode(repo, metadata):
+        return ""
+    chinese = path.stem.lower().startswith("zh")
+    title = "原始 PDF" if chinese else "Original PDF"
+    download = f'<a href="{esc(link)}">{title}</a>' if link else ""
+    try:
+        pages, count = original_pages(original_pdf(repo, path, metadata))
+    except (ValueError, OSError) as error:
+        return f'<section class="original-document"><h2>{title}</h2><p>{download}</p><p>{esc(error)}</p></section>'
+    items = []
+    for number, page in enumerate(pages, 1):
+        encoded = base64.b64encode(page).decode("ascii")
+        label = f"原始 PDF 第 {number} 页" if chinese else f"Original PDF page {number}"
+        items.append(f'<figure class="original-page" data-image-viewer>'
+                     f'<img src="data:image/png;base64,{encoded}" alt="{label}" loading="lazy"></figure>')
+    note = f"<p>{len(pages)} / {count}</p>" if len(pages) < count else ""
+    return f'<section class="original-document"><h2>{title}</h2><p>{download}</p>{note}{"".join(items)}</section>'
+
+
+def branded_article(repo, path, link_for=article_url, *, article=None, rendered=None, document_detail="",
+                    original_link=None):
     metadata, body = article if article is not None else load_article(path)
+    mode = presentation(repo, metadata).get("presentation", "article")
+    attachment = article_url(path, "pdf") if original_link is None else original_link
     if rendered is None:
-        rendered = render_body(repo, path, body, link_for)
+        rendered = render_body(repo, path, body, link_for, hide_generated_captions=mode != "article",
+                               attachment_name=metadata.get("original_pdf") if mode == "original-pdf" else None,
+                               attachment_url=attachment)
     brand = repo.config["branding"]
     article_style = css(paper_palette(brand))
     logo = ""
@@ -252,9 +299,9 @@ def branded_article(repo, path, link_for=article_url, *, article=None, rendered=
         related_html = (
             f"<aside><strong>{label}</strong> · " + " · ".join(related) + "</aside>"
         )
-    theme = pdf_theme(repo, metadata)
+    theme = pdf_theme(repo, metadata) if mode == "article" else {}
     settings = repo.config.get("publishing", {})
-    if "html_cover_image" in settings:
+    if mode == "article" and "html_cover_image" in settings:
         image = settings["html_cover_image"]
         if image is None:
             theme.pop("cover_image", None)
@@ -267,14 +314,21 @@ def branded_article(repo, path, link_for=article_url, *, article=None, rendered=
             if key in theme
             else ""
         )
-    return f'''<article class="publication" style="{esc(article_style)}" lang="{esc(metadata.get("language", ""))}">
+    note = (f'<p class="cover-note">{esc(metadata["cover_note"])}</p>' if metadata.get("cover_note") else "")
+    source_date = ""
+    if value := metadata.get("source_revision_date"):
+        label = "源文档修订日期：" if chinese else "Source revision date: "
+        source_date = f'<p class="document-control">{label}{esc(value)}</p>'
+    original = original_document(repo, path, metadata, attachment)
+    compact = " publication-compact" if mode != "article" else ""
+    return f'''<article class="publication{compact}" style="{esc(article_style)}" lang="{esc(metadata.get("language", ""))}">
 {pictures["header_image"]}<header>{logo}<div>{esc(brand["name"])}</div>
 <h1>{esc(metadata.get("title", path.parent.name))}</h1>
 <p>{esc(metadata.get("description", ""))}</p>
 <div class="document-control">{esc(metadata.get("id", ""))} ·
 {labels[0]} {esc(metadata.get("revision", ""))} · {labels[1]} {esc(metadata.get("updated_on", ""))} ·
-{labels[2]}{status_separator}{esc(status)}</div>{byline}{document_detail}</header>
-{pictures["cover_image"]}{rendered}
+{labels[2]}{status_separator}{esc(status)}</div>{byline}{source_date}{document_detail}{note}</header>
+{pictures["cover_image"]}{original}{rendered}
 {related_html}{pictures["footer_image"]}</article>'''
 
 
@@ -301,8 +355,6 @@ def new_export_folder(repo, destination):
 
 def export_pdfs(repo, destination):
     """Write a flat folder of branded PDFs for published editions."""
-    if not pdf_available():
-        raise ValueError("Install PDF support with python -m pip install -r requirements-pdf.txt.")
     editions = list(published_articles(repo, strict=True))
     if not editions:
         raise ValueError("There are no published articles to export.")
@@ -353,7 +405,7 @@ def site_editions(repo, include_pdfs, *, strict=False):
             fingerprints = []
             for asset in sorted(asset_folder.glob("*")):
                 if (
-                    ASSET.fullmatch(asset.name)
+                    ARTICLE_ASSET.fullmatch(asset.name)
                     and asset.is_file()
                     and not asset.is_symlink()
                 ):
@@ -425,9 +477,14 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
             else None
         )
 
+    viewer_script = Path(__file__).with_name("image-viewer.js").read_text(encoding="utf-8")
+    viewer_hash = base64.b64encode(sha256(viewer_script.encode("utf-8")).digest()).decode("ascii")
+
     def page(title, content, language, stylesheet="style.css", homepage=False):
-        script_policy = f"; script-src 'sha256-{script_hash}'" if homepage else ""
-        script = f"<script>{search_script}</script>" if homepage else ""
+        scripts = ((search_script, script_hash) if homepage else
+                   (viewer_script, viewer_hash) if "data-image-viewer" in content else None)
+        script_policy = f"; script-src 'sha256-{scripts[1]}'" if scripts else ""
+        script = f"<script>{scripts[0]}</script>" if scripts else ""
         layout = "reader-home" if homepage else "reader-article"
         api_link = (
             f'<link rel="alternate" type="application/json" href="{CATALOG_PATH}">'
@@ -444,7 +501,7 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
 <title>{esc(title)}</title><link rel="stylesheet" href="{esc(stylesheet)}">{fonts_link}{api_link}
 </head><body class="reader-site" style="{esc(site_style)}"><main class="{layout}">{content}</main>{script}</body></html>"""
 
-    if published and include_pdfs and not pdf_available():
+    if include_pdfs and not pdf_available() and any(not original_mode(repo, load_article(path)[0]) for path in published):
         raise ValueError(
             "Install PDF support with python -m pip install -r requirements-pdf.txt "
             "or use --html-only."
@@ -497,9 +554,15 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
             def article_link(other):
                 return link_for(other, article_folder)
 
-            body_html = render_body(repo, path, body, article_link, strict_diagrams=True)
+            mode = presentation(repo, metadata).get("presentation", "article")
+            attachment = quote(pdf_path.name) if "pdf" in edition else ""
+            body_html = render_body(repo, path, body, article_link, strict_diagrams=True,
+                                    hide_generated_captions=mode != "article",
+                                    attachment_name=metadata.get("original_pdf") if mode == "original-pdf" else None,
+                                    attachment_url=attachment)
             article_html = branded_article(
-                repo, path, article_link, article=article, rendered=body_html
+                repo, path, article_link, article=article, rendered=body_html,
+                original_link=attachment,
             )
             if include_api:
                 readable = SearchText()

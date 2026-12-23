@@ -7,6 +7,7 @@
 ## 本机转换工具
 
 - 对于有可选中文本的 PDF，请在工作区主机上安装 Poppler 的 `pdfinfo`、`pdftotext` 和 `pdfimages`，并确保这些命令在 PATH 中可用。
+- 安装 `requirements-pdf.txt` 以检查 PDF 绘图操作。图形检查未完成时，请对照原件后再确认。
 - 对于扫描页，请另行安装 Poppler 的 `pdftoppm` 和 Tesseract，以及所需的英语（`eng`）或简体中文（`chi_sim`）识别模型。对于中英混合扫描件，可以先选简体中文，再分别核对两种语言。如果识别模型位于自定义目录，请为工作区进程设置 `TESSDATA_PREFIX`，并用 `tesseract --list-langs` 检查已安装的语言包。
 - 安装这些工具和模型后，可离线迁移 PDF。应用不会下载语言包。这些工具是 KB Forge 的可选依赖，与发布 PDF 的依赖分开。
 

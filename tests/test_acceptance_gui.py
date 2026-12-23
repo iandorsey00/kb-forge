@@ -131,10 +131,11 @@ class AcceptanceGUITest(unittest.TestCase):
             ("/api/attach?task=collections", b"<svg/onload=alert(1)>", {}, 400),
             ("/api/navigate", {"task": "../outside"}, {}, 400),
         ]:
-            with self.subTest(route=route, kwargs=kwargs), self.assertRaises(HTTPError) as error:
-                self.call(route, data, **kwargs)
-            self.assertEqual(error.exception.code, expected)
-            error.exception.close()
+            with self.subTest(route=route, kwargs=kwargs):
+                with self.assertRaises(HTTPError) as error:
+                    self.call(route, data, **kwargs)
+                with error.exception:
+                    self.assertEqual(error.exception.code, expected)
         self.assertFalse((self.output / "artifacts").exists())
 
     def test_report_cannot_resume_with_different_fixtures(self):

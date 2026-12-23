@@ -45,6 +45,19 @@ def setting_rows(kind, data, label):
         if kind == "templates":
             headings = "\n".join(values.get("sections", []))
             control += f'<label>Required headings, one per line<textarea data-setting-field="sections">{esc(headings)}</textarea></label>'
+            for field, title, choices in (
+                ("presentation", "Presentation", (("", "Article"), ("compact", "Compact reference"),
+                                                    ("original-pdf", "Original PDF"))),
+                ("pdf_cover", "Generated PDF cover", (("", "Template default"), ("true", "On"), ("false", "Off"))),
+                ("pdf_toc", "Generated PDF contents", (("", "Template default"), ("true", "On"), ("false", "Off"))),
+            ):
+                current = values.get(field, "")
+                current = str(current).lower() if isinstance(current, bool) else current
+                if field == "presentation" and current == "article":
+                    current = ""
+                options = "".join(f'<option value="{tag}"{" selected" if current == tag else ""}>{label}</option>'
+                                  for tag, label in choices)
+                control += f'<label>{title}<select data-setting-field="{field}">{options}</select></label>'
         elif kind == "metadata_fields":
             options = "".join(f'<option value="{tag}"{" selected" if values.get("type") == tag else ""}>{title}</option>'
                               for tag, title in (("string", "Text"), ("integer", "Whole number"), ("boolean", "Yes or no")))
@@ -89,6 +102,10 @@ def advanced_fields(repo, config, opened):
 {text_field("languages", "Language tags, separated by commas", ", ".join(config["languages"]))}
 <h3>Document types</h3><p>Required headings are checked when articles are validated. Existing articles refer to the type’s key.</p>
 {setting_rows("templates", config.get("templates", {}), "document type")}
+<label>Owner for reviewed source drafts<select name="source_author_as_owner">
+<option value="no"{"" if brand.get("source_author_as_owner") else " selected"}>Enter an owner</option>
+<option value="yes"{" selected" if brand.get("source_author_as_owner") else ""}>Use the credited author when owner is blank</option>
+</select></label>
 <h3>Custom fields</h3><p>Choose the extra information authors can record on an article.</p>
 {setting_rows("metadata_fields", config.get("metadata_fields", {}), "custom field")}</details>
 <details><summary>Publication checks and destinations</summary><div class="grid">{"".join(policy_fields)}</div>
@@ -189,7 +206,7 @@ class CollectionPages:
         label = self.update_label()
         available = ' class="update-available"' if label == "Update app…" else ""
         self.page("Settings", f"""<h1>Settings</h1>
-<div class="workspace-grid">{local}<section class="panel"><h2>Application</h2>
+<div class="workspace-grid">{local}{self.source_profiles_settings_panel()}<section class="panel"><h2>Application</h2>
 <p><a href="/updates" id="updates-link" aria-live="polite"{available}>{esc(label)}</a></p></section></div>""")
 
     def restore_start(self):

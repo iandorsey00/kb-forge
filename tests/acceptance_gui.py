@@ -4,6 +4,7 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -22,6 +23,7 @@ TASKS = {key: {"id": key, "name": title, "route": route, "instructions": instruc
          for key, title, route, instructions, expected in WALKTHROUGHS}
 RATINGS = ("PASS", "NEEDS IMPROVEMENT", "FAIL", "SKIP")
 MAX_IMAGE = 16 * 1024 * 1024
+MAX_JSON_REQUEST = 65536
 CAPTURE_TIMEOUT = 45
 IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 
@@ -305,10 +307,24 @@ class BrowserHandler(BaseHTTPRequestHandler):
     def json(self, value, code=200):
         self.send(json.dumps(value, ensure_ascii=False).encode("utf-8"), code=code)
 
+    def reject(self, message, *, post):
+        # Windows can reset the connection on close if a rejected POST body is still unread.
+        lengths = self.headers.get_all("Content-Length", [])
+        if (post and len(lengths) == 1 and re.fullmatch(r"[0-9]{1,5}", lengths[0])
+                and int(lengths[0]) <= MAX_JSON_REQUEST):
+            timeout = self.connection.gettimeout()
+            self.connection.settimeout(1)
+            try:
+                with suppress(OSError):
+                    self.rfile.read(int(lengths[0]))
+            finally:
+                self.connection.settimeout(timeout)
+        self.json({"error": message}, 403)
+
     def handle_request(self, *, post=False):
         host = f"127.0.0.1:{self.server.server_port}"
         if self.headers.get_all("Host") != [host]:
-            self.json({"error": "Unexpected host."}, 403)
+            self.reject("Unexpected host.", post=post)
             return
         url = urlsplit(self.path)
         assets = {"/": ("index.html", "text/html"), "/ui.css": ("ui.css", "text/css"),
@@ -319,7 +335,7 @@ class BrowserHandler(BaseHTTPRequestHandler):
             return
         if (not secrets.compare_digest(self.headers.get("X-KB-Acceptance", "").encode(), self.token.encode())
                 or post and self.headers.get_all("Origin") != [f"http://{host}"]):
-            self.json({"error": "Open the session URL printed by the runner."}, 403)
+            self.reject("Open the session URL printed by the runner.", post=post)
             return
         try:
             query = parse_qs(url.query)
@@ -351,7 +367,7 @@ class BrowserHandler(BaseHTTPRequestHandler):
 
     def write(self, path, args):
         size = int(self.headers.get("Content-Length", "-1"))
-        if size < 0 or size > (MAX_IMAGE if path == "/api/attach" else 65536):
+        if size < 0 or size > (MAX_IMAGE if path == "/api/attach" else MAX_JSON_REQUEST):
             raise ValueError("The request exceeds the upload limit.")
         data = self.rfile.read(size)
         if path == "/api/capture":

@@ -7,7 +7,8 @@ from importlib.util import find_spec
 from io import BytesIO
 
 from .diagrams import diagram_png, is_mermaid, render_mermaid, render_svg
-from .repository import image_width, load_article, pandoc
+from .presentation import original_pdf, presentation
+from .repository import image_width, inline_text, load_article, pandoc
 from .fonts import code_font, publication_fonts
 from .palette import paper_palette
 from urllib.parse import unquote, urlsplit
@@ -284,6 +285,9 @@ def pdf_available():
 
 
 def export_pdf(repo, path, *, article=None):
+    metadata, body = article if article is not None else load_article(path)
+    if asset := original_pdf(repo, path, metadata):
+        return asset.read_bytes()
     if not pdf_available():
         raise ValueError(
             "Install PDF support with python -m pip install -r requirements-pdf.txt."
@@ -293,8 +297,12 @@ def export_pdf(repo, path, *, article=None):
 
     from .pdf_renderer import render_pdf
 
-    metadata, body = article if article is not None else load_article(path)
     theme = pdf_theme(repo, metadata)
+    style = presentation(repo, metadata)
+    compact = style.get("presentation") == "compact"
+    theme["generated_cover"] = style.get("pdf_cover", not compact)
+    if not style.get("pdf_toc", not compact):
+        theme["toc_depth"] = 0
     theme['palette'] = paper_palette(repo.config['branding'])
     if repo.config["branding"].get("logo"):
         theme["logo"] = str(
@@ -320,10 +328,36 @@ def export_pdf(repo, path, *, article=None):
     if not theme.get("cover_pdf"):
         theme["cover_layout"] = cover_layout(settings)
     theme["organization"] = repo.config["branding"].get("name", "")
-    blocks = list(pdf_blocks(repo, path, json.loads(pandoc(body, "json"))["blocks"]))
+    source_blocks = json.loads(pandoc(body, "json"))["blocks"]
+    if theme["toc_depth"]:
+        source_blocks = without_inline_contents(source_blocks, theme["toc_depth"])
+    blocks = list(pdf_blocks(repo, path, source_blocks))
     try:
         return render_pdf(metadata, theme, blocks)
     except LayoutError as error:
         raise ValueError(
             "Page layout failed. Check for content too large to fit."
         ) from error
+
+
+def without_inline_contents(blocks, depth):
+    """Remove a contents navigation list when the PDF can generate its own."""
+    for index, block in enumerate(blocks[:-1]):
+        if block["t"] != "Header" or inline_text(block["c"][2]).strip().casefold() not in {
+            "contents", "table of contents", "目录",
+        }:
+            continue
+        entries = blocks[index + 1]
+        if entries["t"] == "BulletList":
+            items = entries["c"]
+        elif entries["t"] == "OrderedList":
+            items = entries["c"][1]
+        else:
+            continue
+        if (items and all(len(item) == 1 and item[0]["t"] in ("Plain", "Para")
+                          and len(item[0]["c"]) == 1 and item[0]["c"][0]["t"] == "Link"
+                          and item[0]["c"][0]["c"][-1][0].startswith("#") for item in items)
+                and any(node["t"] == "Header" and 1 <= node["c"][0] <= depth
+                        for node in blocks[index + 2:])):
+            return blocks[:index] + blocks[index + 2:]
+    return blocks

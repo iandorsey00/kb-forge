@@ -572,3 +572,20 @@ nav.site:not(:has(.workspace-search)) {grid-template-columns:minmax(0,1fr) max-c
 #settings-preview table {table-layout:fixed}
 #settings-preview thead th:first-child {width:46%}
 #settings-preview thead th:not(:first-child) {width:27%}
+
+.source-results { display:grid; gap:.75rem; }
+.source-results h2 { font-size:1.125rem; }
+.source-text { white-space:pre-wrap; overflow-wrap:anywhere; max-height:32rem; overflow:auto; }
+.source-preview { max-width:100%; height:auto; border:1px solid var(--line); }
+.source-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap:.75rem; }
+.source-filters select { min-width:0; max-width:100%; }
+.source-assignment { display:flex; flex-wrap:wrap; align-items:end; gap:.75rem; margin-block:1rem; }
+
+.publication-compact > header { margin-block-end: 1rem; }
+.cover-note { white-space: pre-wrap; }
+.original-page { margin: 1rem 0; }
+.drawing-tools { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-end: .5rem; }
+.drawing-viewport { overflow: auto; max-height: 75vh; border: 1px solid var(--line, #ccc); }
+.drawing-viewport img { display: block; width: 100%; max-width: none; height: auto; }
+.drawing-hand { cursor: grab; touch-action: none; }
+.drawing-hand:active { cursor: grabbing; }
