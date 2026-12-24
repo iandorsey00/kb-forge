@@ -654,7 +654,7 @@ def install_import(repo, source, *, expected=None, expected_destination=None, se
     """Revalidate inside the collection writer lock and roll back failed installations."""
     with (guard_import(repo, confirmation) as operation,
           id_operation(repo, owner="kbforge-docx:" + operation if operation else ""),
-          collection_staging(repo.path("articles"), ".import-") as directory):
+          collection_staging(repo.path("registry"), ".import-") as directory):
         staged = directory / "article"
         if verify_input:
             verify_input()
