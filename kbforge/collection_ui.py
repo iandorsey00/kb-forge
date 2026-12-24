@@ -14,7 +14,7 @@ from .collection_restore import checked_backup, destination_path, restore_collec
 from .collection_settings import (ADVANCED_FIELDS, apply_settings, collection_settings,
                                   config_fingerprint, settings_findings)
 from .palette import HEX
-from .pdf import IMAGE_SUFFIXES
+from .pdf import DEFAULT_PAPER, IMAGE_SUFFIXES, PAPER_SIZES
 from .publishing import esc
 from .workspace_ui import checkbox, display_date
 
@@ -52,7 +52,7 @@ def setting_rows(kind, data, label):
                 ("pdf_toc", "Generated PDF contents", (("", "Template default"), ("true", "On"), ("false", "Off"))),
                 ("html_toc", "Automatic HTML contents", (("", "Template default"), ("true", "On"), ("false", "Off"))),
                 ("replace_static_contents", "Replace an authored link-only contents list",
-                 (("", "Keep existing contents"), ("true", "Replace in HTML"), ("false", "Keep existing contents"))),
+                 (("", "Template default"), ("true", "Replace in HTML"), ("false", "Keep existing contents"))),
             ):
                 current = values.get(field, "")
                 current = str(current).lower() if isinstance(current, bool) else current
@@ -84,8 +84,15 @@ def color_field(key, label, value, fallback):
             f'data-color-for="{key}" aria-label="Pick {esc(label.lower())}" hidden></div>')
 
 
-def advanced_fields(repo, config, opened):
+def appearance_choice(key, label, current, choices):
+    options = "".join(
+        f'<option value="{value}"{" selected" if value == current else ""}>{title}</option>'
+        for value, title in choices
+    )
+    return f'<label>{label}<select name="{key}">{options}</select></label>'
 
+
+def advanced_fields(repo, config, opened):
     policy = config.get("publication_policy", {})
     policy_fields = []
     for key, label in (("missing_review_dates", "Missing review dates"), ("overdue_reviews", "Overdue reviews"),
@@ -94,6 +101,8 @@ def advanced_fields(repo, config, opened):
                           for value, title in (("", "Default warning"), ("warn", "Warn"), ("block", "Block publication")))
         policy_fields.append(f'<label>{label}<select name="{key}">{choices}</select></label>')
     brand = config.get("workspace", {})
+    publishing = config.get("publishing", {})
+    visibility = (("show", "Show name"), ("hide", "Show logo only"))
     logo = brand.get("logo", "")
     images = {path.name for path in repo.path("branding").glob("*")
               if path.is_file() and not path.is_symlink() and path.suffix.lower() in IMAGE_SUFFIXES}
@@ -118,6 +127,10 @@ def advanced_fields(repo, config, opened):
 <p>Leave a color blank to inherit the theme default.</p><div class="grid">
 {text_field("workspace_name", "Workspace display name", brand.get("name", ""))}
 <label>Workspace logo<select name="workspace_logo">{logo_options}</select></label>
+{appearance_choice("workspace_show_name", "Workspace name with logo", "show" if brand.get("show_name", True) else "hide", visibility)}
+{appearance_choice("article_show_name", "Collection name with article logo", "show" if config["branding"].get("show_name", True) else "hide", visibility)}
+{appearance_choice("pdf_paper", "PDF paper size", publishing.get("paper", DEFAULT_PAPER), ((size, size) for size in PAPER_SIZES))}
+{appearance_choice("pdf_layout", "PDF layout", publishing.get("pdf_layout", "standard"), (("standard", "Standard"), ("centered-tiles", "Centered artwork")))}
 {color_field("brand_color", "Publication color", config["branding"].get("color", ""), "#245450")}
 {color_field("accent", "Workspace accent", brand.get("accent", ""), "#245450")}
 {color_field("navigation", "Workspace navigation color", brand.get("navigation", ""), "#243741")}
@@ -130,6 +143,7 @@ SETTINGS_LABELS = {
     "interval_hours": "Interval in hours", "default_review_days": "Suggested review interval in days",
     "languages": "Supported languages", "templates": "Document types", "metadata_fields": "Custom fields",
     "publication_policy": "Publication checks", "publication_destinations": "Publication destinations",
+    "publishing": "PDF publishing", "paper": "Paper size", "pdf_layout": "Page layout", "show_name": "Show name with logo",
 }
 SETTINGS_IMPACT = {
     "branding": "Collection identity updates in the workspace. Published copies reflect branding changes after the next release.",
@@ -142,6 +156,7 @@ SETTINGS_IMPACT = {
     "publication_policy": "These rules take effect the next time you check whether a release can be published.",
     "publication_destinations": "Future publications use the selected folders. Existing releases remain at their previous locations.",
     "workspace": "These changes affect the workspace and future published sites.",
+    "publishing": "New PDF exports use these settings.",
 }
 
 
@@ -374,7 +389,8 @@ class CollectionPages:
 {text_field("directory", "Backup directory", backup.get("directory", ""))}
 {text_field("hours", "Interval in hours", backup.get("interval_hours", ""), type="number", min="1")}</details>
 {advanced_fields(self.repo, proposed, action == "preview" and any(proposed.get(key) != config.get(key)
-  for key in ("languages", "templates", "metadata_fields", "publication_policy", "publication_destinations", "workspace", "default_review_days")))}
+  for key in ("languages", "templates", "metadata_fields", "publication_policy", "publication_destinations",
+              "workspace", "branding", "publishing", "default_review_days")))}
 <button name="action" value="preview">Preview settings</button></form></section>"""
         self.page("Collection settings", f"""<h1>Collection settings</h1>{saved}
 <div class="{'workspace-grid' if review else 'collection-settings-layout'}">{form}{review}</div>

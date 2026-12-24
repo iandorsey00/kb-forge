@@ -27,6 +27,7 @@ FONT_LOCK = Lock()
 CJK = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\U00020000-\U000323af]")
 SYMBOLS_FONT = Path(__file__).with_name("resources") / "NotoSansSymbols2-Regular.ttf"
 SYMBOLS_FONTS = (Path(__file__).with_name("resources") / "NotoSansSymbols-Regular.ttf", SYMBOLS_FONT)
+MISSING_GLYPH = "□"
 
 
 def instance_coordinates(axes, weight, italic):
@@ -103,7 +104,7 @@ class DocumentFonts:
         self.sources = {}
         self.faces = {}
         self.matches = {}
-        self.missing = set()
+        self.missing_glyphs = set()
         self.code_path = theme.get("code_font")
         self.system_cjk = next(
             (path for path in default_cjk_paths() if path.is_file()), None
@@ -154,7 +155,8 @@ class DocumentFonts:
             return self.face({"regular": self.code_path}, 400, False)
         return "Courier"
 
-    def match(self, character, weight, italic, *, code=False):
+    def glyph(self, character, weight, italic=False, *, code=False):
+        """Return the font name and character to use for rendering."""
         key = character, weight, italic, code
         if key in self.matches:
             return self.matches[key]
@@ -168,8 +170,8 @@ class DocumentFonts:
             return ord(character) in font.face.charToGlyph
 
         if code and covers(name := self.code_face()):
-            self.matches[key] = name
-            return name
+            self.matches[key] = (name, character)
+            return self.matches[key]
         name = self.primary_face(weight, italic)
         if not covers(name):
             fallback = [*self.preferred_fallbacks]
@@ -181,17 +183,16 @@ class DocumentFonts:
                 if covers(name):
                     break
             else:
-                self.missing.add(key)
-                name = "Courier" if code else "Helvetica"
-        self.matches[key] = name
-        return name
+                self.missing_glyphs.add(character)
+                name = self.face({"regular": SYMBOLS_FONT}, weight, italic)
+                character = MISSING_GLYPH
+        self.matches[key] = (name, character)
+        return self.matches[key]
 
     def segments(self, text, weight, italic=False, *, code=False):
-        for font, letters in groupby(
-            text, lambda char: self.match(char, weight, italic, code=code)
-        ):
-            yield font, "".join(f"[U+{ord(char):04X}]" if (char, weight, italic, code) in self.missing else char
-                                for char in letters)
+        glyphs = (self.glyph(char, weight, italic, code=code) for char in text)
+        for font, letters in groupby(glyphs, lambda glyph: glyph[0]):
+            yield font, "".join(char for _, char in letters)
 
     def markup(self, text, weight, italic=False, *, code=False):
         return "".join(

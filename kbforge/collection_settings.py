@@ -14,7 +14,8 @@ from .renumber import id_operation
 ADVANCED_FIELDS = ("languages", "templates", "metadata_fields", "publication_destinations",
                    "default_review_days", "missing_review_dates", "overdue_reviews", "outdated_translations",
                    "workspace_name", "accent", "navigation", "background", "brand_color", "workspace_logo",
-                   "settings_rows", "source_author_as_owner")
+                   "settings_rows", "source_author_as_owner", "workspace_show_name", "article_show_name",
+                   "pdf_paper", "pdf_layout")
 
 
 def suggested_review_date(repo):
@@ -86,7 +87,7 @@ def settings_mapping(key, original, rows):
 
 def advanced_settings(repo, config, values):
     from .palette import HEX
-    from .pdf import IMAGE_SUFFIXES, theme_asset
+    from .pdf import DEFAULT_PAPER, IMAGE_SUFFIXES, PAPER_SIZES, PDF_LAYOUTS, theme_asset
     from .publication import POLICY, publication_policy
     from .site_release import destination_for
 
@@ -129,6 +130,13 @@ def advanced_settings(repo, config, values):
         current = dict(config.get(section, {}))
         if section == "workspace" and values.get("source_author_as_owner") in ("yes", "no"):
             current["source_author_as_owner"] = values["source_author_as_owner"] == "yes"
+        visibility = values.get("workspace_show_name" if section == "workspace" else "article_show_name", "")
+        if visibility not in ("", "show", "hide"):
+            raise ValueError("Choose a valid name display setting.")
+        if visibility == "hide":
+            current["show_name"] = False
+        elif visibility == "show":
+            current.pop("show_name", None)
         for key, field in fields.items():
             value = values[field].strip()
             if value and value != current.get(key) and key in ("accent", "navigation", "background", "color") and not HEX.fullmatch(value):
@@ -143,6 +151,15 @@ def advanced_settings(repo, config, values):
                 current.pop(key, None)
         if current or section in config:
             config[section] = current
+    publishing = dict(config.get("publishing", {}))
+    for key, allowed, default in (("paper", PAPER_SIZES, DEFAULT_PAPER), ("pdf_layout", PDF_LAYOUTS, "standard")):
+        value = values.get("pdf_paper" if key == "paper" else key, "")
+        if value and value not in allowed:
+            raise ValueError(f"Choose a valid publishing {key.replace('_', ' ')}.")
+        if value and value != publishing.get(key, default):
+            publishing[key] = value
+    if publishing or "publishing" in config:
+        config["publishing"] = publishing
     candidate = copy(repo)
     candidate.config = config
     candidate.validate_config()

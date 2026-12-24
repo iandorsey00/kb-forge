@@ -9,7 +9,7 @@ import shutil
 import tempfile
 import threading
 import unittest
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode
 from types import SimpleNamespace
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -18,7 +18,7 @@ from kbforge.app import Handler, main
 from kbforge.migrate import migrate_articles
 from kbforge.package import export_packages, import_package
 from kbforge.pdf import pdf_available
-from kbforge.publishing import export_html
+from kbforge.publishing import branded_article, export_html
 from kbforge.renumber import renumber
 from kbforge.repository import (
     Repository,
@@ -38,6 +38,96 @@ class WorkflowTest(unittest.TestCase):
         self.root = Path(temporary.name) / "collection"
         shutil.copytree(EXAMPLE, self.root)
         self.repo = Repository(self.root)
+
+    def test_web_contents_follow_article_headings(self):
+        article = self.repo.article_path("FIELD-000001", "en-US")
+        metadata, _ = load_article(article)
+        body = (
+            "## Table of Contents\n\n- [Old section](#old-section)\n\n"
+            "## Setup\n\nFirst section.\n\n"
+            "## Setup\n\nSecond section.\n\n"
+            "## [Network & storage](https://example.com)\n\n"
+            "### Extra detail\n\nFurther instructions.\n"
+        )
+        save_article(article, metadata, body)
+        source = article.read_bytes()
+        chinese = self.repo.article_path("FIELD-000001", "zh-CN")
+        zh_metadata, _ = load_article(chinese)
+        save_article(chinese, zh_metadata, "## 网络配置\n\n配置步骤。\n")
+
+        output = self.root.parent / "html"
+        export_html(self.repo, output, include_pdfs=False)
+        for language, path in (("en-US", article), ("zh-CN", chinese)):
+            static = output / "articles" / "FIELD-000001" / f"{language}.html"
+            for html in (branded_article(self.repo, path), static.read_text(encoding="utf-8")):
+                navigation = re.search(r'<nav class="publication-contents".*?</nav>', html)[0]
+                self.assertNotIn("Old section", html)
+                if language == "en-US":
+                    self.assertIn('href="#setup">Setup</a>', navigation)
+                    self.assertIn('href="#setup-1">Setup</a>', navigation)
+                    self.assertIn('>Network &amp; storage</a>', navigation)
+                    self.assertIn('id="setup-1"', html)
+                    self.assertNotIn("Extra detail", navigation)
+                    self.assertIn("Extra detail", html)
+                else:
+                    self.assertIn('aria-label="目录"', navigation)
+                    self.assertIn('href="#%E7%BD%91%E7%BB%9C%E9%85%8D%E7%BD%AE"', navigation)
+                    self.assertIn('id="网络配置"', html)
+        self.assertEqual(article.read_bytes(), source)
+
+        self.repo.config.setdefault("publishing", {})["toc_depth"] = 0
+        html = branded_article(self.repo, article)
+        self.assertNotIn("publication-contents", html)
+        self.assertIn("Old section", html)
+
+    def test_catalog_paginates_filtered_editions_and_keeps_view(self):
+        metadata, body = load_article(self.repo.article_path("FIELD-000001", "en-US"))
+        for number in range(20, 48):
+            key = f"FIELD-{number:06d}"
+            article = self.repo.article_path(key, "en-US")
+            article.parent.mkdir()
+            save_article(article, {**metadata, "id": key, "title": f"Pagination fixture {number}"}, body)
+        pages = []
+        handler = SimpleNamespace(repo=self.repo, form_token=lambda: "",
+                                  page=lambda title, html: pages.append(html))
+        filters = {"q": "pagination fixture", "group": "language", "sort": "number-desc",
+                   "columns": "owner", "view": "table"}
+        Handler.catalog(handler, filters)
+        self.assertIn("1–25 of 28 editions", pages[0])
+        self.assertEqual(pages[0].count('class="catalog-select"'), 25)
+        self.assertIn("Pagination fixture 47", pages[0])
+        self.assertNotIn("Pagination fixture 20", pages[0])
+        link = re.search(r'href="/catalog\?([^"]+)" rel="next"', pages[0])[1].replace("&amp;", "&")
+        params = {key: item[0] for key, item in parse_qs(link).items()}
+        self.assertEqual(params, {**filters, "page": "2"})
+        Handler.catalog(handler, {**params, "page": "88"})
+        self.assertIn("26–28 of 28 editions", pages[1])
+        self.assertIn("Page 2 of 2", pages[1])
+        self.assertIn('aria-current="page" aria-label="Page 2"', pages[1])
+        self.assertIn('aria-label="Page 1"', pages[1])
+        jump = pages[1].split('class="catalog-page-jump"', 1)[1].split("</form>", 1)[0]
+        self.assertIn('type="number" min="1" max="2"', jump)
+        for key, value in filters.items():
+            self.assertIn(f'type="hidden" name="{key}" value="{value}"', jump)
+        self.assertIn("Pagination fixture 20", pages[1])
+        self.assertEqual(pages[1].count('class="catalog-select"'), 3)
+
+    def test_article_logo_can_replace_visible_name_and_details_remain_labeled(self):
+        path = self.repo.article_path("FIELD-000001", "en-US")
+        metadata, body = load_article(path)
+        metadata.update(author="Fictional author", source_revision_date="2025-03-14")
+        brand = self.repo.config["branding"]
+        brand.update(name="Fictional & Co.", logo="northshore-mark.png", show_name=False)
+        article = branded_article(self.repo, path, article=(metadata, body))
+        self.assertIn('alt="Fictional &amp; Co."', article)
+        self.assertNotIn("<div>Fictional &amp; Co.</div>", article)
+        self.assertIn("<dt>Author</dt><dd>Fictional author</dd>", article)
+        self.assertIn("<dt>Source revision date</dt><dd>2025-03-14</dd>", article)
+        self.assertIn("<dt>Article number</dt><dd>FIELD-000001</dd>", article)
+
+        del brand["logo"]
+        article = branded_article(self.repo, path, article=(metadata, body))
+        self.assertIn("<div>Fictional &amp; Co.</div>", article)
 
     def test_invalid_custom_metadata_definitions(self):
         for name, definition in (

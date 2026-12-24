@@ -42,10 +42,10 @@ class FontTest(unittest.TestCase):
                 code_font="SourceCodePro-Regular.ttf",
                 font_licenses=["Inter-OFL.txt", "SourceCodePro-OFL.txt"],
             )
-            # A one-character TrueType fixture keeps this check independent of system fonts.
+            # A tiny TrueType fixture keeps this check independent of system fonts.
             builder = FontBuilder(1000, isTTF=True)
             builder.setupGlyphOrder([".notdef", "han"])
-            builder.setupCharacterMap({ord("汉"): "han"})
+            builder.setupCharacterMap({ord("汉"): "han", 0xF0D8: "han"})
             box = TTGlyphPen(None)
             box.moveTo((100, 100))
             box.lineTo((700, 100))
@@ -122,7 +122,10 @@ class FontTest(unittest.TestCase):
                 ).primary_face(700),
             )
             self.assertNotEqual(fonts.primary_face(500), fonts.primary_face(600))
-            self.assertIn("[U+1F4A1]", fonts.markup("💡", 400))
+            face, character = fonts.glyph("\uf0d8", 400)
+            self.assertIn("FixtureCJK", face)
+            self.assertEqual(character, "\uf0d8")
+            self.assertFalse(fonts.missing_glyphs)
             bad = root / "bad.ttf"
             bad.write_bytes(b"not a font")
             with self.assertRaisesRegex(ValueError, "Cannot use font bad.ttf"):

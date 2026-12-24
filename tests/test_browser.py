@@ -261,6 +261,9 @@ class BrowserTest(unittest.TestCase):
         save_article(path, {**metadata, "type": "drawing", "original_pdf": "original.pdf", "cover_note": "虚构说明"},
                      "This is a fictional reference.")
         self.workspace("/article?id=FIELD-000001&language=zh-CN", "!!document.querySelector('.drawing-tools')")
+        self.assertEqual(self.js("""document.querySelector('[aria-label="Article actions"] a[href*="download=1"]').textContent"""),
+                         "Original PDF")
+        self.assertFalse(self.js("!!document.querySelector('.original-document a[href^=\"/pdf\"]')"))
         self.click(".drawing-tools button:nth-child(3)")
         self.assertGreater(self.js("document.querySelector('.drawing-viewport').scrollWidth"),
                            self.js("document.querySelector('.drawing-viewport').clientWidth"))
@@ -277,7 +280,11 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(self.js("document.querySelector('.drawing-viewport').scrollLeft"), 0)
         self.js("""document.querySelector('.drawing-viewport').dispatchEvent(new KeyboardEvent('keydown', {key:'+'}))""")
         self.assertEqual(self.js("document.querySelector('.drawing-viewport img').style.width"), "125%")
-        with urlopen(self.base + "/pdf?id=FIELD-000001&language=zh-CN", timeout=10) as stream:
+        self.workspace("/publish?id=FIELD-000001&language=zh-CN",
+                       """document.querySelector('.toolbar a[href*="download=1"]')?.textContent === 'Original PDF'""")
+        self.assertFalse(self.js("!!document.querySelector('.original-document a[href^=\"/pdf\"]')"))
+        with urlopen(self.base + "/pdf?id=FIELD-000001&language=zh-CN&download=1", timeout=10) as stream:
+            self.assertTrue(stream.headers["Content-Disposition"].startswith("attachment"))
             self.assertEqual(stream.read(), original)
 
     def input(self, selector, value):
@@ -492,13 +499,13 @@ class BrowserTest(unittest.TestCase):
             target.writestr(folder, b"")
             target.writestr(folder + "manifest.json", source.read("manifest.json"))
             target.writestr(folder + markdown, original + b"\nBrowser-reviewed fictional guidance.\n")
-        self.workspace("/revision-proposals", "document.body.textContent.includes('Awaiting ZIP')")
+        self.workspace("/revision-proposals", "document.body?.textContent.includes('Awaiting ZIP')")
         self.click('.history-timeline a[href*="batch="]')
         self.wait(lambda: self.js("!!document.querySelector('#proposal-zip')"), "the saved export batch")
         field = self.cdp("Runtime.evaluate", expression="document.querySelector('#proposal-zip')")["result"]["objectId"]
         self.cdp("DOM.setFileInputFiles", objectId=field, files=[str(revised)])
         self.click("form[data-import-upload] button")
-        self.wait(lambda: self.js("document.body.textContent.includes('Pending review')"), "the staged proposal")
+        self.wait(lambda: self.js("document.body?.textContent.includes('Pending review')"), "the staged proposal")
         self.click('.history-timeline a[href*="article="]')
         self.wait(lambda: self.js("document.querySelector('.proposal-diff')?.textContent.includes('Browser-reviewed fictional guidance')"),
                   "the Markdown diff")
@@ -514,7 +521,7 @@ class BrowserTest(unittest.TestCase):
         self.wait(lambda: self.js("document.querySelector('[role=status]')?.textContent === 'Approved'"), "the renewed approval")
         self.assertEqual(article.read_bytes(), original)
         self.click('a[href*="batch="]:not([href*="article="])')
-        self.wait(lambda: self.js("document.body.textContent.includes('Apply 1 approved article')"), "the approved batch")
+        self.wait(lambda: self.js("document.body?.textContent.includes('Apply 1 approved article')"), "the approved batch")
         self.click('form:has(input[name=action][value="apply"]) button')
         self.wait(lambda: self.js("document.querySelector('.history-timeline .status-chip')?.textContent === 'Applied'"),
                   "the applied revision")
@@ -975,11 +982,24 @@ class BrowserTest(unittest.TestCase):
             path.parent.mkdir()
             save_article(path, {**template, "id": key, "status": "draft",
                          "title": f"合成测试文章 {number}：测试很长的标题 " + "长标题" * 30}, body)
-        self.workspace("/catalog?group=none", "document.querySelectorAll('.result-row').length >= 100")
-        self.click('nav[aria-label="Catalog pages"] a')
-        self.wait(lambda: self.js("location.search.includes('page=2') && document.querySelectorAll('.result-row').length < 100"),
-                  "second catalog page")
-        self.workspace("/catalog?group=none", "document.querySelectorAll('.result-row').length >= 100")
+        self.workspace("/catalog?group=none",
+                       "document.readyState === 'complete' && document.querySelectorAll('.result-row').length === 25")
+        self.click(".catalog-select")
+        self.click('.catalog-pagination a[rel="next"]')
+        self.wait(lambda: self.js("location.search.includes('page=2') && document.querySelector('#bulk-selection [role=status]')?.textContent === '1 selected'"),
+                  "second page retains the previous selection")
+        self.click(".catalog-select")
+        self.assertEqual(self.js("new FormData(document.querySelector('#bulk-selection')).getAll('edition').length"), 2)
+        self.click('.catalog-pagination a[rel="prev"]')
+        self.wait(lambda: self.js("location.search.includes('page=1') && document.querySelector('.catalog-select')?.checked"),
+                  "first-page checkbox stays selected")
+        self.click('.catalog-pagination a[aria-label="Page 3"]')
+        self.wait(lambda: self.js("location.search.includes('page=3') && document.querySelector('.catalog-pagination [aria-current=page]')?.textContent === '3'"),
+                  "numbered page link")
+        self.js("document.querySelector('.catalog-page-jump input[name=page]').value = '1'")
+        self.click('.catalog-page-jump button')
+        self.wait(lambda: self.js("location.search.includes('page=1') && location.search.includes('group=none') && document.querySelector('.catalog-select')?.checked"),
+                  "direct page jump preserves filters and selection")
         self.capture_artifact("catalog-desktop")
         self.cdp("Emulation.setDeviceMetricsOverride", width=420, height=860, deviceScaleFactor=1, mobile=False)
         self.assertTrue(self.js("document.documentElement.scrollWidth <= innerWidth"))

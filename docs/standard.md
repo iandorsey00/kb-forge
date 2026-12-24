@@ -44,6 +44,8 @@ A template specifies the required second-level Markdown headings. Heading names 
 
 The workspace and published site open grouped by category. To change the default or consolidate category names, merge an optional top-level `catalog` object into `kbforge.yaml`.
 
+The workspace Catalog shows 25 language editions per page. Search, filters, and sorting apply across the collection. Grouping applies within each results page. Use the numbered links or **Go to page** to move within the current results. With browser storage available, selections for bulk editing and Markdown export can span pages in the same filtered view.
+
 ```json
 {
   "catalog": {
@@ -177,14 +179,17 @@ The optional `publishing` object in `kbforge.yaml` describes the output, using o
 | `publishing.cover_image` | Artwork for the generated cover, which also shows the article title, ID, revision, and update date |
 | `publishing.html_cover_image` | Optional artwork for the browser article view and static HTML export. Omit to reuse `cover_image`, or set to `null` to hide cover artwork in HTML. The PDF cover uses its own settings. |
 | `publishing.header_image`, `publishing.footer_image` | Optional page artwork, repeated in paginated PDF output and shown once each in HTML |
-| `publishing.paper` | `A4` (default) or `Letter` |
+| `publishing.paper` | `Letter` (default) or `A4` |
+| `publishing.pdf_layout` | `standard` (default) or `centered-tiles` for a centered cover panel and labels inside the page-edge bands |
 | `publishing.body_font_size` | Paginated PDF body size in points, 8 to 18. Default is 11. |
-| `publishing.toc_depth` | Deepest Markdown heading level included in the linked PDF contents, from 0 (off) to 6. Default is 2. |
+| `publishing.toc_depth` | Deepest Markdown heading level included in linked article contents in HTML and branded PDFs, from 0 (off) to 6. Default is 2. |
 | Article `cover_pdf` | Optional filename in `branding/`. The first page replaces the generated cover and sets the paper dimensions. Use a single-page, unrotated PDF with a zero-origin media box. |
 
-The HTML view displays the collection artwork and an HTML title block. To see an imported PDF cover and the paginated contents, open the branded PDF from **Publish**. PDF interior pages use the collection logo and artwork with the document ID, revision, update date, and page number. The renderer shades blockquote text and keeps headings with the start of their content where space permits. Third-party renderers can use the same metadata and files.
+The HTML view displays the collection artwork and an HTML title block. For standard articles, the web view and static HTML export generate section links from the Markdown headings. When generating contents, KB Forge suppresses recognized contents lists, including local link lists and entries that match document headings. To remove these lists from Markdown sources, open **Revision proposals → Preview contents cleanup**, review the proposed deletions, and apply the approved revisions. To see the cover and paginated contents, open the branded PDF from **Publish**. For PDF references, choose **Download → Original PDF** from the article or Publish screen. PDF interior pages use the collection logo and artwork with the document ID, revision, update date, and page number. The renderer shades blockquote text and keeps headings with the start of their content where space permits. Third-party renderers can use the same metadata and files.
 
 ### Workspace branding and fonts
+
+In **Settings → Collection settings → Advanced settings → Workspace and publication appearance**, choose Letter or A4, select the standard or centered artwork PDF layout, and control the labels beside logos independently. Set `branding.show_name` to `false` to hide the collection name in the HTML article header when it has a logo. Set `workspace.show_name` to `false` to hide the workspace name beside the navigation logo. Both settings default to showing the name. The text label is displayed when no logo is configured.
 
 The optional `workspace` object controls the KB Forge interface and the exported site's outer layout. Set `name`, an optional `logo` filename under `branding/`, and `accent`, `navigation`, and `background` as six-digit hex colors. Exported homepages and article navigation use the workspace name and logo when set, with the collection name and logo as defaults. The workspace derives text, focus, controls, surfaces, and table colors from the configured palette for light and dark backgrounds. The `branding` and `publishing` settings control the article itself. Previews, saved articles, published HTML, and branded PDFs derive their light-paper heading and table palette from the collection branding color. Explicit artwork remains as designed.
 
@@ -219,7 +224,7 @@ Add the settings you need to `kbforge.yaml`. This example uses all three familie
 
 - `fonts.regular` is required when defining a family. For static families, optionally provide separate `bold`, `italic`, and `bold_italic` filenames. For a variable family, the upright and italic files can supply their respective weights. An upright file with an `ital` or `slnt` axis can supply a slanted face when a separate italic file is absent.
 - `font_weights` is optional. Defaults are 400 for body and captions, and 700 for headings. Each accepts an integer from 1 to 1000. Markdown strong emphasis requests at least 700, emphasis requests italic, and nested emphasis combines them. Variable faces use the requested weight within the supported `wght` range. PDFs pin other axes at their defaults, except `ital` and `slnt` when selecting style. Static PDF families choose the closest configured weight in the requested style, then use upright if no italic face is available.
-- `font_fallbacks` maps a language tag or `default` to a filename or another family object. KB Forge tries the primary face first, then matching language fallbacks, the default, and other configured fallbacks. The PDF renderer can also try a system CJK font for missing Chinese glyphs. It then tries the bundled Noto Sans Symbols 2 as a final fallback, including for ☐, ☑, ☒, and ✓. This fallback needs no collection settings and embeds the glyphs used in the PDF. It reports the missing character if no font covers it. [Upstream release](https://github.com/notofonts/symbols/releases/tag/NotoSansSymbols2-v2.008) · [SIL OFL 1.1](../kbforge/resources/NotoSansSymbols2-OFL.txt)
+- `font_fallbacks` maps a language tag or `default` to a filename or another family object. KB Forge tries the primary face first, then matching language fallbacks, the default, and other configured fallbacks. The PDF renderer can also try a system CJK font for missing Chinese glyphs. It then tries the bundled Noto Sans Symbols and Noto Sans Symbols 2, including for ☐, ☑, ☒, and ✓. If no font covers a character, the generated PDF shows a hollow square (□) and KB Forge logs the affected Unicode code points. The source Markdown retains the original characters. [Noto Sans Symbols license](../kbforge/resources/NotoSansSymbols-OFL.txt) · [Noto Sans Symbols 2 license](../kbforge/resources/NotoSansSymbols2-OFL.txt)
 - `code_font` is optional and accepts a TrueType `.ttf` filename. Choose a monospace font for fenced PDF code and for inline and fenced code in HTML, including fences labeled `text`. HTML defaults to a system monospace font. PDF code defaults to Courier and uses the publication family or its fallbacks for additional glyphs.
 - The interactive viewer and exported HTML use local TrueType `.ttf` files with CSS weight ranges. Exported sites include referenced font assets and license notices for offline use. PDFs use FontTools to instantiate variable TrueType faces in memory and embed the glyphs they use. TrueType-outline collections (`.ttc`, first face) are supported in PDF. CFF and CFF2 OpenType outlines are unsupported by this font pipeline.
 - `publishing.font` remains supported as a single face. PDF precedence is `publishing.fonts`, then `publishing.font`, then the absolute path in `KBFORGE_PDF_FONT`, then the built-in fonts. The environment setting applies only to PDFs. Existing collections require no configuration migration.
@@ -239,10 +244,10 @@ Set `publishing.cover_layout` in `kbforge.yaml` to place elements on the generat
 ```
 
 - Use `image` with `logo`, `cover_image`, `header_image`, or `footer_image`. Images retain their proportions. Unconfigured images are skipped.
-- Use `field` with `title`, `id`, `revision`, `updated_on`, `owner`, `author`, `status`, `language`, or `organization`. The `revision` field displays a localized label such as **Revision 7**. Use `text` for literal text. Optional text settings are `size` in points (default 12), `bold` (default false), and a six-digit hex `color` (default `#202020`).
+- Use `field` with `title`, `id`, `revision`, `updated_on`, `owner`, `author`, `status`, `language`, `organization`, or `cover_note`. The `revision` field displays a localized label such as **Revision 7**. Use `text` for literal text. Optional text settings are `size` in points (default 12), `bold` (default false), and a six-digit hex `color` (default `#202020`).
 - Alignment is `left`, `center`, or `right`. Elements start at the top of their boxes and are drawn in list order. Export reports text that exceeds its box.
 
-A custom layout draws only the specified elements on the cover. Omit it to use the built-in cover. An article's `cover_pdf` takes precedence. The layout travels with a theme ZIP. Restart KB Forge after changing collection settings, then use **Open branded PDF** to preview the cover.
+The built-in cover places the cover note below the title, artwork, and article details. A custom layout can position the note with a `cover_note` box. Without that box, KB Forge fits the layout above the note. If the article uses an imported cover or has the generated cover disabled, the note appears at the start of the body. The layout travels with a theme ZIP. Restart KB Forge after changing collection settings, then use **Open branded PDF** to preview the cover.
 
 ### Deliberate ID migration
 

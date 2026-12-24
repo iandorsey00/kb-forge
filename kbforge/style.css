@@ -84,7 +84,15 @@ pre { padding:.8rem; white-space:pre-wrap; }
 }
 .publication .logo { max-height:45px; max-width:160px; display:block; margin-bottom:.5rem; }
 .publication h2 { color:var(--brand); margin-top:1.6rem; }
+.publication-contents { margin-block:1.3rem; padding:1rem; background:var(--quote); }
+.publication-contents ul { margin-block:.4rem 0; }
 .document-control { font-size:.85rem; color:var(--muted); }
+.publication-details {
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));
+  gap:.7rem 1.25rem;margin:1rem 0 .25rem
+}
+.publication-details dt {color:var(--muted)}
+.publication-details dd {margin:.12rem 0 0;color:var(--ink);font-weight:600;overflow-wrap:anywhere}
 .publication aside { border-top:1px solid var(--line); margin-top:2rem; padding-top:.75rem; }
 /* Keep regular browser printing readable. PDF publication uses its own renderer. */
 @page {
@@ -476,6 +484,16 @@ button:disabled { cursor:not-allowed; opacity:.6; }
 .results-heading {display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap;margin-bottom:.4rem}
 .results-heading p,.results-heading form {margin:0}
 .results-heading [role=status] {font-size:.88rem;color:var(--muted)}
+.catalog-pagination,.catalog-page-links,.catalog-page-jump {
+  display:flex;align-items:center;justify-content:center;gap:.45rem;flex-wrap:wrap
+}
+.catalog-pagination {gap:.65rem 1rem;margin-block:1rem}
+.catalog-page-links a,.catalog-page-links [aria-current] {
+  display:inline-flex;align-items:center;justify-content:center;min-width:2rem;min-height:2rem;padding-inline:.25rem
+}
+.catalog-page-links [aria-current] {background:var(--quote);color:var(--ink);border-radius:.3rem;font-weight:700}
+.catalog-page-jump label {display:flex;align-items:center;gap:.45rem;margin:0}
+.catalog-page-jump input {width:4.5rem}
 .catalog-lines {display:block;border:1px solid var(--line);border-radius:.55rem;background:var(--surface);overflow:hidden}
 .catalog-lines .result-row {display:flex;gap:.55rem;align-items:start;padding:.6rem .8rem}
 .catalog-lines .result-row+.result-row {border-top:1px solid var(--line)}

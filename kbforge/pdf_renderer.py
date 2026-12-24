@@ -1,6 +1,7 @@
 """Render the portable page theme with ReportLab and pypdf."""
 
 from io import BytesIO
+import logging
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PdfReadError
@@ -14,6 +15,7 @@ from reportlab.platypus import (
     BaseDocTemplate,
     Frame,
     Image,
+    KeepInFrame,
     LongTable,
     PageBreak,
     PageTemplate,
@@ -28,6 +30,10 @@ from .palette import paper_palette
 from .pdf_fonts import DocumentFonts
 from .repository import article_author
 
+
+LOG = logging.getLogger(__name__)
+
+
 class Publication(BaseDocTemplate):
     def __init__(self, stream, size, metadata, theme, fonts, chinese):
         super().__init__(
@@ -35,6 +41,8 @@ class Publication(BaseDocTemplate):
         )
         self.metadata = metadata
         self.theme = theme
+        note = metadata.get("cover_note")
+        self.cover_note = note.strip() if isinstance(note, str) else ""
         self.colors = {key: HexColor(value) for key, value in (theme.get("palette") or paper_palette({})).items() if value.startswith("#")}
         self.chinese = chinese
         width, height = size
@@ -149,12 +157,133 @@ class Publication(BaseDocTemplate):
                 )
             paragraph.drawOn(canvas, x, top - text_height)
 
+    def cover_note_box(self, canvas, maximum):
+        style = self.styles["body"]
+        paragraph = Paragraph(self.fonts.markup(self.cover_note, style.fontWeight), style)
+        box = KeepInFrame(self.measure, maximum, [paragraph], mode="shrink")
+        _, height = box.wrapOn(canvas, self.measure, maximum)
+        return box, height
+
+    def draw_tile_bands(self, canvas):
+        width, height = self.pagesize
+        maximum = height * .09
+        header = self.artwork(canvas, "header_image", 0, height, width, maximum)
+        if "footer_image" not in self.theme:
+            return header, 0
+        image = ImageReader(self.theme["footer_image"])
+        image_width, image_height = image.getSize()
+        bottom = min(maximum, width * image_height / image_width)
+        footer = self.artwork(canvas, "footer_image", 0, bottom, width, maximum)
+        return header, footer
+
+    def draw_tile_cover(self, canvas, header, footer):
+        width, height = self.pagesize
+        center = height / 2
+        logo_top = height - header - 3.5 * self.unit
+        logo_height = self.artwork(canvas, "logo", self.margin, logo_top,
+                                   64 * self.unit, 14 * self.unit)
+        style = self.styles["title"]
+        title = Paragraph(self.fonts.markup(str(self.metadata["title"]), style.fontWeight), style)
+        title_top = min(height * .86, logo_top - logo_height - 12 * self.unit)
+        title_box = KeepInFrame(self.measure, height * .21, [title], mode="shrink")
+        _, title_height = title_box.wrapOn(canvas, self.measure, height * .21)
+        title_bottom = title_top - title_height
+        title_box.drawOn(canvas, self.margin, title_bottom)
+
+        note = None
+        note_height = 0
+        if self.cover_note:
+            note_style = ParagraphStyle("tile cover note", parent=self.styles["body"],
+                                        fontSize=7.4 * self.unit, leading=10.5 * self.unit,
+                                        textColor=self.colors["muted"])
+            label = "备注" if self.chinese else "Note"
+            heading_weight = self.fonts.weights["heading"]
+            gap = "\u00a0\u00a0"
+            prefix = ((label, heading_weight), (gap, note_style.fontWeight))
+            indent = sum(
+                pdfmetrics.stringWidth(part, font, note_style.fontSize)
+                for text, weight in prefix
+                for font, part in self.fonts.segments(text, weight)
+            )
+            note_style.leftIndent = indent
+            note_style.firstLineIndent = -indent
+            message = "".join(self.fonts.markup(text, weight) for text, weight in prefix)
+            message += self.fonts.markup(self.cover_note, note_style.fontWeight)
+            note = KeepInFrame(self.measure, height * .14, [Paragraph(message, note_style)], mode="shrink")
+            _, note_height = note.wrapOn(canvas, self.measure, height * .14)
+        art_room = min(height * .43, 2 * (title_bottom - center - 12 * self.unit),
+                       2 * (center - footer - 39 * self.unit - note_height))
+        art_height = 0
+        if "cover_image" in self.theme and art_room > 0:
+            iw, ih = ImageReader(self.theme["cover_image"]).getSize()
+            scale = min(self.measure / iw, art_room / ih)
+            art_height = ih * scale
+            self.artwork(canvas, "cover_image", (width - iw * scale) / 2,
+                         center + art_height / 2, iw * scale, art_height)
+        label_y = center - art_height / 2 - 12 * self.unit
+        canvas.setFillColor(self.colors["muted"])
+        self.draw_label(canvas, self.margin, label_y, self.tile_document_details(cover=True),
+                        size=7.4 * self.unit)
+        if self.metadata.get("status") == "draft":
+            self.draw_label(canvas, width - self.margin, label_y, "草稿" if self.chinese else "Draft",
+                            right=True, size=7.4 * self.unit)
+        if note is not None:
+            note.drawOn(canvas, self.margin, label_y - 10 * self.unit - note_height)
+
+    def tile_document_details(self, *, cover=False):
+        parts = [str(self.metadata["id"])] if cover else []
+        if revision := self.metadata.get("revision"):
+            parts.append(f"修订版 {revision}" if self.chinese else f"Rev. {revision}")
+        if updated := self.metadata.get("updated_on"):
+            parts.append(f"更新于 {updated}" if self.chinese else f"Updated {updated}")
+        return "  ·  ".join(parts)
+
+    def draw_tile_interior(self, canvas, doc, header, footer):
+        width, height = self.pagesize
+        header = header or height * .07
+        footer = footer or height * .07
+        logo_top = height - header / 2 + 5 * self.unit
+        self.artwork(canvas, "logo", self.margin, logo_top, 64 * self.unit, 14 * self.unit)
+        canvas.setFillColor(self.colors["muted"])
+        right = width - self.margin
+        head_y = height - header / 2 - 2.6 * self.unit
+        foot_y = footer / 2 - 2.4 * self.unit
+        self.draw_label(canvas, right, head_y, str(self.metadata["id"]), right=True,
+                        size=7.3 * self.unit)
+        self.draw_label(canvas, self.margin, foot_y, self.tile_document_details(), size=6.7 * self.unit)
+        page = f"第 {doc.page} 页" if self.chinese else f"Page {doc.page}"
+        self.draw_label(canvas, right, foot_y, page, right=True, size=6.7 * self.unit)
+        canvas.setStrokeColor(HexColor("#dcdde0"))
+        canvas.setLineWidth(.5)
+        for position in (height - header, footer):
+            canvas.line(0, position, width, position)
+
     def draw_page(self, canvas, doc):
         width, height = self.pagesize
         if doc.page == 1 and self.theme.get("cover_pdf"):
             return
-        if doc.page == 1 and self.theme.get("generated_cover", True) and self.theme.get("cover_layout"):
-            self.draw_custom_cover(canvas, self.theme["cover_layout"])
+        generated_cover = doc.page == 1 and self.theme.get("generated_cover", True)
+        layout = self.theme.get("cover_layout")
+        if generated_cover and layout:
+            if self.cover_note and not any(box.get("field") == "cover_note" for box in layout):
+                note, note_height = self.cover_note_box(canvas, height * 0.35)
+                bottom = height * 0.08
+                scale = 1 - (bottom + note_height + 15 * self.unit) / height
+                canvas.saveState()
+                canvas.translate(width * (1 - scale) / 2, height * (1 - scale))
+                canvas.scale(scale, scale)
+                self.draw_custom_cover(canvas, layout)
+                canvas.restoreState()
+                note.drawOn(canvas, self.margin, bottom)
+            else:
+                self.draw_custom_cover(canvas, layout)
+            return
+        if self.theme.get("pdf_layout") == "centered-tiles":
+            header, footer = self.draw_tile_bands(canvas)
+            if generated_cover:
+                self.draw_tile_cover(canvas, header, footer)
+            else:
+                self.draw_tile_interior(canvas, doc, header, footer)
             return
         margin, unit = self.margin, self.unit
         self.artwork(canvas, "header_image", 0, height, width, height * 0.055)
@@ -176,7 +305,7 @@ class Publication(BaseDocTemplate):
         canvas.setFillColor(self.colors["muted"])
         canvas.setFont(self.font, 8 * unit)
         article_id = str(self.metadata["id"])
-        if doc.page == 1 and self.theme.get("generated_cover", True):
+        if generated_cover:
             style = self.styles["title"]
             title = Paragraph(
                 self.fonts.markup(str(self.metadata["title"]), style.fontWeight), style
@@ -184,17 +313,21 @@ class Publication(BaseDocTemplate):
             _, title_height = title.wrap(self.measure, height)
             top = height * 0.86 - title_height
             title.drawOn(canvas, margin, top)
-            art_height = self.artwork(
-                canvas,
-                "cover_image",
-                margin,
-                top - 14 * unit,
-                self.measure,
-                height * 0.43,
+            art_limit = height * 0.43
+            if self.cover_note:
+                note_space = max(unit, min(height * 0.35, top - height * 0.10 - 46 * unit))
+                note, note_height = self.cover_note_box(canvas, note_space)
+                art_limit = min(art_limit, top - height * 0.10 - 46 * unit - note_height)
+            art_height = (
+                self.artwork(canvas, "cover_image", margin, top - 14 * unit, self.measure, art_limit)
+                if art_limit > 0 else 0
             )
+            label_y = top - art_height - 32 * unit
             self.draw_label(
-                canvas, margin, top - art_height - 32 * unit, "  |  ".join(filter(None, (article_id, detail)))
+                canvas, margin, label_y, "  |  ".join(filter(None, (article_id, detail)))
             )
+            if self.cover_note:
+                note.drawOn(canvas, margin, label_y - 14 * unit - note_height)
             return
         canvas.drawRightString(width - margin, height * 0.933, article_id)
         canvas.setStrokeColor(self.colors["line"])
@@ -205,8 +338,9 @@ class Publication(BaseDocTemplate):
         page = f"第 {doc.page} 页" if self.chinese else f"Page {doc.page}"
         self.draw_label(canvas, width - margin, height * 0.064, page, right=True)
 
-    def draw_label(self, canvas, x, y, text, *, right=False):
-        size = 8 * self.unit
+    def draw_label(self, canvas, x, y, text, *, right=False, size=None):
+        if size is None:
+            size = 8 * self.unit
         segments = [
             (font, part, pdfmetrics.stringWidth(part, font, size))
             for font, part in self.fonts.segments(text, self.fonts.weights["body"])
@@ -308,13 +442,15 @@ def make_story(doc, blocks, depth):
             available = doc.measure - inset - (padding if quoted else 0)
             width = block.get("width")
             body_style = doc.styles["body"]
+            bullet_font = body_style.fontName
+            if marker in TASK_MARKERS:
+                bullet_font, marker = doc.fonts.glyph(marker, body_style.fontWeight)
             image = ArticleImage(
                 block["image"],
                 inset,
                 (marker, gutter) if marker else None,
                 body_style,
-                doc.fonts.match(marker, body_style.fontWeight, False)
-                if marker in TASK_MARKERS else body_style.fontName,
+                bullet_font,
             )
             if width is None:
                 height = doc.pagesize[1] * 0.6 if block.get("diagram") else 150 * doc.unit
@@ -352,11 +488,13 @@ def make_story(doc, blocks, depth):
         style = doc.styles[key]
         if indent or quoted:
             inset = indent + (12 * doc.unit if quoted else 0)
+            bullet_font = style.fontName
+            if marker in TASK_MARKERS:
+                bullet_font, marker = doc.fonts.glyph(marker, style.fontWeight)
             style = ParagraphStyle(
                 "indented",
                 parent=style,
-                bulletFontName=doc.fonts.match(marker, style.fontWeight, False)
-                if marker in TASK_MARKERS else style.fontName,
+                bulletFontName=bullet_font,
                 bulletFontSize=style.fontSize,
                 bulletIndent=inset - gutter,
                 leftIndent=inset,
@@ -386,8 +524,8 @@ def make_story(doc, blocks, depth):
             for original in text.expandtabs(4).split("\n"):
                 line, used = [], 0
                 for char in original:
-                    font = doc.fonts.match(char, 400, False, code=True)
-                    size = pdfmetrics.stringWidth(char, font, style.fontSize)
+                    font, rendered = doc.fonts.glyph(char, 400, code=True)
+                    size = pdfmetrics.stringWidth(rendered, font, style.fontSize)
                     if line and used + size > width:
                         lines.append("".join(line))
                         line, used = [], 0
@@ -467,12 +605,6 @@ def render_pdf(metadata, theme, blocks):
     if not story:
         style = doc.styles["title"]
         story.append(Paragraph(fonts.markup(str(metadata["title"]), style.fontWeight), style))
-    note = metadata.get("cover_note")
-    if isinstance(note, str) and note and not (
-        cover is None and theme.get("generated_cover", True)
-        and any(box.get("field") == "cover_note" for box in theme.get("cover_layout") or [])
-    ):
-        story.append(Paragraph(fonts.markup(note, fonts.weights["body"]), doc.styles["body"]))
     levels = max(1, depth - 1)
     if any(block.get("level", 0) in range(1, depth + 1) for block in blocks):
         toc = TableOfContents(dotsMinLevel=0)
@@ -511,13 +643,22 @@ def render_pdf(metadata, theme, blocks):
     ):
         style = ParagraphStyle("byline", parent=doc.styles["body"], keepWithNext=True)
         story.append(Paragraph(fonts.markup(byline, style.fontWeight), style))
+    if doc.cover_note and (cover is not None or not theme.get("generated_cover", True)):
+        story.append(Paragraph(fonts.markup(doc.cover_note, fonts.weights["body"]), doc.styles["body"]))
     story.extend(flow or [Spacer(1, 1)])
     # Reflow until the contents entries and page numbers agree.
     doc.multiBuild(story)
-    if cover is None:
-        return stream.getvalue()
-    writer = PdfWriter(clone_from=BytesIO(stream.getvalue()))
-    writer.pages[0].merge_page(cover)
-    result = BytesIO()
-    writer.write(result)
-    return result.getvalue()
+    if cover is not None:
+        stream.seek(0)
+        writer = PdfWriter(clone_from=stream)
+        writer.pages[0].merge_page(cover)
+        stream = BytesIO()
+        writer.write(stream)
+    if fonts.missing_glyphs:
+        LOG.warning(
+            "PDF for %s (%s) used hollow squares for unsupported glyphs: %s",
+            metadata.get("id", ""),
+            metadata.get("language", ""),
+            ", ".join(f"U+{ord(char):04X}" for char in sorted(fonts.missing_glyphs)),
+        )
+    return stream.getvalue()

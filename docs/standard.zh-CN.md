@@ -44,6 +44,8 @@
 
 工作区和发布站点默认按类别分组。可在 `kbforge.yaml` 中合并可选的顶层 `catalog` 对象，以更改默认分组或合并类别名称的不同写法。
 
+工作区的 **Catalog**（目录）每页显示 25 个语言版本。搜索、筛选和排序适用于整个知识库，分组在每个结果页内进行。浏览器存储可用时，可以在同一筛选视图中跨页选择要批量编辑或导出 Markdown 的版本。
+
 ```json
 {
   "catalog": {
@@ -177,14 +179,17 @@ KB Forge 通过本地文件系统上的独占锁分配编号。编号已分配�
 | `publishing.cover_image` | 自动生成封面时使用的图案。封面还会显示标题、编号、修订号和更新日期。 |
 | `publishing.html_cover_image` | 浏览器文章视图和静态 HTML 导出的可选封面图。省略时沿用 `cover_image`；设为 `null` 可在 HTML 中隐藏封面图。PDF 封面使用独立设置。 |
 | `publishing.header_image`、`publishing.footer_image` | 在分页 PDF 中重复显示的可选页眉、页脚图片，在 HTML 中各显示一次 |
-| `publishing.paper` | `A4`（默认）或 `Letter` |
+| `publishing.paper` | `Letter`（默认）或 `A4` |
+| `publishing.pdf_layout` | `standard`（默认）或 `centered-tiles`，后者将封面图居中并把页眉和页脚文字放在图案内 |
 | `publishing.body_font_size` | 分页 PDF 的正文字号，单位为磅，范围为 8 至 18，默认为 11 |
-| `publishing.toc_depth` | PDF 可点击目录所包含的 Markdown 最深标题级别，范围为 0（关闭）至 6，默认为 2 |
+| `publishing.toc_depth` | HTML 和品牌 PDF 中可点击目录所包含的 Markdown 最深标题级别，范围为 0（关闭）至 6，默认为 2 |
 | 文章的 `cover_pdf` | `branding/` 中的可选 PDF 文件名。第一页替换自动生成的封面并确定纸张尺寸。请使用未旋转且页面坐标原点为零的单页 PDF。 |
 
-HTML 页面显示品牌图片和 HTML 标题区。在 **Publish**（发布）中打开品牌 PDF，即可查看导入的 PDF 封面和带页码的目录。PDF 内页使用知识库标识和图片，并显示文档编号、修订号、更新日期及页码。渲染器会为引用文字添加底色，并在空间允许时让标题与后续内容的开头留在同一页。其他发布工具也可以读取相同的元数据及文件。
+HTML 页面显示品牌图片和 HTML 标题区。对于标准文章，网页视图和静态 HTML 导出会根据 Markdown 标题生成章节链接。生成目录时，KB Forge 会省略能识别的手工目录，包括页内链接列表和与文章标题匹配的目录项。如需从 Markdown 源文档中删除这些列表，请打开 **Revision proposals → Preview contents cleanup**（修订提案 → 预览目录清理），审核拟删除的内容并应用已批准的修订。在 **Publish**（发布）中打开品牌 PDF，即可查看封面和带页码的目录。对于使用原始 PDF 的参考文档，可在文章页或发布页选择 **Download → Original PDF**（下载 → 原始 PDF）。PDF 内页使用知识库标识和图片，并显示文档编号、修订号、更新日期及页码。渲染器会为引用文字添加底色，并在空间允许时让标题与后续内容的开头留在同一页。其他发布工具也可以读取相同的元数据及文件。
 
 ### 工作区品牌样式与字体
+
+在高级设置的工作区与发布外观中，可以选择 Letter 或 A4 以及 PDF 版式。将 `branding.show_name` 设为 `false` 可在 HTML 文章已有标识时隐藏知识库名称。将 `workspace.show_name` 设为 `false` 可在导航栏已有标识时隐藏工作区名称。没有标识时仍显示文字名称。
 
 可选的 `workspace` 对象控制 KB Forge 界面及导出站点的外层布局。可设置 `name`、`branding/` 下的可选 `logo` 文件名，以及六位十六进制颜色 `accent`、`navigation` 和 `background`。导出首页和文章导航优先使用工作区名称和标识，默认沿用知识库名称和标识。站点链接、首页页眉和页面背景沿用对应的配色。建议使用深色强调色和导航栏背景搭配白色文字，并使用浅色背景搭配深色正文。文章本身的样式（包括 PDF 图片）由 `branding` 和 `publishing` 控制。
 
@@ -221,7 +226,7 @@ HTML 页面显示品牌图片和 HTML 标题区。在 **Publish**（发布）中
 
 - 定义字体族时，必须提供 `fonts.regular`。静态字体族还可分别提供 `bold`、`italic` 和 `bold_italic` 文件。可变字体的正体和斜体文件可分别提供各自的字重。如果没有单独的斜体文件，带有 `ital` 或 `slnt` 轴的正体文件也可提供倾斜字形。
 - `font_weights` 为可选项。正文和图注默认使用 400，标题默认使用 700。各项均接受 1 至 1000 的整数。Markdown 加粗至少使用字重 700，强调使用斜体，嵌套强调可同时应用两种样式。可变字体根据 `wght` 轴的有效范围应用所需字重。PDF 中其他轴使用默认值，`ital` 和 `slnt` 可用于选择字形样式。静态字体族在 PDF 中会选用所需样式里字重最接近的字体。没有斜体时会使用正体。
-- `font_fallbacks` 可将语言标签或 `default` 映射到字体文件名或另一组字体配置。KB Forge 依次尝试主字体、匹配语言的回退字体、默认回退字体及其他已配置的回退字体。PDF 缺少中文字形时，还可尝试系统的中日韩字体。最后尝试内置的 Noto Sans Symbols 2，覆盖 ☐、☑、☒、✓ 等符号。此回退无需配置，PDF 会嵌入实际使用的字形。如果所有字体均无对应字形，导出会提示具体字符。[上游版本](https://github.com/notofonts/symbols/releases/tag/NotoSansSymbols2-v2.008) · [SIL OFL 1.1 许可证](../kbforge/resources/NotoSansSymbols2-OFL.txt)
+- `font_fallbacks` 可将语言标签或 `default` 映射到字体文件名或另一组字体配置。KB Forge 依次尝试主字体、匹配语言的回退字体、默认回退字体及其他已配置的回退字体。PDF 缺少中文字形时，还可尝试系统的中日韩字体。最后尝试内置的 Noto Sans Symbols 和 Noto Sans Symbols 2，覆盖 ☐、☑、☒、✓ 等符号。如果所有字体均无对应字形，生成的 PDF 会显示空心方框（□），KB Forge 会在日志中记录相应的 Unicode 码位。Markdown 源文档保留原字符。[Noto Sans Symbols 许可证](../kbforge/resources/NotoSansSymbols-OFL.txt) · [Noto Sans Symbols 2 许可证](../kbforge/resources/NotoSansSymbols2-OFL.txt)
 - `code_font` 为可选项，接受 TrueType `.ttf` 文件名。请选择等宽字体，用于 PDF 围栏代码块和 HTML 中的行内及围栏代码，包括标记为 `text` 的代码块。HTML 默认使用系统等宽字体。PDF 代码默认使用 Courier，并使用发布字体族或其回退字体补足其他字形。
 - 交互式文章查看器和导出的 HTML 使用本地 TrueType `.ttf` 文件，通过 CSS 声明字重范围。导出的站点包含引用的字体和许可证说明，供离线使用。PDF 通过 FontTools 在内存中生成可变 TrueType 字体的静态实例，并嵌入所需字形。PDF 支持 TrueType 字体集合（`.ttc` 的首个字体）。目前不支持 CFF 和 CFF2 OpenType 轮廓。
 - 仍可通过 `publishing.font` 指定单个字体。PDF 依次采用 `publishing.fonts`、`publishing.font`、`KBFORGE_PDF_FONT` 环境变量中的绝对路径，最后使用内置字体。环境变量仅用于 PDF。已有知识库无需迁移配置。
@@ -241,10 +246,10 @@ HTML 页面显示品牌图片和 HTML 标题区。在 **Publish**（发布）中
 ```
 
 - `image` 可使用 `logo`、`cover_image`、`header_image` 或 `footer_image`。图片保持原有比例。未配置的图像会跳过。
-- `field` 可使用 `title`、`id`、`revision`、`updated_on`、`owner`、`author`、`status`、`language` 或 `organization`。`revision` 按文章语言显示修订号，例如 **修订版 7**。`text` 用于固定文字。文字可设置字号 `size`（单位为点，默认 12）、粗体 `bold`（默认关闭）和六位十六进制颜色 `color`（默认 `#202020`）。
+- `field` 可使用 `title`、`id`、`revision`、`updated_on`、`owner`、`author`、`status`、`language`、`organization` 或 `cover_note`。`revision` 按文章语言显示修订号，例如 **修订版 7**。`text` 用于固定文字。文字可设置字号 `size`（单位为点，默认 12）、粗体 `bold`（默认关闭）和六位十六进制颜色 `color`（默认 `#202020`）。
 - `align` 可设置为 `left`、`center` 或 `right`。元素从各自区域的顶部开始，按列表顺序绘制。文字超出区域时，导出会提示调整布局。
 
-自定义封面只显示列表中的元素。省略此设置即可使用内置封面。文章的 `cover_pdf` 优先。主题 ZIP 包含封面布局。修改知识库配置后，请重启 KB Forge，然后通过 **Open branded PDF** 预览。
+内置封面在标题、图案和文章详情下方显示封面注释。自定义布局可以用 `cover_note` 区域指定注释位置。若未指定该区域，KB Forge 会将自定义布局缩放到注释上方。采用导入的 PDF 封面或关闭自动生成封面时，注释放在正文开头。主题 ZIP 包含封面布局。修改知识库配置后，请重启 KB Forge，然后通过 **Open branded PDF** 预览。
 
 ### 手动迁移文章编号
 
