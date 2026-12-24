@@ -173,7 +173,7 @@ class SpreadsheetImportTest(unittest.TestCase):
         return plan, values
 
     @unittest.skipUnless(pdf_available() and all(shutil.which(tool) for tool in
-                         ("pandoc", "pdftohtml", "pdfinfo", "pdftoppm", "pdftotext", "pdfimages")), "Local PDF tools required")
+                         ("pandoc", "pdfinfo", "pdftoppm", "pdftotext", "pdfimages")), "Local PDF tools required")
     def test_review_layout_deduplicate_resume_and_backup_restore(self):
         probe_pdf_tools()
         first = sample_pdf("Start with the blue fixture.")

@@ -304,6 +304,7 @@ def convert_pdf(path, filename, *, cancelled, ocr_language="", editable_layout=F
 def probe_pdf_tools(*, ocr_language=""):
     """Exercise the same isolated worker with a tiny, known text PDF."""
     from tempfile import TemporaryDirectory
+    from .pdf_layout import crop_pdf, read_layout
 
     if ocr_language not in OCR_LANGUAGES:
         raise ValueError("Choose a supported local OCR language.")
@@ -339,6 +340,10 @@ def probe_pdf_tools(*, ocr_language=""):
         pages, _, _, _ = read_pdf(path, programs, check)
         if len(pages) != 1 or b"KB Forge worker check" not in pages[0]:
             raise ValueError("The isolated PDF worker returned unexpected text.")
+        positioned, _ = read_layout(path, 1, check)
+        if not any(line[-1] == "KB Forge worker check" for line in positioned[0]["lines"]):
+            raise ValueError("The isolated layout reader returned unexpected text.")
+        crop_pdf(path, 1, (300, 240), (10, 10, 50, 50), check)
         if ocr_language:
             tools = ocr_programs(ocr_language, check)
             text, _, _ = ocr_page(path, 1, ocr_language, tools, check)

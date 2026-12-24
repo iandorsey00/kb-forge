@@ -1,13 +1,12 @@
 """Conservative editable PDF layout using bounded Poppler coordinates and crops."""
 
 from collections import Counter
-from contextlib import suppress
-from math import ceil, floor, isfinite
+from math import ceil, floor
+import json
 from pathlib import Path
 import re
 import shutil
-from tempfile import TemporaryDirectory
-from xml.etree import ElementTree as ET
+import sys
 
 from .pdf_process import pdf_tool
 from .repository import IMAGE_TYPES
@@ -18,45 +17,19 @@ MAX_CROP_BYTES = 32 * 1024 * 1024
 MAX_LAYOUT = 2 * 1024 * 1024
 
 
-def layout_xml(path, check):
-    program = shutil.which("pdftohtml")
-    if not program:
-        raise ValueError("Install Poppler's pdftohtml to inspect original headings and figure positions.")
-    with TemporaryDirectory(prefix="kbforge-pdf-layout-") as directory:
-        folder = Path(directory)
-        output = folder / "layout.xml"
-        shutil.copyfile(path, folder / "source.pdf")
-
-        def bounded_output():
-            check()
-            with suppress(FileNotFoundError):
-                if output.stat().st_size > MAX_LAYOUT:
-                    raise ValueError("The PDF layout exceeded the XML output limit.")
-
-        _, uncertain = pdf_tool(
-            program, ["-xml", "-dataurls", "-fmt", "png", "-zoom", "1", "-nomerge", "-q", "source.pdf", "layout"],
-            label="PDF layout inspection", check=bounded_output, limit=MAX_LAYOUT, cwd=folder,
-        )
-        if not output.is_file():
-            raise ValueError("Poppler did not write layout XML.")
-        with output.open("rb") as stream:
-            raw = stream.read(MAX_LAYOUT + 1)
-        if len(raw) > MAX_LAYOUT:
-            raise ValueError("The PDF layout exceeded the XML output limit.")
-    raw = raw.replace(b'<!DOCTYPE pdf2xml SYSTEM "pdf2xml.dtd">', b"", 1)
-    if b"<!DOCTYPE" in raw or b"<!ENTITY" in raw:
-        raise ValueError("Unexpected declaration in PDF layout output.")
+def read_layout(path, count, check):
+    worker = Path(__file__).with_name("_pdf_layout.py")
+    raw, uncertain = pdf_tool(
+        sys.executable, ["-I", str(worker), str(path), str(count)],
+        label="PDF layout inspection", check=check, limit=MAX_LAYOUT,
+    )
     try:
-        return ET.fromstring(raw), uncertain
-    except ET.ParseError as error:
-        raise ValueError("The PDF layout could not be read.") from error
-
-
-def coordinates(element):
-    values = tuple(float(element.attrib[key]) for key in ("left", "top", "width", "height"))
-    if not all(isfinite(value) and abs(value) <= 100000 for value in values):
-        raise ValueError("Unsupported PDF layout coordinates.")
-    return values
+        pages = json.loads(raw)
+    except (ValueError, UnicodeError) as error:
+        raise ValueError("The PDF layout report could not be read.") from error
+    if not isinstance(pages, list) or len(pages) != count:
+        raise ValueError("The layout report did not match the original page count.")
+    return pages, uncertain
 
 
 def crop_pdf(path, page, dimensions, box, check):
@@ -84,20 +57,8 @@ def tokens(text):
     return Counter(re.findall(r"\w+", text.casefold()))
 
 
-def text_lines(page):
-    sizes = {node.attrib["id"]: int(node.attrib["size"]) for node in page.findall("fontspec")}
-    lines = []
-    for node in page.findall("text"):
-        text = " ".join("".join(node.itertext()).split())
-        if not text:
-            continue
-        left, top, width, height = coordinates(node)
-        lines.append((top, left, width, height, sizes.get(node.get("font"), 0), text))
-    return sorted(lines)
-
-
 def render_page(path, number, page, original, fallback, literal, check, remaining):
-    lines = text_lines(page)
+    lines = sorted(page["lines"])
     embedded = tokens(original)
     layout = tokens(" ".join(line[-1] for line in lines))
     if not embedded or sum((embedded & layout).values()) < .9 * sum(embedded.values()):
@@ -106,11 +67,10 @@ def render_page(path, number, page, original, fallback, literal, check, remainin
     for _, _, _, _, font, text in lines:
         sizes[font] += len(text)
     body_size = sizes.most_common(1)[0][0]
-    dimensions = (int(page.attrib["width"]), int(page.attrib["height"]))
+    dimensions = page["width"], page["height"]
     width, height = dimensions
-    assets, cropped_bytes, figures, uncertain = {}, 0, [], False
-    for index, node in enumerate(page.findall("image"), 1):
-        left, top, w, h = coordinates(node)
+    assets, cropped_bytes, figures, uncertain = {}, 0, [], page["uncertain"]
+    for index, (left, top, w, h) in enumerate(page["images"], 1):
         if w < 35 or h < 22 or w * h > .72 * width * height or len(figures) >= remaining[0]:
             uncertain = True
             continue
@@ -158,14 +118,11 @@ def render_page(path, number, page, original, fallback, literal, check, remainin
 def editable_layout(path, extracted, sections, recognized, literal, check):
     notices = ["Review the recovered headings and reading order against the original PDF."]
     try:
-        data, uncertain = layout_xml(path, check)
+        pages, uncertain = read_layout(path, len(sections), check)
     except (OSError, ValueError) as error:
         check()
         reason = str(error) if isinstance(error, ValueError) else "The isolated layout output could not be opened."
         return sections, {}, notices + [reason], True
-    pages = data.findall("page")
-    if len(pages) != len(sections):
-        return sections, {}, notices + ["Layout output did not match the original page count."], True
     output, assets, skipped, used = [], {}, [], 0
     for number, (page, (text, _), fallback) in enumerate(zip(pages, extracted, sections), 1):
         if number in recognized:

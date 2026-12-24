@@ -143,7 +143,7 @@ jobs:
           import shutil
           import subprocess
 
-          for name in ("pdfinfo", "pdftotext", "pdfimages", "pdftohtml", "pdftoppm", "tesseract"):
+          for name in ("pdfinfo", "pdftotext", "pdfimages", "pdftoppm", "tesseract"):
               program = shutil.which(name)
               if program is None:
                   raise SystemExit(f"Native Python cannot find {name} on PATH")
