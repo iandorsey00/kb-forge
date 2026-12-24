@@ -1,6 +1,6 @@
 # Changelog · 更新日志
 
-## Unreleased · 未发布
+## v0.23.0 · Publication layouts and catalog navigation · 发布版式与目录导航
 
 - Choose Letter (default) or A4 and standard or centered artwork PDF layouts in collection settings. Cover note continuation lines align with the start of the note. Unsupported PDF glyphs use hollow squares.
 - 在知识库设置中选择 Letter（默认）或 A4 纸张以及标准版式或居中插图版式。封面说明续行使用悬挂缩进。PDF 不支持的字符显示为空心方框。
