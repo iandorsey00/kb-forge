@@ -19,7 +19,7 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 from .catalog import DEFAULT_GROUP, PUBLIC_GROUPS, WORKSPACE_GROUPS, category_search_text, public_groups
 from .diagrams import is_mermaid, render_mermaid, render_svg
 from .svg import MAX_IMAGE_BYTES
-from .pdf import IMAGE_SUFFIXES, export_pdf, pdf_available, pdf_filename, pdf_theme, theme_asset
+from .pdf import IMAGE_SUFFIXES, export_pdf, pdf_available, pdf_filename, pdf_theme, theme_asset, without_inline_contents
 from .fonts import font_notices, web_fonts
 from .palette import css, paper_palette, workspace_palette
 from .presentation import original_mode, original_pages, original_pdf, presentation
@@ -78,7 +78,8 @@ def svg_url(data):
 
 
 def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False, staged=None,
-                hide_generated_captions=False, attachment_name=None, attachment_url=None):
+                hide_generated_captions=False, attachment_name=None, attachment_url=None,
+                html_toc=False, replace_static_contents=False):
     """Rewrite local links and images at the AST level before generating HTML."""
     ast = json.loads(pandoc(body, "json"))
 
@@ -190,6 +191,20 @@ def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False
         return {key: rewrite(child) for key, child in value.items()}
 
     blocks = ast["blocks"]
+    headings = [block["c"] for block in blocks if block["t"] == "Header"]
+    contents = ""
+    if html_toc and headings:
+        existing = blocks
+        if replace_static_contents:
+            blocks = without_inline_contents(blocks, 3)
+        headings = [block["c"] for block in blocks if block["t"] == "Header"]
+        has_contents = any(inline_text(inlines).strip().casefold() in {"contents", "table of contents", "目录"}
+                           for _, _, inlines in headings)
+        entries = [(attrs[0], inline_text(inlines)) for level, attrs, inlines in headings if level <= 3 and attrs[0]]
+        if entries and not has_contents and (len(entries) >= 3 or blocks is not existing):
+            label = "目录" if path.stem.casefold().startswith("zh") else "Contents"
+            links = "".join(f'<li><a href="#{esc(quote(anchor))}">{esc(title)}</a></li>' for anchor, title in entries)
+            contents = f'<nav class="article-contents" aria-label="{label}"><p><strong>{label}</strong></p><ul>{links}</ul></nav>'
     if hide_generated_captions:
         filtered = []
         for index, block in enumerate(blocks):
@@ -214,7 +229,7 @@ def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False
     except subprocess.SubprocessError as error:
         raise ValueError("Could not render the article.") from error
     # Pandoc emits native task checkboxes. Publications show their saved state.
-    return re.sub(
+    return contents + re.sub(
         r'(<input type="checkbox")(?=[\s/>])(?![^>]*\sdisabled\b)',
         r'\1 disabled',
         rendered,
@@ -244,12 +259,14 @@ def original_document(repo, path, metadata, link):
 def branded_article(repo, path, link_for=article_url, *, article=None, rendered=None, document_detail="",
                     original_link=None):
     metadata, body = article if article is not None else load_article(path)
-    mode = presentation(repo, metadata).get("presentation", "article")
+    template = presentation(repo, metadata)
+    mode = template.get("presentation", "article")
     attachment = article_url(path, "pdf") if original_link is None else original_link
     if rendered is None:
         rendered = render_body(repo, path, body, link_for, hide_generated_captions=mode != "article",
                                attachment_name=metadata.get("original_pdf") if mode == "original-pdf" else None,
-                               attachment_url=attachment)
+                               attachment_url=attachment, html_toc=template.get("html_toc", mode == "article"),
+                               replace_static_contents=template.get("replace_static_contents", False))
     brand = repo.config["branding"]
     article_style = css(paper_palette(brand))
     logo = ""
@@ -554,12 +571,14 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
             def article_link(other):
                 return link_for(other, article_folder)
 
-            mode = presentation(repo, metadata).get("presentation", "article")
+            template = presentation(repo, metadata)
+            mode = template.get("presentation", "article")
             attachment = quote(pdf_path.name) if "pdf" in edition else ""
             body_html = render_body(repo, path, body, article_link, strict_diagrams=True,
                                     hide_generated_captions=mode != "article",
                                     attachment_name=metadata.get("original_pdf") if mode == "original-pdf" else None,
-                                    attachment_url=attachment)
+                                    attachment_url=attachment, html_toc=template.get("html_toc", mode == "article"),
+                                    replace_static_contents=template.get("replace_static_contents", False))
             article_html = branded_article(
                 repo, path, article_link, article=article, rendered=body_html,
                 original_link=attachment,

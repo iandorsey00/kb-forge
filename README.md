@@ -41,6 +41,8 @@ To import a draft, open **Import article**, choose a Markdown file or ZIP, and r
 
 For Word documents and PDFs, open **Import article → Convert or resume a document batch**. The [DOCX migration guide](docs/docx-migration.md) and [PDF migration guide](docs/pdf-migration.md) cover local conversion, optional OCR, saved review, and per-file confirmation.
 
+Use [spreadsheet import](docs/spreadsheet-import.md) to match an XLSX link column against local PDF folders or downloaded ZIPs, review editable figures, and create drafts.
+
 Use the [inventory migration command](docs/inventory-migration.md) to convert a larger SQLite source inventory, approve drafts as a set, and record which article represents each original path.
 
 Use the [local source catalog](docs/source-catalog.md) to search original documents, open their native files, and review optional article drafts.

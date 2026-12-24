@@ -55,7 +55,7 @@ def settings_mapping(key, original, rows):
                     entry["presentation"] = row["presentation"]
                 else:
                     entry.pop("presentation", None)
-            for field in ("pdf_cover", "pdf_toc"):
+            for field in ("pdf_cover", "pdf_toc", "html_toc", "replace_static_contents"):
                 if field in row:
                     if row[field] in ("true", "false"):
                         entry[field] = row[field] == "true"

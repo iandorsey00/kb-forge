@@ -353,6 +353,8 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
                 ("GET", "/import/documents"): self.document_batch_page,
                 ("POST", "/import/docx"): self.document_batch_action,
                 ("POST", "/import/documents"): self.document_batch_action,
+                ("GET", "/import/spreadsheet"): self.spreadsheet_batch,
+                ("POST", "/import/spreadsheet"): self.spreadsheet_batch,
                 ("GET", "/document-import.js"): lambda _: self.send_content(
                     Path(__file__).with_name("document-import.js").read_bytes(), content_type="text/javascript; charset=utf-8"
                 ),
@@ -704,6 +706,13 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
 
         rows.sort(key=lambda row: row[0])
         rows.sort(key=sort_key, reverse=sort in ("title-desc", "number-desc", "updated", "review-desc"))
+        total = len(rows)
+        page_size = 100
+        page_count = max(1, (total + page_size - 1) // page_size)
+        requested_page = values.get("page", "")
+        page = min(page_count, max(1, int(requested_page))) if re.fullmatch(r"[0-9]{1,9}", requested_page) else 1
+        rows = rows[(page - 1) * page_size:page * page_size]
+
         def bulk_check(path):
             key = f"{path.parent.name}/{path.stem}"
             return (f'<input class="catalog-select" type="checkbox" name="edition" value="{esc(key)}" '
@@ -774,9 +783,15 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
         )
         active = []
         canonical = {**values, "group": group, "sort": sort, "view": view, "columns": column_value}
+        pagination = ""
+        if page_count > 1:
+            links = "".join(f'<a href="/catalog?{esc(urlencode({**canonical, "page": number}))}">{label}</a>'
+                            for label, number in (("Previous page", page - 1), ("Next page", page + 1))
+                            if 1 <= number <= page_count)
+            pagination = f'<nav class="toolbar" aria-label="Catalog pages">{links}<span>Page {page} of {page_count}</span></nav>'
         for key, title in filter_labels.items():
             if value := values.get(key):
-                reset_url = "/catalog?" + urlencode({**canonical, key: ""})
+                reset_url = "/catalog?" + urlencode({**canonical, key: "", "page": 1})
                 active.append(f'<a class="status-chip" href="{esc(reset_url)}" data-clear-filter="{key}" '
                               f'aria-label="Clear {esc(title)}">{esc(REVIEWS.get(value,value) if key == "review" else value)} ×</a>')
         columns_menu = ""
@@ -803,9 +818,9 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
 <div class="catalog-filter-shell"><details class="toolbar-disclosure catalog-filters"><summary>Filters {f'({len(active)})' if active else ''}</summary>
 <div class="grid">{filters}</div><button class="secondary">Apply filters</button></details>
 <div class="filter-summary">{"".join(active)}<a href="/catalog?reset=1" data-reset-catalog>Reset filters and view</a></div></div>
-</form><div class="results-heading"><p>{len(rows)} {"edition" if len(rows)==1 else "editions"}</p>{bulk_action}
+</form><div class="results-heading"><p>{total} {"edition" if total==1 else "editions"}</p>{bulk_action}
 <a href="{PROPOSALS}">Revision proposals</a></div>
-<div class="catalog-results">{results}</div>""",
+<div class="catalog-results">{results}</div>{pagination}""",
         )
 
     def classification_suggestions(self, rows, *, article_id=None, language=None):
@@ -1431,7 +1446,7 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
             label = "Open original PDF" if original else "Open branded PDF"
             pdf_link = (f'<a class="button" href="{esc(url)}" target="_blank" rel="noopener">{label} '
                         '<span aria-hidden="true">↗</span><span class="visually-hidden"> (opens in a new tab)</span></a>')
-            downloads = [("Download PDF", url + "&download=1"), *downloads,
+            downloads = [("Original PDF" if original else "Download PDF", url + "&download=1"), *downloads,
                          ("Download Markdown and PDFs", package + "&pdfs=1")]
         else:
             dependency_help = '<p class="muted">Install <code>requirements-pdf.txt</code> and restart KB Forge to enable PDFs.</p>'

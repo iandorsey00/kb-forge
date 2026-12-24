@@ -103,6 +103,7 @@ class DocumentFonts:
         self.sources = {}
         self.faces = {}
         self.matches = {}
+        self.missing = set()
         self.code_path = theme.get("code_font")
         self.system_cjk = next(
             (path for path in default_cjk_paths() if path.is_file()), None
@@ -180,10 +181,8 @@ class DocumentFonts:
                 if covers(name):
                     break
             else:
-                raise ValueError(
-                    f"The PDF font lacks glyph {character!r} (U+{ord(character):04X}). "
-                    "Choose a font family or publishing.font_fallbacks with coverage."
-                )
+                self.missing.add(key)
+                name = "Courier" if code else "Helvetica"
         self.matches[key] = name
         return name
 
@@ -191,7 +190,8 @@ class DocumentFonts:
         for font, letters in groupby(
             text, lambda char: self.match(char, weight, italic, code=code)
         ):
-            yield font, "".join(letters)
+            yield font, "".join(f"[U+{ord(char):04X}]" if (char, weight, italic, code) in self.missing else char
+                                for char in letters)
 
     def markup(self, text, weight, italic=False, *, code=False):
         return "".join(

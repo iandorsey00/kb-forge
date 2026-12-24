@@ -7,11 +7,11 @@ from pathlib import Path
 import re
 from shutil import copyfileobj, rmtree
 from stat import S_IFDIR, S_IFMT, S_IFREG
-from tempfile import TemporaryDirectory
 from unicodedata import normalize
 from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from .article_changes import require_clean
+from .collection_files import collection_staging
 from .collection_manager import outside_checkout
 from .repository import Repository, read_mapping
 
@@ -112,7 +112,7 @@ def restore_collection(source, destination, expected):
     with checked_backup(source) as (preview, archive):
         if preview.fingerprint != expected:
             raise ValueError("The backup changed after preview. Preview it again before restoring.")
-        with TemporaryDirectory(prefix=".kbforge-restore-", dir=destination.parent) as directory:
+        with collection_staging(destination.parent, ".kbforge-restore-") as directory:
             staging = Path(directory)
             for member in archive.infolist():
                 parts = member.filename.removesuffix("/").split("/")[1:]

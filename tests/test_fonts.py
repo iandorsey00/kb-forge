@@ -122,8 +122,7 @@ class FontTest(unittest.TestCase):
                 ).primary_face(700),
             )
             self.assertNotEqual(fonts.primary_face(500), fonts.primary_face(600))
-            with self.assertRaisesRegex(ValueError, r"U\+1F4A1"):
-                fonts.match("💡", 400, False)
+            self.assertIn("[U+1F4A1]", fonts.markup("💡", 400))
             bad = root / "bad.ttf"
             bad.write_bytes(b"not a font")
             with self.assertRaisesRegex(ValueError, "Cannot use font bad.ttf"):

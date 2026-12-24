@@ -25,11 +25,12 @@ BUSY = "A document conversion is already running. Try again when it finishes."
 FORMATS = {".docx", ".pdf"}
 
 
-def convert_document(source, filename, *, program, cancelled, ocr_language=""):
+def convert_document(source, filename, *, program, cancelled, ocr_language="", editable_layout=False):
     if Path(filename).suffix.lower() == ".pdf":
         from .pdf_import import convert_pdf
 
-        proposal, warnings, loss = convert_pdf(source, filename, cancelled=cancelled, ocr_language=ocr_language)
+        options = {"editable_layout": True} if editable_layout else {}
+        proposal, warnings, loss = convert_pdf(source, filename, cancelled=cancelled, ocr_language=ocr_language, **options)
         return proposal, warnings, "", loss
     if program is None:
         raise ValueError("Local Pandoc is unavailable. Install a compatible Pandoc and retry this file.")
@@ -123,7 +124,7 @@ class DocumentBatch:
             raise ValueError("Open a finished conversion to review its Markdown.")
         source, = load_sources(folder / "proposal").values()
         kind = Path(batch["items"][key]["name"]).suffix.lower().removeprefix(".")
-        return Source(source.editions, source.assets, kind + ":" + key)
+        return Source(source.editions, source.assets, kind + ":" + batch["items"][key].get("source_sha", key))
 
     def upload(self, filename, data):
         suffix = Path(filename).suffix.lower()
@@ -252,14 +253,15 @@ class DocumentBatch:
                     suffix = Path(item["name"]).suffix.lower()
                     source = folder / ("source" + suffix)
                     with source.open("rb") as stream:
-                        if source.stat().st_size != item["size"] or file_digest(stream, "sha256").hexdigest() != key:
+                        if (source.stat().st_size != item["size"]
+                                or file_digest(stream, "sha256").hexdigest() != item.get("source_sha", key)):
                             raise ValueError("The staged document changed. Clear the batch and add the original again.")
 
                     def cancelled():
                         return self.load()["items"][key]["state"] == "stopping"
 
-                    proposal, warnings, table_review, pdf_loss = convert_document(
-                        source, item["name"], program=program, cancelled=cancelled, ocr_language=ocr_language,
+                    proposal, warnings, table_review, pdf_loss = self.convert_item(
+                        item, source, program, cancelled, ocr_language,
                     )
                     self.finish(batch_id, key, proposal=proposal, warnings=warnings,
                                 table_review=table_review, pdf_loss=pdf_loss)
@@ -268,6 +270,9 @@ class DocumentBatch:
                 except (ValueError, OSError) as error:
                     message = str(error) if isinstance(error, ValueError) else "The converter or staging files could not be accessed."
                     self.finish(batch_id, key, error=message)
+
+    def convert_item(self, item, source, program, cancelled, ocr_language):
+        return convert_document(source, item["name"], program=program, cancelled=cancelled, ocr_language=ocr_language)
 
     def finish(self, batch_id, key, *, proposal=None, warnings=(), table_review="", pdf_loss=False, error=""):
         with self.state_lock(timeout=60):
