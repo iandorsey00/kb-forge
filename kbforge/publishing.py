@@ -17,9 +17,13 @@ from unicodedata import normalize
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from .catalog import DEFAULT_GROUP, PUBLIC_GROUPS, WORKSPACE_GROUPS, category_search_text, public_groups
+from .contents import contents_title, static_contents, without_static_contents
 from .diagrams import is_mermaid, render_mermaid, render_svg
 from .svg import MAX_IMAGE_BYTES
-from .pdf import IMAGE_SUFFIXES, export_pdf, pdf_available, pdf_filename, pdf_theme, theme_asset, without_inline_contents
+from .pdf import (
+    IMAGE_SUFFIXES, export_pdf, inline, pdf_available, pdf_filename, pdf_theme, theme_asset,
+    toc_depth,
+)
 from .fonts import font_notices, web_fonts
 from .palette import css, paper_palette, workspace_palette
 from .presentation import original_mode, original_pages, original_pdf, presentation
@@ -77,9 +81,14 @@ def svg_url(data):
     return "data:image/svg+xml;base64," + base64.b64encode(data).decode("ascii")
 
 
-def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False, staged=None,
-                hide_generated_captions=False, attachment_name=None, attachment_url=None,
-                html_toc=False, replace_static_contents=False):
+def render_body(repo, path, body, link_for=article_url, **options):
+    rendered, _ = render_body_parts(repo, path, body, link_for, **options)
+    return rendered
+
+
+def render_body_parts(repo, path, body, link_for, *, strict_diagrams=False, staged=None,
+                      hide_generated_captions=False, attachment_name=None, attachment_url=None,
+                      contents_depth=0, replace_static_contents=True):
     """Rewrite local links and images at the AST level before generating HTML."""
     ast = json.loads(pandoc(body, "json"))
 
@@ -191,20 +200,12 @@ def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False
         return {key: rewrite(child) for key, child in value.items()}
 
     blocks = ast["blocks"]
-    headings = [block["c"] for block in blocks if block["t"] == "Header"]
     contents = ""
-    if html_toc and headings:
-        existing = blocks
+    if contents_depth:
         if replace_static_contents:
-            blocks = without_inline_contents(blocks, 3)
-        headings = [block["c"] for block in blocks if block["t"] == "Header"]
-        has_contents = any(inline_text(inlines).strip().casefold() in {"contents", "table of contents", "目录"}
-                           for _, _, inlines in headings)
-        entries = [(attrs[0], inline_text(inlines)) for level, attrs, inlines in headings if level <= 3 and attrs[0]]
-        if entries and not has_contents and (len(entries) >= 3 or blocks is not existing):
-            label = "目录" if path.stem.casefold().startswith("zh") else "Contents"
-            links = "".join(f'<li><a href="#{esc(quote(anchor))}">{esc(title)}</a></li>' for anchor, title in entries)
-            contents = f'<nav class="article-contents" aria-label="{label}"><p><strong>{label}</strong></p><ul>{links}</ul></nav>'
+            blocks = without_static_contents(blocks, static_contents(blocks, contents_depth))
+        if not any(contents_title(block) for block in blocks):
+            contents = contents_navigation(blocks, contents_depth, path.stem)
     if hide_generated_captions:
         filtered = []
         for index, block in enumerate(blocks):
@@ -229,11 +230,37 @@ def render_body(repo, path, body, link_for=article_url, *, strict_diagrams=False
     except subprocess.SubprocessError as error:
         raise ValueError("Could not render the article.") from error
     # Pandoc emits native task checkboxes. Publications show their saved state.
-    return contents + re.sub(
+    rendered = re.sub(
         r'(<input type="checkbox")(?=[\s/>])(?![^>]*\sdisabled\b)',
         r'\1 disabled',
         rendered,
     )
+    return rendered, contents
+
+
+def contents_navigation(blocks, depth, language):
+    links = []
+    for block in blocks:
+        if block["t"] != "Header":
+            continue
+        level, (anchor, _, _), inlines = block["c"]
+        if level <= depth and anchor and (title := " ".join(inline(inlines).split())):
+            links.append(f'<li><a href="#{quote(anchor, safe="")}">{esc(title)}</a></li>')
+    if not links:
+        return ""
+    title = "目录" if language.lower().startswith("zh") else "Contents"
+    return (
+        f'<nav class="publication-contents" aria-label="{title}">'
+        f'<strong>{title}</strong><ul>{"".join(links)}</ul></nav>'
+    )
+
+
+def contents_options(repo, template):
+    article = template.get("presentation", "article") == "article"
+    return {
+        "contents_depth": toc_depth(repo) if template.get("html_toc", article) else 0,
+        "replace_static_contents": template.get("replace_static_contents", True),
+    }
 
 
 def original_document(repo, path, metadata, link):
@@ -241,11 +268,11 @@ def original_document(repo, path, metadata, link):
         return ""
     chinese = path.stem.lower().startswith("zh")
     title = "原始 PDF" if chinese else "Original PDF"
-    download = f'<a href="{esc(link)}">{title}</a>' if link else ""
+    download = f'<p><a href="{esc(link)}">{title}</a></p>' if link else ""
     try:
         pages, count = original_pages(original_pdf(repo, path, metadata))
     except (ValueError, OSError) as error:
-        return f'<section class="original-document"><h2>{title}</h2><p>{download}</p><p>{esc(error)}</p></section>'
+        return f'<section class="original-document"><h2>{title}</h2>{download}<p>{esc(error)}</p></section>'
     items = []
     for number, page in enumerate(pages, 1):
         encoded = base64.b64encode(page).decode("ascii")
@@ -253,43 +280,47 @@ def original_document(repo, path, metadata, link):
         items.append(f'<figure class="original-page" data-image-viewer>'
                      f'<img src="data:image/png;base64,{encoded}" alt="{label}" loading="lazy"></figure>')
     note = f"<p>{len(pages)} / {count}</p>" if len(pages) < count else ""
-    return f'<section class="original-document"><h2>{title}</h2><p>{download}</p>{note}{"".join(items)}</section>'
+    return f'<section class="original-document"><h2>{title}</h2>{download}{note}{"".join(items)}</section>'
 
 
 def branded_article(repo, path, link_for=article_url, *, article=None, rendered=None, document_detail="",
-                    original_link=None):
+                    original_link=None, contents="", show_original_link=True):
     metadata, body = article if article is not None else load_article(path)
     template = presentation(repo, metadata)
     mode = template.get("presentation", "article")
+    theme = pdf_theme(repo, metadata) if mode == "article" else {}
     attachment = article_url(path, "pdf") if original_link is None else original_link
     if rendered is None:
-        rendered = render_body(repo, path, body, link_for, hide_generated_captions=mode != "article",
-                               attachment_name=metadata.get("original_pdf") if mode == "original-pdf" else None,
-                               attachment_url=attachment, html_toc=template.get("html_toc", mode == "article"),
-                               replace_static_contents=template.get("replace_static_contents", False))
+        rendered, contents = render_body_parts(
+            repo, path, body, link_for, hide_generated_captions=mode != "article",
+            attachment_name=metadata.get("original_pdf") if mode == "original-pdf" else None,
+            attachment_url=attachment, **contents_options(repo, template),
+        )
     brand = repo.config["branding"]
     article_style = css(paper_palette(brand))
     logo = ""
+    show_name = not brand.get("logo") or brand.get("show_name", True)
     if brand.get("logo"):
         logo_path = repo.path("branding", Path(brand["logo"]).name)
-        logo = f'<img class="logo" src="{esc(image_data(logo_path))}" alt="">'
+        alt = "" if show_name else brand["name"]
+        logo = f'<img class="logo" src="{esc(image_data(logo_path))}" alt="{esc(alt)}">'
+    name = f'<div>{esc(brand["name"])}</div>' if show_name else ""
     chinese = str(metadata.get("language", "")).lower().startswith("zh")
-    author = article_author(metadata)
-    byline = ""
-    if author:
-        label = "作者：" if chinese else "Author: "
-        byline = f'<p class="document-control">{label}{esc(author)}</p>'
-    labels = (
-        ("修订版", "更新日期", "状态") if chinese else ("Revision", "Updated", "Status")
-    )
     status = metadata.get("status", "")
-    if chinese and isinstance(status, str):
-        status = {"draft": "草稿", "published": "已发布", "retired": "已停用"}.get(
-            status, status
-        )
-    elif isinstance(status, str) and status in ("draft", "published", "retired"):
-        status = status.capitalize()
-    status_separator = "：" if chinese else ": "
+    labels = ("文章编号", "修订版", "更新日期", "状态", "作者", "源文档修订日期") if chinese else (
+        "Article number", "Revision", "Updated", "Status", "Author", "Source revision date"
+    )
+    if isinstance(status, str):
+        status = ({"draft": "草稿", "published": "已发布", "retired": "已停用"}.get(status, status)
+                  if chinese else status.capitalize())
+    values = (metadata.get("id"), metadata.get("revision"), metadata.get("updated_on"), status,
+              article_author(metadata), metadata.get("source_revision_date"))
+    details = "".join(
+        f'<div><dt>{label}</dt><dd>{esc(value)}</dd></div>'
+        for label, value in zip(labels, values) if value is not None and value != ""
+    )
+    metadata_html = f'<dl class="publication-details document-control">{details}</dl>' if details else ""
+    description = f'<p>{esc(metadata["description"])}</p>' if metadata.get("description") else ""
     related = []
     targets = metadata.get("related", [])
     if isinstance(targets, list):
@@ -316,7 +347,6 @@ def branded_article(repo, path, link_for=article_url, *, article=None, rendered=
         related_html = (
             f"<aside><strong>{label}</strong> · " + " · ".join(related) + "</aside>"
         )
-    theme = pdf_theme(repo, metadata) if mode == "article" else {}
     settings = repo.config.get("publishing", {})
     if mode == "article" and "html_cover_image" in settings:
         image = settings["html_cover_image"]
@@ -332,20 +362,13 @@ def branded_article(repo, path, link_for=article_url, *, article=None, rendered=
             else ""
         )
     note = (f'<p class="cover-note">{esc(metadata["cover_note"])}</p>' if metadata.get("cover_note") else "")
-    source_date = ""
-    if value := metadata.get("source_revision_date"):
-        label = "源文档修订日期：" if chinese else "Source revision date: "
-        source_date = f'<p class="document-control">{label}{esc(value)}</p>'
-    original = original_document(repo, path, metadata, attachment)
+    original = original_document(repo, path, metadata, attachment if show_original_link else "")
     compact = " publication-compact" if mode != "article" else ""
     return f'''<article class="publication{compact}" style="{esc(article_style)}" lang="{esc(metadata.get("language", ""))}">
-{pictures["header_image"]}<header>{logo}<div>{esc(brand["name"])}</div>
+{pictures["header_image"]}<header>{logo}{name}
 <h1>{esc(metadata.get("title", path.parent.name))}</h1>
-<p>{esc(metadata.get("description", ""))}</p>
-<div class="document-control">{esc(metadata.get("id", ""))} ·
-{labels[0]} {esc(metadata.get("revision", ""))} · {labels[1]} {esc(metadata.get("updated_on", ""))} ·
-{labels[2]}{status_separator}{esc(status)}</div>{byline}{source_date}{document_detail}{note}</header>
-{pictures["cover_image"]}{original}{rendered}
+{description}{metadata_html}{document_detail}{note}</header>
+{pictures["cover_image"]}{original}{contents}{rendered}
 {related_html}{pictures["footer_image"]}</article>'''
 
 
@@ -473,6 +496,7 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
     if logo_name := workspace.get("logo") or brand.get("logo"):
         asset = theme_asset(repo, logo_name, IMAGE_SUFFIXES)
         logo = f'<img src="{esc(image_data(asset))}" alt="">'
+    show_name = not logo or workspace.get("show_name", True)
     site_style = workspace_palette(workspace, brand)
     home_language = repo.config["languages"][0]
     chinese = home_language.lower().startswith("zh")
@@ -552,6 +576,9 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
             if metadata.get("status") != "published":
                 raise ValueError(f"{path.parent.name} changed during export. Publish again after editing.")
             groups = public_groups({**metadata, "language": language}, repo.category_aliases)
+            template = presentation(repo, metadata)
+            mode = template.get("presentation", "article")
+            original = mode == "original-pdf"
             if include_pdfs:
                 pdf_path = output.with_suffix(".pdf")
                 try:
@@ -563,6 +590,8 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
                 label = (
                     "下载 PDF" if path.stem.lower().startswith("zh") else "Download PDF"
                 )
+                if original:
+                    label = "下载原始 PDF" if path.stem.lower().startswith("zh") else "Download original PDF"
                 index_pdf = quote(pdf_path.relative_to(destination).as_posix())
                 filename = esc(pdf_filename(edition["id"], title))
                 index_download = f'<a class="reader-pdf" href="{esc(index_pdf)}" download="{filename}">{label}</a>'
@@ -571,17 +600,16 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
             def article_link(other):
                 return link_for(other, article_folder)
 
-            template = presentation(repo, metadata)
-            mode = template.get("presentation", "article")
             attachment = quote(pdf_path.name) if "pdf" in edition else ""
-            body_html = render_body(repo, path, body, article_link, strict_diagrams=True,
-                                    hide_generated_captions=mode != "article",
-                                    attachment_name=metadata.get("original_pdf") if mode == "original-pdf" else None,
-                                    attachment_url=attachment, html_toc=template.get("html_toc", mode == "article"),
-                                    replace_static_contents=template.get("replace_static_contents", False))
+            body_html, contents = render_body_parts(
+                repo, path, body, article_link, strict_diagrams=True,
+                hide_generated_captions=mode != "article",
+                attachment_name=metadata.get("original_pdf") if mode == "original-pdf" else None,
+                attachment_url=attachment, **contents_options(repo, template),
+            )
             article_html = branded_article(
                 repo, path, article_link, article=article, rendered=body_html,
-                original_link=attachment,
+                original_link=attachment, contents=contents, show_original_link=not original,
             )
             if include_api:
                 readable = SearchText()
@@ -607,10 +635,11 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
                 f"{summary}</div>{index_download}</li>"
             )
             back = "所有文章" if language.lower().startswith("zh") else "All articles"
+            site_name = f'<span>{esc(name)}</span>' if show_name else ""
             content = (
                 f'<nav class="actions" aria-label="{esc(back)}">'
                 f'<a class="reader-site-home" href="../../index.html" aria-label="{esc(back + " · " + str(name))}">'
-                f"{logo}<span>{esc(name)}</span></a>{article_download}</nav>{article_html}"
+                f"{logo}{site_name}</a>{article_download}</nav>{article_html}"
             )
             output.write_text(
                 page(title, content, language, "../../style.css"), encoding="utf-8"
@@ -672,8 +701,9 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
 <select id="reader-group" data-unspecified="{unspecified}">
 <option value="">{all_articles}</option>{"".join(group_options)}</select>
 <p role="status" data-count="{result_count}" data-empty="{empty}"></p></form>'''
+        heading_class = "" if show_name else ' class="visually-hidden"'
         content = (
-            f'<header class="reader-hero">{logo}<h1>{esc(name)}</h1>{search if entries else ""}</header>'
+            f'<header class="reader-hero">{logo}<h1{heading_class}>{esc(name)}</h1>{search if entries else ""}</header>'
             f'<div class="reader-layout"><section><h2>{heading}</h2>{listing}</section>{whats_new}</div>'
         )
         (destination / "index.html").write_text(

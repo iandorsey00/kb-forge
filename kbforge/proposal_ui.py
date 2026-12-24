@@ -81,12 +81,17 @@ class ProposalPages:
             pages += f'<a href="{PAGE}?offset={max(0, offset - 20)}">Newer batches</a>'
         if offset + 20 < len(ids):
             pages += f'<a href="{PAGE}?offset={offset + 20}">Older batches</a>'
-        self.page("Revision proposals", f"""<h1>Revision proposals</h1>
+        contents_notice = '<p role="status">No static contents lists matched the cleanup.</p>' if values.get("contents") == "empty" else ""
+        self.page("Revision proposals", f"""<h1>Revision proposals</h1>{contents_notice}
 <section class="panel"><h2>Export Markdown</h2>
 <p>Export language editions for an agent to edit, then upload the edited ZIP for review.</p>
 <form method="post" action="{EXPORT}" class="toolbar">{self.form_token()}{hidden("scope", "all")}
 <button type="submit">Export all editions</button><a href="/catalog">Select editions in the Catalog</a></form>
 <p class="muted">The full export includes drafts and retired editions. Keep the ZIP with the source collection.</p></section>
+<section class="panel"><h2>Static contents cleanup</h2>
+<p>Review proposed removals of copied contents lists from Article editions.</p>
+<form method="post" action="{PAGE}">{self.form_token()}{hidden("action", "contents")}
+<button class="secondary" type="submit">Preview contents cleanup</button></form></section>
 <section class="panel"><h2>Saved batches</h2>{saved}<div class="toolbar">{pages}</div></section>""")
 
     def proposal_export(self, values):
@@ -210,6 +215,9 @@ Keep the <code>markdown</code> folder beside <code>manifest.json</code> when you
         action = values.get("action")
         try:
             with self.server.write_lock:
+                if action == "contents":
+                    batch_id = proposals.propose_contents_cleanup(self.repo)
+                    return self.redirect(review_url(batch_id) if batch_id else f"{PAGE}?contents=empty")
                 if action == "upload":
                     encoded = values.get("file_data", "")
                     if len(encoded) > MAX_SOURCE * 4 // 3 + 4:

@@ -263,6 +263,8 @@ with patch("kbforge.article_changes.os.replace", crash):
         html = page.read_text(encoding="utf-8")
         self.assertIn("data-image-viewer", html)
         self.assertIn("Hand tool", html)
+        self.assertIn('>下载原始 PDF</a>', html)
+        self.assertNotIn('<p><a href="zh-CN.pdf">原始 PDF</a></p>', html)
 
     @unittest.skipUnless(pdf_available(), "PDF libraries are required")
     def test_compact_references_preserve_meaningful_content_and_symbols(self):

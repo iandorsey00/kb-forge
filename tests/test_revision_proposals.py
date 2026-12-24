@@ -86,6 +86,26 @@ class RevisionProposalTest(TestCase):
             for name, (source, _) in editions.items():
                 self.assertEqual(archive.read(name), source)
 
+    def test_contents_cleanup_stages_only_recognized_article_lists(self):
+        metadata, body = load_article(self.article)
+        contents = ("## Contents\n\n- [Symptoms](#symptoms)\n"
+                    "  - [Procedure](#procedure)\n\n"
+                    "**Table of Contents**\n\nVerification ........ 3\n")
+        save_article(self.article, metadata, contents + body, raw_body=True)
+        other_meta, other_body = load_article(self.other)
+        save_article(self.other, other_meta,
+                     "## Contents\n\nThe carton includes one power cable.\n" + other_body, raw_body=True)
+        unchanged = self.other.read_bytes()
+        original = self.article.read_bytes()
+        batch = proposals.propose_contents_cleanup(self.repo)
+        self.assertEqual(set(self.state(batch)["articles"]), {FIRST})
+        self.assertEqual(self.article.read_bytes(), original)
+        self.decide(batch, FIRST)
+        self.assertEqual(self.apply(batch), 1)
+        self.assertEqual(load_article(self.article)[1].strip(), body.strip())
+        self.assertEqual(self.other.read_bytes(), unchanged)
+        self.assertEqual(proposals.propose_contents_cleanup(self.repo), "")
+
     def test_persists_review_and_applies_only_approved_articles(self):
         originals = {path: load_article(path) for path in (self.article, self.translation, self.other)}
         batch = self.stage({(FIRST, EN): append, (FIRST, ZH): append, (SECOND, EN): append})

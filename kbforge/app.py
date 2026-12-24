@@ -138,6 +138,9 @@ def catalog_rows(repo):
     return [(path, meta) for path, meta, _, error in repo.scan() if not error]
 
 
+CATALOG_PAGE_SIZE = 25
+
+
 class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCatalogPages, BaseHTTPRequestHandler):
     def __init__(self, repo, token, *args):
         self.repo = repo
@@ -185,6 +188,9 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
                 logo = f'<img class="workspace-logo" src="{esc(src)}" alt="">'
             except (ValueError, OSError):
                 pass
+        show_name = not logo or brand.get("show_name", True)
+        brand_label = "" if show_name else f' aria-label="{name}"'
+        brand_text = f'<span class="workspace-title" title="{name}">{name}</span>' if show_name else ""
         fonts = '<link rel="stylesheet" href="/fonts.css">' if publication or editor else ""
         layout = ' class="editor-page"' if editor else ""
         recovery_script = '<script src="/editor-recovery.js" defer></script>' if editor else ""
@@ -210,7 +216,7 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(title)} | {name}</title><link rel="stylesheet" href="/style.css">{fonts}
 <body data-collection="{collection_key}"{' data-supervised="yes"' if manager and manager.supervisor else ''} style="{esc(css)}">
-<nav class="site" aria-label="Workspace"><strong class="workspace-brand"><a href="/"{brand_current}>{logo}<span class="workspace-title" title="{name}">{name}</span></a></strong>
+<nav class="site" aria-label="Workspace"><strong class="workspace-brand"><a href="/"{brand_current}{brand_label}>{logo}{brand_text}</a></strong>
 <div class="workspace-links">{links}</div>
 {search}</nav>
 <main{layout}>{body}</main><footer class="workspace-footer"><span>KB Forge {esc(release_version())}</span>
@@ -707,11 +713,11 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
         rows.sort(key=lambda row: row[0])
         rows.sort(key=sort_key, reverse=sort in ("title-desc", "number-desc", "updated", "review-desc"))
         total = len(rows)
-        page_size = 100
-        page_count = max(1, (total + page_size - 1) // page_size)
-        requested_page = values.get("page", "")
-        page = min(page_count, max(1, int(requested_page))) if re.fullmatch(r"[0-9]{1,9}", requested_page) else 1
-        rows = rows[(page - 1) * page_size:page * page_size]
+        pages = max(1, (total + CATALOG_PAGE_SIZE - 1) // CATALOG_PAGE_SIZE)
+        requested = values.get("page", "")
+        page = min(pages, max(1, int(requested))) if re.fullmatch(r"[0-9]{1,9}", requested) else 1
+        start = (page - 1) * CATALOG_PAGE_SIZE
+        rows = rows[start:start + CATALOG_PAGE_SIZE]
 
         def bulk_check(path):
             key = f"{path.parent.name}/{path.stem}"
@@ -782,13 +788,8 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
             + select("review", "Maintenance", REVIEWS.items(), review, "All articles")
         )
         active = []
-        canonical = {**values, "group": group, "sort": sort, "view": view, "columns": column_value}
-        pagination = ""
-        if page_count > 1:
-            links = "".join(f'<a href="/catalog?{esc(urlencode({**canonical, "page": number}))}">{label}</a>'
-                            for label, number in (("Previous page", page - 1), ("Next page", page + 1))
-                            if 1 <= number <= page_count)
-            pagination = f'<nav class="toolbar" aria-label="Catalog pages">{links}<span>Page {page} of {page_count}</span></nav>'
+        canonical = {**{key: values.get(key, "") for key in ("q", *filter_labels)},
+                     "group": group, "sort": sort, "view": view, "columns": column_value}
         for key, title in filter_labels.items():
             if value := values.get(key):
                 reset_url = "/catalog?" + urlencode({**canonical, key: "", "page": 1})
@@ -800,10 +801,40 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
                 f'<label class="check-inline"><input type="checkbox" data-catalog-column value="{key}"'
                 f'{" checked" if key in columns else ""}> {label}</label>' for key, label in column_labels.items())
             columns_menu = f'<details class="toolbar-disclosure"><summary>Columns</summary><div class="inline-options">{column_choices}</div></details>'
-        bulk_action = (f'<form id="bulk-selection" class="toolbar" action="/bulk" method="post">{self.form_token()}'
+        bulk_action = (f'<form id="bulk-selection" class="toolbar" action="/bulk" method="post"'
+                       f' data-selection-scope="{esc(urlencode(canonical))}">{self.form_token()}'
                        '<button class="secondary" type="submit">Edit selected metadata</button>'
                        f'<button class="secondary" type="submit" formaction="{PROPOSAL_EXPORT}">Export selected Markdown</button>'
                        '<span role="status"></span></form>' if rows else '')
+        navigation = ""
+        if pages > 1:
+            def page_url(number):
+                return esc("/catalog?" + urlencode({**canonical, "page": number}))
+
+            previous = f'<a href="{page_url(page - 1)}" rel="prev">Previous</a>' if page > 1 else ""
+            following = f'<a href="{page_url(page + 1)}" rel="next">Next</a>' if page < pages else ""
+            numbers = []
+            last = 0
+            for number in sorted({1, pages, *range(max(1, page - 2), min(pages, page + 2) + 1)}):
+                if number > last + 1:
+                    numbers.append('<span aria-hidden="true">…</span>')
+                if number == page:
+                    numbers.append(f'<span aria-current="page" aria-label="Page {page}">{page}</span>')
+                else:
+                    numbers.append(f'<a href="{page_url(number)}" aria-label="Page {number}">{number}</a>')
+                last = number
+            preserved = "".join(hidden(key, value) for key, value in canonical.items())
+            navigation = (
+                f'<nav class="catalog-pagination" aria-label="Catalog pages">'
+                f'<span>Page {page} of {pages}</span>'
+                f'<div class="catalog-page-links">{previous}{"".join(numbers)}{following}</div>'
+                f'<form action="/catalog" method="get" class="catalog-page-jump">{preserved}'
+                f'<label>Go to page <input name="page" type="number" min="1" max="{pages}" step="1" '
+                f'value="{page}" required></label><button class="secondary">Go</button></form></nav>'
+            )
+        count = f'{total} {"edition" if total == 1 else "editions"}'
+        if pages > 1:
+            count = f'{start + 1}–{start + len(rows)} of {count}'
         self.page(
             "Article catalog",
             f"""<h1>Article catalog</h1>
@@ -818,9 +849,9 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
 <div class="catalog-filter-shell"><details class="toolbar-disclosure catalog-filters"><summary>Filters {f'({len(active)})' if active else ''}</summary>
 <div class="grid">{filters}</div><button class="secondary">Apply filters</button></details>
 <div class="filter-summary">{"".join(active)}<a href="/catalog?reset=1" data-reset-catalog>Reset filters and view</a></div></div>
-</form><div class="results-heading"><p>{total} {"edition" if total==1 else "editions"}</p>{bulk_action}
+</form><div class="results-heading"><p>{count}</p>{bulk_action}
 <a href="{PROPOSALS}">Revision proposals</a></div>
-<div class="catalog-results">{results}</div>{pagination}""",
+<div class="catalog-results">{results}</div>{navigation}""",
         )
 
     def classification_suggestions(self, rows, *, article_id=None, language=None):
@@ -1035,13 +1066,18 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
             review_note = (f'<dl class="article-review document-control no-print"><div><dt>Last completed review</dt><dd>{last}</dd></div>'
                            f'<div><dt>Next review</dt><dd>{review_deadline(metadata.get("review_on"))}</dd></div></dl>')
         alternates = f'<div class="actions article-editions">{"".join(editions)}</div>' if editions else ""
+        original = original_mode(self.repo, metadata)
+        original_download = (
+            action_menu("Download", [("Original PDF", article_url(path, "pdf") + "&download=1")])
+            if original else ""
+        )
         self.page(
             "Article",
             f"""<div class="toolbar no-print" aria-label="Article actions">
 <a class="button secondary" href="{esc(article_url(path, 'edit'))}">Edit</a>
 <a class="button" href="{esc(article_url(path, 'publish'))}">Publish</a>
-{menu}{alternates}</div>
-{branded_article(self.repo, path, article=(metadata, body), document_detail=review_note)}""",
+{original_download}{menu}{alternates}</div>
+{branded_article(self.repo, path, article=(metadata, body), document_detail=review_note, show_original_link=not original)}""",
             publication=True,
         )
 
@@ -1443,16 +1479,17 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
         downloads = [("Download Markdown package", package)]
         dependency_help = ""
         if original or pdf_available():
-            label = "Open original PDF" if original else "Open branded PDF"
-            pdf_link = (f'<a class="button" href="{esc(url)}" target="_blank" rel="noopener">{label} '
-                        '<span aria-hidden="true">↗</span><span class="visually-hidden"> (opens in a new tab)</span></a>')
+            if not original:
+                pdf_link = (f'<a class="button" href="{esc(url)}" target="_blank" rel="noopener">Open branded PDF '
+                            '<span aria-hidden="true">↗</span><span class="visually-hidden"> (opens in a new tab)</span></a>')
             downloads = [("Original PDF" if original else "Download PDF", url + "&download=1"), *downloads,
                          ("Download Markdown and PDFs", package + "&pdfs=1")]
         else:
             dependency_help = '<p class="muted">Install <code>requirements-pdf.txt</code> and restart KB Forge to enable PDFs.</p>'
         self.page("Publish article", f'''<div class="toolbar no-print">
 <a class="button secondary" href="{esc(article_url(path))}">Back to article</a>
-{pdf_link}{action_menu("Download", downloads)}</div>{dependency_help}{branded_article(self.repo, path, article=article)}''', publication=True)
+{pdf_link}{action_menu("Download", downloads)}</div>{dependency_help}
+{branded_article(self.repo, path, article=article, show_original_link=not original)}''', publication=True)
 
 
 def main(argv=None):

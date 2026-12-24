@@ -128,18 +128,22 @@ def selected_paths(repo, selection):
         yield repo.article_path(article_id, language)
 
 
-def create_export(repo, selection, *, all_editions=False):
+def create_export(repo, selection, *, all_editions=False, transform=None):
     with id_operation(repo):
         if all_editions:
             paths = sorted(repo.path("articles").glob("*/*.md"))
         else:
             paths = list(selected_paths(repo, selection))
+        if transform and not paths:
+            return "", None
         if not 1 <= len(paths) <= MAX_EDITIONS:
             raise ValueError(f"Select between 1 and {MAX_EDITIONS:,} language editions to export.")
         batch_id = uuid4().hex
-        batch = {"version": 1, "id": batch_id, "generation": 0, "stage": "exported",
+        batch = {"version": 1, "id": batch_id, "generation": 0,
+                 "stage": "review" if transform else "exported",
                  "created": datetime.now(timezone.utc).isoformat(), "articles": {}}
         sources = {}
+        proposals = {}
         total = 0
         filenames = set()
         for path in paths:
@@ -152,24 +156,36 @@ def create_export(repo, selection, *, all_editions=False):
                     or path.parent.resolve() != path.parent or filesystem_link(path)
                     or language not in repo.config["languages"]):
                 raise ValueError(f"Repair the unavailable or linked edition before export: {key}.")
-            if article_id not in batch["articles"]:
-                batch["articles"][article_id] = {"tree": tree_fingerprint(path.parent), "editions": {}, "title": ""}
-                sources[article_id] = {}
-            article = batch["articles"][article_id]
+            article = batch["articles"].get(article_id)
+            tree = article["tree"] if article else tree_fingerprint(path.parent)
             with path.open("rb") as stream:
                 data = stream.read(MAX_MARKDOWN + 1)
-            total += len(data)
-            if len(data) > MAX_MARKDOWN or total > MAX_EXPANDED:
+            if len(data) > MAX_MARKDOWN:
                 raise ValueError("Use Markdown editions up to 512 KiB each and 48 MiB in total.")
             source = data.decode("utf-8")
-            metadata, _ = parse_article(source)
+            metadata, body = parse_article(source)
             if (metadata.get("id") != article_id or metadata.get("language") != language
                     or type(metadata.get("revision")) is not int or metadata["revision"] < 1):
                 raise ValueError(f"Correct the ID, language or revision before export: {key}.")
-            if not article["title"]:
-                article["title"] = metadata.get("title") or article_id
-            article["editions"][language] = {"revision": metadata["revision"], "fingerprint": sha256(data).hexdigest()}
-            sources[article_id][language] = source
+            edition = {"revision": metadata["revision"], "fingerprint": sha256(data).hexdigest()}
+            if transform:
+                revised = transform(metadata, body)
+                if revised == body:
+                    continue
+                edition["proposal_fingerprint"] = sha256(revised.encode("utf-8")).hexdigest()
+                proposals.setdefault(article_id, {})[language] = revised
+            total += len(data)
+            if total > MAX_EXPANDED:
+                raise ValueError("Use Markdown editions up to 512 KiB each and 48 MiB in total.")
+            article = batch["articles"].setdefault(article_id, {
+                "tree": tree, "editions": {}, "title": metadata.get("title") or article_id,
+            })
+            if transform:
+                article["decision"] = "pending"
+            article["editions"][language] = edition
+            sources.setdefault(article_id, {})[language] = source
+        if not sources:
+            return "", None
         for article_id, article in batch["articles"].items():
             if tree_fingerprint(repo.path("articles", article_id)) != article["tree"]:
                 raise ValueError("An article changed during export. Try again.")
@@ -180,10 +196,30 @@ def create_export(repo, selection, *, all_editions=False):
             folder.mkdir()
             for article_id, editions in sources.items():
                 write_json(article_payload(folder, article_id), editions)
-            data = export_zip(batch, folder)
+            for article_id, editions in proposals.items():
+                write_json(article_payload(folder, article_id, proposed=True), editions)
+            data = None if transform else export_zip(batch, folder)
             write_json(folder / path.name, batch)
             folder.rename(path.parent)
         return batch_id, data
+
+
+def propose_contents_cleanup(repo):
+    from .contents import remove_static_contents
+    from .pdf import toc_depth
+    from .presentation import presentation
+
+    depth = toc_depth(repo)
+    if not depth:
+        return ""
+
+    def transform(metadata, body):
+        if presentation(repo, metadata).get("presentation", "article") == "article":
+            return remove_static_contents(body, depth)
+        return body
+
+    batch_id, _ = create_export(repo, (), all_editions=True, transform=transform)
+    return batch_id
 
 
 def proposal_zip_prefix(entries):

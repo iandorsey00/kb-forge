@@ -1060,22 +1060,53 @@ const bulkSelection = document.querySelector("#bulk-selection");
 if (bulkSelection) {
     const choices = [...document.querySelectorAll(".catalog-select")];
     const buttons = bulkSelection.querySelectorAll("button");
+    const key = "kbforge:catalog-selection:" + document.body.dataset.collection;
+    const scope = bulkSelection.dataset.selectionScope;
+    const selected = new Set(choices.filter(choice => choice.checked).map(choice => choice.value));
+    function restoreSelection() {
+        try {
+            const saved = JSON.parse(sessionStorage.getItem(key) || "null");
+            if (saved?.scope !== scope || !Array.isArray(saved.editions)) return;
+            selected.clear();
+            for (const edition of saved.editions) if (typeof edition === "string") selected.add(edition);
+        } catch {
+            // Selection on the current page still works without browser storage.
+        }
+    }
+    if (new URL(location.href).searchParams.has("page")) restoreSelection();
+    else {
+        try { sessionStorage.removeItem(key); } catch { /* Storage is optional. */ }
+    }
     const refresh = () => {
-        const count = new Set(choices.filter(choice => choice.checked).map(choice => choice.value)).size;
+        for (const choice of choices) choice.checked = selected.has(choice.value);
+        const count = selected.size;
         for (const button of buttons) button.disabled = !count;
         bulkSelection.querySelector("[role=status]").textContent = count ? count + " selected" : "";
     };
+    function saveSelection() {
+        try {
+            sessionStorage.setItem(key, JSON.stringify({scope, editions: [...selected]}));
+        } catch { /* Storage is optional. */ }
+    }
     document.querySelector(".catalog-results").addEventListener("change", (event) => {
         if (!choices.includes(event.target)) return;
-        for (const choice of choices) {
-            if (choice.value === event.target.value) choice.checked = event.target.checked;
-        }
+        if (event.target.checked) selected.add(event.target.value);
+        else selected.delete(event.target.value);
         refresh();
+        saveSelection();
+    });
+    window.addEventListener("pageshow", (event) => {
+        if (event.persisted) {
+            restoreSelection();
+            refresh();
+        }
     });
     bulkSelection.addEventListener("formdata", (event) => {
-        const selected = new Set(event.formData.getAll("edition"));
         event.formData.delete("edition");
         for (const edition of selected) event.formData.append("edition", edition);
+    });
+    bulkSelection.addEventListener("submit", () => {
+        try { sessionStorage.removeItem(key); } catch { /* Storage is optional. */ }
     });
     refresh();
 }

@@ -1,5 +1,14 @@
 # Changelog · 更新日志
 
+## v0.23.0 · Publication layouts and catalog navigation · 发布版式与目录导航
+
+- Choose Letter (default) or A4 and standard or centered artwork PDF layouts in collection settings. Cover note continuation lines align with the start of the note. Unsupported PDF glyphs use hollow squares.
+- 在知识库设置中选择 Letter（默认）或 A4 纸张以及标准版式或居中插图版式。封面说明续行使用悬挂缩进。PDF 不支持的字符显示为空心方框。
+- Generate linked article contents, review removal of obsolete contents lists, and download original PDFs from the download menu.
+- 自动生成文章目录链接，可审核并清理旧目录列表，并从下载菜单获取原始 PDF。
+- Organize article details, hide redundant names beside logos, and navigate filtered catalog results with numbered links or a direct page jump.
+- 整理文章信息，可隐藏标识旁的重复名称，并通过页码或输入页码浏览筛选结果。
+
 ## v0.22.0 · Spreadsheet document import · 电子表格文档导入
 
 - Review spreadsheet-linked PDFs from local folders or downloaded ZIPs. Save per-row outcomes, resume conversion, and confirm drafts with duplicate evidence. [Spreadsheet import guide](docs/spreadsheet-import.md)

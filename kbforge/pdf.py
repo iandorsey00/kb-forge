@@ -6,9 +6,10 @@ from pathlib import Path
 from importlib.util import find_spec
 from io import BytesIO
 
+from .contents import static_contents, without_static_contents
 from .diagrams import diagram_png, is_mermaid, render_mermaid, render_svg
 from .presentation import original_pdf, presentation
-from .repository import image_width, inline_text, load_article, pandoc
+from .repository import image_width, load_article, pandoc
 from .fonts import code_font, publication_fonts
 from .palette import paper_palette
 from urllib.parse import unquote, urlsplit
@@ -36,6 +37,11 @@ def pdf_filename(article_id, title):
     return f"{article_id} {clean.rstrip(' .')}.pdf" if clean else f"{article_id}.pdf"
 
 
+DEFAULT_PAPER = "Letter"
+PAPER_SIZES = ("Letter", "A4")
+PDF_LAYOUTS = ("standard", "centered-tiles")
+
+
 def pdf_theme(repo, metadata):
     """Resolve a collection theme, applying the article-specific cover if present."""
     settings = repo.config.get("publishing", {})
@@ -45,13 +51,20 @@ def pdf_theme(repo, metadata):
             assets[key] = str(theme_asset(repo, settings[key], IMAGE_SUFFIXES))
     if metadata.get("cover_pdf"):
         assets["cover_pdf"] = str(theme_asset(repo, metadata["cover_pdf"], {".pdf"}))
-    size = settings.get("paper", "A4")
-    if size not in ("A4", "Letter"):
+    size = settings.get("paper", DEFAULT_PAPER)
+    if size not in PAPER_SIZES:
         raise ValueError("Publishing paper must be A4 or Letter.")
-    depth = settings.get("toc_depth", 2)
+    layout = settings.get("pdf_layout", "standard")
+    if layout not in PDF_LAYOUTS:
+        raise ValueError("Publishing PDF layout must be standard or centered-tiles.")
+    return {**assets, "paper": size, "toc_depth": toc_depth(repo), "pdf_layout": layout}
+
+
+def toc_depth(repo):
+    depth = repo.config.get("publishing", {}).get("toc_depth", 2)
     if type(depth) is not int or not 0 <= depth <= 6:
         raise ValueError("Publishing toc_depth must be an integer from 0 to 6.")
-    return {**assets, "paper": size, "toc_depth": depth}
+    return depth
 
 
 COVER_IMAGES = {"logo", "cover_image", "header_image", "footer_image"}
@@ -331,7 +344,7 @@ def export_pdf(repo, path, *, article=None):
     theme["organization"] = repo.config["branding"].get("name", "")
     source_blocks = json.loads(pandoc(body, "json"))["blocks"]
     if theme["toc_depth"]:
-        source_blocks = without_inline_contents(source_blocks, theme["toc_depth"])
+        source_blocks = without_static_contents(source_blocks, static_contents(source_blocks, theme["toc_depth"]))
     blocks = list(pdf_blocks(repo, path, source_blocks))
     try:
         return render_pdf(metadata, theme, blocks)
@@ -339,26 +352,3 @@ def export_pdf(repo, path, *, article=None):
         raise ValueError(
             "Page layout failed. Check for content too large to fit."
         ) from error
-
-
-def without_inline_contents(blocks, depth):
-    """Remove a contents navigation list when the PDF can generate its own."""
-    for index, block in enumerate(blocks[:-1]):
-        if block["t"] != "Header" or inline_text(block["c"][2]).strip().casefold() not in {
-            "contents", "table of contents", "目录",
-        }:
-            continue
-        entries = blocks[index + 1]
-        if entries["t"] == "BulletList":
-            items = entries["c"]
-        elif entries["t"] == "OrderedList":
-            items = entries["c"][1]
-        else:
-            continue
-        if (items and all(len(item) == 1 and item[0]["t"] in ("Plain", "Para")
-                          and len(item[0]["c"]) == 1 and item[0]["c"][0]["t"] == "Link"
-                          and item[0]["c"][0]["c"][-1][0].startswith("#") for item in items)
-                and any(node["t"] == "Header" and 1 <= node["c"][0] <= depth
-                        for node in blocks[index + 2:])):
-            return blocks[:index] + blocks[index + 2:]
-    return blocks

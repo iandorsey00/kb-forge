@@ -138,16 +138,19 @@ class SpreadsheetImportTest(unittest.TestCase):
         sections = "## Setup\n\nPreparation.\n\n## Procedure\n\nSteps.\n\n## Verification\n\nChecks."
         old_contents = "## Contents\n\n- [Setup](#setup)\n\n"
         markup = branded_article(self.repo, path, article=(draft, sections))
-        self.assertIn('class="article-contents"', markup)
+        self.assertIn('class="publication-contents"', markup)
         body = old_contents + sections
         from kbforge.repository import save_article
 
         save_article(path, draft, body)
         original = path.read_bytes()
-        self.assertIn('id="contents"', branded_article(self.repo, path))
+        self.repo.templates["article"]["replace_static_contents"] = False
+        saved = branded_article(self.repo, path)
+        self.assertIn('id="contents"', saved)
+        self.assertNotIn('class="publication-contents"', saved)
         self.repo.templates["article"]["replace_static_contents"] = True
         cleaned = branded_article(self.repo, path)
-        self.assertIn('class="article-contents"', cleaned)
+        self.assertIn('class="publication-contents"', cleaned)
         self.assertNotIn('id="contents"', cleaned)
         self.assertEqual(path.read_bytes(), original)
 

@@ -189,13 +189,16 @@ def record_article_edit(metadata, body):
     metadata["updated_on"] = date.today().isoformat()
 
 
-def pandoc(markdown, output):
+def pandoc(markdown, output, *, source_positions=False):
+    reader = "gfm+attributes-yaml_metadata_block-raw_html"
+    if source_positions:
+        reader += "+sourcepos"
     try:
         result = subprocess.run(
             [
                 "pandoc",
                 "--sandbox",
-                "--from=gfm+attributes-yaml_metadata_block-raw_html",
+                f"--from={reader}",
                 f"--to={output}",
             ],
             input=markdown,

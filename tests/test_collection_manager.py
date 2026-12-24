@@ -81,6 +81,25 @@ class CollectionManagerTest(unittest.TestCase):
             collection_settings(self.repo, {**values, "directory": str(other / "archives"), "hours": "1"})
         self.assertEqual(config.read_bytes(), original)
 
+    def test_appearance_settings_apply_without_changing_collection_name(self):
+        config = self.repo.config
+        ids = config["identifiers"]
+        values = {"name": config["branding"]["name"], "prefix": ids["prefix"], "digits": str(ids["digits"]),
+                  "start": str(ids["start"]), "separator": ids["separator"],
+                  "advanced": "yes", "languages": ", ".join(config["languages"]), "default_review_days": "",
+                  "missing_review_dates": "", "overdue_reviews": "", "outdated_translations": "",
+                  "workspace_name": "", "accent": "", "navigation": "", "background": "",
+                  "brand_color": "", "workspace_logo": "", "workspace_show_name": "hide",
+                  "article_show_name": "hide", "pdf_paper": "A4", "pdf_layout": "centered-tiles"}
+        proposed = collection_settings(self.repo, values)
+        apply_settings(self.repo, values, config_fingerprint(config), config_fingerprint(proposed))
+        saved = Repository(self.collection).config
+        self.assertEqual(saved["branding"]["name"], config["branding"]["name"])
+        self.assertFalse(saved["branding"]["show_name"])
+        self.assertFalse(saved["workspace"]["show_name"])
+        self.assertEqual(saved["publishing"]["paper"], "A4")
+        self.assertEqual(saved["publishing"]["pdf_layout"], "centered-tiles")
+
     def test_restore_keeps_history_trash_and_registry_and_refuses_overwrite(self):
         for relative in ("history/FIELD-000001/保留.md", "trash/FIELD-000005/en-US.md"):
             path = self.collection / relative

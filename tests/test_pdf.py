@@ -46,6 +46,42 @@ class PublishingTest(unittest.TestCase):
                 export_pdfs(repo, failed)
             self.assertFalse(failed.exists())
 
+    def test_centered_tiles_supports_letter_default_and_a4(self):
+        from PIL import Image
+        from pypdf import PdfReader
+        from reportlab.lib.pagesizes import A4, LETTER
+
+        with TemporaryDirectory() as directory:
+            collection = Path(directory) / "collection"
+            shutil.copytree(Path(__file__).resolve().parents[1] / "example", collection)
+            repo = Repository(collection)
+            for name, size in (("cover.png", (60, 40)), ("band.png", (60, 6))):
+                Image.new("RGB", size, "lightgray").save(repo.path("branding", name))
+            repo.config["publishing"] = {
+                "pdf_layout": "centered-tiles", "cover_image": "cover.png",
+                "header_image": "band.png", "footer_image": "band.png",
+                "toc_depth": 0,
+            }
+            edition = repo.article_path("FIELD-000001", "en-US")
+            metadata, body = load_article(edition)
+            metadata.update(status="draft", cover_note="Sample note for the cover.")
+            for paper, dimensions in ((None, LETTER), ("A4", A4)):
+                with self.subTest(paper=paper or "Letter (default)"):
+                    if paper:
+                        repo.config["publishing"]["paper"] = paper
+                    pdf = PdfReader(BytesIO(export_pdf(repo, edition, article=(metadata, body))))
+                    self.assertEqual(len(pdf.pages), 2)
+                    for page in pdf.pages:
+                        self.assertAlmostEqual(float(page.mediabox.width), dimensions[0], places=2)
+                        self.assertAlmostEqual(float(page.mediabox.height), dimensions[1], places=2)
+                    cover = pdf.pages[0].extract_text()
+                    self.assertIn("Draft", cover)
+                    self.assertIn("Sample note for the cover.", cover)
+                    self.assertIn("Updated", cover)
+                    interior = pdf.pages[1].extract_text()
+                    self.assertIn("FIELD-000001", interior)
+                    self.assertIn("Page 2", interior)
+
     def test_task_markers_and_bundled_symbol_fallback(self):
         from pypdf import PdfReader
 
@@ -63,6 +99,35 @@ class PublishingTest(unittest.TestCase):
             self.assertEqual(text.count("☒"), 2)
             self.assertNotIn("•", text)
             self.assertIn("Symbols: ☐ ☑ ☒ ✓", text)
+
+    def test_missing_glyphs_render_as_hollow_squares(self):
+        from pypdf import PdfReader
+
+        with TemporaryDirectory() as directory:
+            collection = Path(directory) / "collection"
+            shutil.copytree(Path(__file__).resolve().parents[1] / "example", collection)
+            repo = Repository(collection)
+            repo.config.pop("publishing", None)
+            article = repo.article_path("FIELD-000001", "en-US")
+            metadata, _ = load_article(article)
+            body = (
+                "## Step \uf0d8\n\n"
+                "Text \uf0d8 and ✓.\n\n"
+                "| Status |\n| --- |\n| Ready \uf0d8 |\n\n"
+                "```text\n  A\uf0d8B\n```\n"
+            )
+            save_article(article, {**metadata, "title": "Example \uf0d8"}, body)
+            source = article.read_bytes()
+            with self.assertLogs("kbforge.pdf_renderer", level="WARNING") as logs:
+                pdf = PdfReader(BytesIO(export_pdf(repo, article)))
+            self.assertEqual(len(logs.records), 1)
+            self.assertEqual(logs.records[0].getMessage().count("U+F0D8"), 1)
+            pages = [page.extract_text() for page in pdf.pages]
+            self.assertIn("Example □", pages[0])
+            self.assertIn("Step □", pages[1])
+            for text in ("Step □", "Text □ and ✓.", "Ready □", "  A□B"):
+                self.assertIn(text, pages[2])
+            self.assertEqual(article.read_bytes(), source)
 
     def test_sized_list_image_and_distinct_quote_and_code_fills(self):
         from pypdf import PdfReader
@@ -185,6 +250,26 @@ class PublishingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Cover element 1 text does not fit"):
             export_pdf(repo, article)
 
+    def test_cover_note_appears_on_generated_cover(self):
+        from pypdf import PdfReader
+
+        repo = Repository(Path(__file__).resolve().parents[1] / "example")
+        article = repo.article_path("FIELD-000002", "en-US")
+        metadata, body = load_article(article)
+        metadata["cover_note"] = "Fictional cover note.\nSecond line."
+        publishing = repo.config.setdefault("publishing", {})
+        title = {"field": "title", "x": 10, "y": 24, "width": 80, "height": 12}
+        note = {"field": "cover_note", "x": 10, "y": 62, "width": 80, "height": 10}
+        for layout in (None, [title], [title, note]):
+            with self.subTest(layout=layout):
+                if layout is None:
+                    publishing.pop("cover_layout", None)
+                else:
+                    publishing["cover_layout"] = layout
+                pdf = PdfReader(BytesIO(export_pdf(repo, article, article=(metadata, body))))
+                self.assertIn("Fictional cover note.\nSecond line.", pdf.pages[0].extract_text())
+                self.assertNotIn("Fictional cover note.", "".join(page.extract_text() for page in pdf.pages[1:]))
+
     def test_generated_covers_label_the_revision_in_each_language(self):
         from pypdf import PdfReader
 
@@ -229,7 +314,7 @@ class PublishingTest(unittest.TestCase):
             html = (site / "articles/FIELD-000002/en-US.html").read_text(
                 encoding="utf-8"
             )
-            self.assertIn("Author: Alex &amp; Casey", html)
+            self.assertIn("<dt>Author</dt><dd>Alex &amp; Casey</dd>", html)
 
             pdf = PdfReader(BytesIO(export_pdf(repo, article)))
             self.assertEqual(pdf.metadata.author, "Alex & Casey")
