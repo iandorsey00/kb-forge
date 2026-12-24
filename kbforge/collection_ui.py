@@ -50,6 +50,9 @@ def setting_rows(kind, data, label):
                                                     ("original-pdf", "Original PDF"))),
                 ("pdf_cover", "Generated PDF cover", (("", "Template default"), ("true", "On"), ("false", "Off"))),
                 ("pdf_toc", "Generated PDF contents", (("", "Template default"), ("true", "On"), ("false", "Off"))),
+                ("html_toc", "Automatic HTML contents", (("", "Template default"), ("true", "On"), ("false", "Off"))),
+                ("replace_static_contents", "Replace an authored link-only contents list",
+                 (("", "Keep existing contents"), ("true", "Replace in HTML"), ("false", "Keep existing contents"))),
             ):
                 current = values.get(field, "")
                 current = str(current).lower() if isinstance(current, bool) else current

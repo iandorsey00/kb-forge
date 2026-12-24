@@ -17,7 +17,7 @@ def validate_presentation(template):
     mode = template.get("presentation", "article")
     if not isinstance(mode, str) or mode not in MODES:
         raise ValueError("Document type presentation must be article, compact, or original-pdf.")
-    for name in ("pdf_cover", "pdf_toc"):
+    for name in ("pdf_cover", "pdf_toc", "html_toc", "replace_static_contents"):
         if name in template and type(template[name]) is not bool:
             raise ValueError(f"Document type {name} must be a boolean.")
 

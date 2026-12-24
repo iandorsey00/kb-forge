@@ -8,10 +8,10 @@ from itertools import islice
 from pathlib import Path
 import re
 import shutil
-from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from .article_changes import install_article_files
+from .collection_files import collection_staging
 from .renumber import LINKS, id_operation
 from .repository import ARTICLE_ASSET, INITIAL_BODY, TOKEN, article_source, load_article, read_mapping, record_article_edit, write_json
 
@@ -44,8 +44,8 @@ def snapshot(repo, article_id, summary, *, attribution="", expected=None, kind="
     parent = repo.path("history", "revisions", article_id)
     parent.mkdir(parents=True, exist_ok=True)
     destination = parent / new_revision_id()
-    with TemporaryDirectory(dir=parent, prefix=".staging-") as temporary:
-        entry = Path(temporary) / "entry"
+    with collection_staging(parent, ".staging-") as temporary:
+        entry = temporary / "entry"
         shutil.copytree(source, entry / "article")
         if tree_fingerprint(entry / "article") != before or tree_fingerprint(source) != before:
             raise ValueError("The article changed while its recovery copy was being made.")

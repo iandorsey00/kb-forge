@@ -1,5 +1,14 @@
 # Changelog · 更新日志
 
+## v0.22.0 · Spreadsheet document import · 电子表格文档导入
+
+- Review spreadsheet-linked PDFs from local folders or downloaded ZIPs. Save per-row outcomes, resume conversion, and confirm drafts with duplicate evidence. [Spreadsheet import guide](docs/spreadsheet-import.md)
+- 从本机文件夹或已下载的 ZIP 审核电子表格链接的 PDF。按行保存结果、继续转换，并根据重复项证据确认草稿。
+- Recover editable headings and bounded figure crops, with original-page evidence and optional local OCR. Original-first templates preserve PDF bytes.
+- 提取可编辑标题和限额图像裁剪，提供原始页面证据和可选的本机 OCR。原始 PDF 模板逐字节保留 PDF。
+- Preserve collection-inherited Windows file access during imports, restores, and revision recovery. Add catalog pagination, automatic HTML contents and visible fallback for missing PDF glyphs.
+- 导入、还原和修订恢复时保留 Windows 知识库继承的文件权限。新增目录分页、自动 HTML 目录和 PDF 缺失字符的可见替代文本。
+
 ## v0.21.0 · Reviewed document migration · 文档迁移审核
 
 - Scan and classify originals in place. Review source revisions, conversion fidelity, and original-first drafts in the private source catalog.

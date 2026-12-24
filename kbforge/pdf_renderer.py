@@ -467,6 +467,12 @@ def render_pdf(metadata, theme, blocks):
     if not story:
         style = doc.styles["title"]
         story.append(Paragraph(fonts.markup(str(metadata["title"]), style.fontWeight), style))
+    note = metadata.get("cover_note")
+    if isinstance(note, str) and note and not (
+        cover is None and theme.get("generated_cover", True)
+        and any(box.get("field") == "cover_note" for box in theme.get("cover_layout") or [])
+    ):
+        story.append(Paragraph(fonts.markup(note, fonts.weights["body"]), doc.styles["body"]))
     levels = max(1, depth - 1)
     if any(block.get("level", 0) in range(1, depth + 1) for block in blocks):
         toc = TableOfContents(dotsMinLevel=0)
@@ -505,9 +511,6 @@ def render_pdf(metadata, theme, blocks):
     ):
         style = ParagraphStyle("byline", parent=doc.styles["body"], keepWithNext=True)
         story.append(Paragraph(fonts.markup(byline, style.fontWeight), style))
-    if note := metadata.get("cover_note"):
-        if isinstance(note, str):
-            story.append(Paragraph(fonts.markup(note, fonts.weights["body"]), doc.styles["body"]))
     story.extend(flow or [Spacer(1, 1)])
     # Reflow until the contents entries and page numbers agree.
     doc.multiBuild(story)

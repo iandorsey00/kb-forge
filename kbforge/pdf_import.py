@@ -193,7 +193,7 @@ def graphics_warnings(path, count, check):
     return warnings
 
 
-def extract_pdf(path, filename, *, cancelled, ocr_language=""):
+def extract_pdf(path, filename, *, cancelled, ocr_language="", editable_layout=False):
     if ocr_language not in OCR_LANGUAGES:
         raise ValueError("Choose a supported local OCR language.")
     programs = text_tools()
@@ -256,7 +256,8 @@ def extract_pdf(path, filename, *, cancelled, ocr_language=""):
                    if ocr else "No usable text was recovered. Choose a PDF with a text layer or enable local OCR and retry.")
         return PDFExtraction(None, [message], True, "", "metadata", title)
     if image_pages:
-        warnings.append("Raster images on PDF pages " + page_numbers(image_pages) + " were omitted.")
+        warnings.append("Compare raster images on PDF pages " + page_numbers(image_pages) + " with the recovered figures."
+                        if editable_layout else "Raster images on PDF pages " + page_numbers(image_pages) + " were omitted.")
     if missing:
         warnings.append("No usable text was recovered from PDF pages " + page_numbers(missing) + ". Check the original pages.")
     if damaged:
@@ -275,20 +276,76 @@ def extract_pdf(path, filename, *, cancelled, ocr_language=""):
         warnings.append("The local PDF tools reported a problem. Compare all pages with the original.")
     graphics = graphics_warnings(path, len(pages), check)
     warnings.extend(graphics)
+    assets, layout_loss = {}, False
+    if editable_layout:
+        from .pdf_layout import editable_layout as recover_layout
+
+        sections, assets, notices, layout_loss = recover_layout(path, extracted, sections, recognized, literal_markdown, check)
+        warnings.extend(notices)
     metadata = json.dumps({"title": filename.rsplit(".", 1)[0][:200]}, ensure_ascii=False)
     edition = ("---\n" + metadata + "\n---\n\n" + "\n\n".join(sections) + "\n").encode("utf-8")
-    proposal = Source({"source.md": edition}, {}) if len(edition) <= MAX_MARKDOWN else None
+    proposal = Source({"source.md": edition}, assets) if len(edition) <= MAX_MARKDOWN else None
     if proposal is None:
         warnings.append("The extracted Markdown exceeds the 512 KiB article import limit.")
-    loss = bool(missing or damaged or image_pages or tool_warning or recognized or failures or graphics)
+    loss = bool(missing or damaged or image_pages or tool_warning or recognized or failures or graphics or layout_loss)
     coverage = "partial" if missing or damaged or tool_warning or recognized or failures else "full"
     return PDFExtraction(proposal, warnings, loss, "\n\n".join(searchable), coverage, title)
 
 
-def convert_pdf(path, filename, *, cancelled, ocr_language=""):
-    result = extract_pdf(path, filename, cancelled=cancelled, ocr_language=ocr_language)
+def convert_pdf(path, filename, *, cancelled, ocr_language="", editable_layout=False):
+    result = extract_pdf(path, filename, cancelled=cancelled, ocr_language=ocr_language, editable_layout=editable_layout)
     if result.coverage == "metadata":
         raise ValueError(result.warnings[0])
     if result.proposal is None:
         raise ValueError("The PDF proposal exceeds the 512 KiB Markdown limit. Split the PDF before importing.")
     return result.proposal, result.warnings, result.loss
+
+
+def probe_pdf_tools(*, ocr_language=""):
+    """Exercise the same isolated worker with a tiny, known text PDF."""
+    from tempfile import TemporaryDirectory
+    from .pdf_layout import crop_pdf, read_layout
+
+    if ocr_language not in OCR_LANGUAGES:
+        raise ValueError("Choose a supported local OCR language.")
+    deadline = monotonic() + 15
+
+    def check():
+        if monotonic() >= deadline:
+            raise ValueError("The isolated PDF tool check timed out.")
+
+    programs = text_tools()
+    if not all(programs.values()):
+        raise ValueError("Install Poppler's pdfinfo, pdftotext, and pdfimages.")
+    text = b"BT /F1 14 Tf 25 150 Td (KB Forge worker check) Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 240] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length " + str(len(text)).encode() + b" >>\nstream\n" + text + b"\nendstream",
+    ]
+    pdf = b"%PDF-1.4\n"
+    offsets = []
+    for number, obj in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf += f"{number} 0 obj\n".encode() + obj + b"\nendobj\n"
+    xref = len(pdf)
+    pdf += f"xref\n0 {len(offsets) + 1}\n0000000000 65535 f \n".encode()
+    pdf += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets)
+    pdf += f"trailer\n<< /Size {len(offsets) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    with TemporaryDirectory(prefix="kbforge-pdf-check-") as directory:
+        path = Path(directory) / "worker.pdf"
+        path.write_bytes(pdf)
+        pages, _, _, _ = read_pdf(path, programs, check)
+        if len(pages) != 1 or b"KB Forge worker check" not in pages[0]:
+            raise ValueError("The isolated PDF worker returned unexpected text.")
+        positioned, _ = read_layout(path, 1, check)
+        if not any(line[-1] == "KB Forge worker check" for line in positioned[0]["lines"]):
+            raise ValueError("The isolated layout reader returned unexpected text.")
+        crop_pdf(path, 1, (300, 240), (10, 10, 50, 50), check)
+        if ocr_language:
+            tools = ocr_programs(ocr_language, check)
+            text, _, _ = ocr_page(path, 1, ocr_language, tools, check)
+            if not usable(text):
+                raise ValueError("Local OCR could not read the isolated check page.")

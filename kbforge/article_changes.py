@@ -5,8 +5,8 @@ import os
 from pathlib import Path
 import re
 from shutil import copyfile
-from tempfile import TemporaryDirectory
 
+from .collection_files import collection_staging
 from .repository import ARTICLE_ASSET, TOKEN, read_mapping, write_json
 
 JOURNAL = ".article-recovery"
@@ -97,8 +97,8 @@ def install_article_files(repo, updates, *, expected=None, owner=""):
     registry = repo.path("registry")
     require_clean(registry)
     journal = registry / JOURNAL
-    with TemporaryDirectory(dir=registry, prefix=".article-stage-", ignore_cleanup_errors=True) as work:
-        staging = Path(work) / "pending"
+    with collection_staging(repo.root, ".article-stage-") as work:
+        staging = work / "pending"
         staging.mkdir()
         entries = []
         for index, (path, data) in enumerate(updates.items()):
@@ -130,11 +130,11 @@ def install_article_files(repo, updates, *, expected=None, owner=""):
                 if entry["new_parent"]:
                     path.parent.mkdir(exist_ok=True)
                 os.replace(journal / f"{index}.new", path)
-            journal.rename(Path(work) / "completed")
+            journal.rename(work / "completed")
         except BaseException:
             try:
                 restore_originals(repo, journal, entries)
-                journal.rename(Path(work) / "rolled-back")
+                journal.rename(work / "rolled-back")
             except (OSError, ValueError) as failure:
                 raise ValueError(f"{RECOVERY_REQUIRED} {failure}") from failure
             raise
@@ -152,7 +152,7 @@ def recover_article_update(repo):
         record = read_mapping((journal / "changes.json").read_text(encoding="utf-8"))
         if record.get("version") != 1 or not isinstance(record.get("files"), list):
             raise ValueError("The article recovery record is unrecognized. Keep a copy of it and restore from backup.")
-        with TemporaryDirectory(dir=journal.parent, prefix=".article-stage-", ignore_cleanup_errors=True) as work:
+        with collection_staging(repo.root, ".article-stage-") as work:
             restore_originals(repo, journal, record["files"])
-            journal.rename(Path(work) / "rolled-back")
+            journal.rename(work / "rolled-back")
         return True

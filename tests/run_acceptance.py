@@ -56,6 +56,7 @@ from test_revision_proposals import RevisionProposalTest
 from test_site_release import SiteReleaseTest
 from test_source_catalog import SourceCatalogTest
 from test_source_profiles import SourceProfilesTest
+from test_spreadsheet_import import SpreadsheetImportTest, SpreadsheetPagesTest
 from test_transfer import TransferTest
 from test_supervisor import SupervisorTest, assisted_update_fixture
 
@@ -375,7 +376,7 @@ class AcceptanceResult(unittest.TextTestResult):
 def acceptance_cases():
     loader = unittest.TestLoader()
     return [test for case in (ImportLifecycleTest, InventoryMigrationTest, SourceCatalogTest, SourceProfilesTest, TransferTest,
-                              MigrationSourcesTest,
+                              MigrationSourcesTest, SpreadsheetImportTest, SpreadsheetPagesTest,
                               RevisionProposalTest, GovernanceTest, SiteReleaseTest,
                               CollectionManagerTest, SupervisorTest)
             for test in loader.loadTestsFromTestCase(case)] + [BrowserTest(name) for name in BROWSER_CHECKS]

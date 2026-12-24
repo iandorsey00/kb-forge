@@ -65,6 +65,7 @@ COVER_FIELDS = {
     "status",
     "language",
     "organization",
+    "cover_note",
 }
 
 

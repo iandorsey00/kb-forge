@@ -109,6 +109,16 @@ def proposal_details(repo, plan, source):
 
 
 class Management:
+    def local_sheet_import(self):
+        from .source_catalog_ui import private_source_workspace
+
+        return private_source_workspace(self)
+
+    def spreadsheet_batch(self, values):
+        from .spreadsheet_ui import spreadsheet_page
+
+        spreadsheet_page(self, values)
+
     def document_batch_page(self, values):
         from .document_ui import batch_page
 
@@ -130,6 +140,7 @@ class Management:
 <button type="submit">Inspect source</button><a class="button secondary" href="/catalog">Cancel</a>
 <noscript><p>Enable JavaScript to upload here or use the command line.</p></noscript></form>
 <p><a href="/import/documents">Convert or resume a document batch</a></p>
+{'<p><a href="/import/spreadsheet">Review spreadsheet-linked PDFs</a></p>' if self.local_sheet_import() else ''}
 <p>For a reviewed transfer into another collection, use <code>python -m kbforge transfer --help</code>.</p>
 <p><a href="/revision-proposals">Import or resume a revision proposal batch</a></p></div>""")
 
@@ -227,12 +238,14 @@ class Management:
             except (ValueError, RecursionError) as error:
                 form_errors.append((name, str(error)))
         mode = values.get("mode", session.options.get("mode", "new"))
+        if durable and durable.new_only:
+            mode = "new"
         if durable and mode not in ("new", "update"):
             raise ValueError("Choose Create draft or Update existing for a converted document.")
         target = values.get("update_target" if mode == "update" else "preserve_target",
                             session.options.get("target", "")).strip()
         auto_target = not session.key or source_key != session.key
-        if recommended := values.get("choose_update"):
+        if not (durable and durable.new_only) and (recommended := values.get("choose_update")):
             mode, target = "update", recommended
         elif values.get("previous_source", source_key) != source_key:
             mode, target = "new", ""
@@ -241,7 +254,7 @@ class Management:
             staged = Path(staging) / "preview"
             plan = inspect_import(self.repo, source, staged, **request)
             recommended = list(recommended_matches(plan.duplicates))
-            if auto_target and mode == "new" and len(recommended) == 1:
+            if auto_target and mode == "new" and len(recommended) == 1 and not (durable and durable.new_only):
                 mode, target = "update", recommended[0][0]
                 request.update(mode=mode, target=target)
                 staged = Path(staging) / "suggested"
@@ -311,7 +324,7 @@ class Management:
         candidate_options = options([("", "Select an article"), *((key, candidates[key]) for key in candidate_order)], target if mode == "update" else "")
         modes = [("new", "Import as new"), ("update", "Update existing"), ("preserve", "Preserve ID for migration")]
         if durable:
-            modes = [("new", "Create draft"), ("update", "Update existing")]
+            modes = [("new", "Create draft")] if durable.new_only else [("new", "Create draft"), ("update", "Update existing")]
         findings = [*plan.findings, *(("Error", file, error) for file, error in form_errors)]
         errors = sum(level == "Error" for level, _, _ in findings)
         warnings = sum(level == "Warning" for level, _, _ in findings)
@@ -323,7 +336,9 @@ class Management:
                 ("Article", "Reason"), [(key, "; ".join(reasons)) for key, reasons in plan.duplicates]
             ), expanded=mode != "update")
         recommendation = ""
-        if len(recommended) == 1:
+        if durable and durable.new_only:
+            recommendation = ""
+        elif len(recommended) == 1:
             key, reasons = recommended[0]
             recommendation = alert(f"Recommended update: {key}. Evidence: {', '.join(reasons)}.")
             if mode != "update" or target != key:
@@ -337,12 +352,14 @@ class Management:
             if len(session.sources) > 1 else hidden("source", source_key)
         )
         confirm = ""
-        action = "/import/documents" if durable else "/import"
+        action = durable.url if durable else "/import"
         stage = durable.fields() if durable else hidden("stage", token)
         if session.signature and plan.permitted(separate=True):
             override = mode != "update" and bool(plan.duplicates)
             separate = checkbox("separate", "Authorize a separate copy despite the duplicate findings",
                                 control_id="import-separate", risk="override") if override else ""
+            if override and durable and durable.reason_required:
+                separate += '<label>Reason to keep a separate draft <textarea name="separate_reason" maxlength="1000" required></textarea></label>'
             labels = {"new": ("Create new article", "Confirm the proposed new article"),
                       "update": ("Apply article update", "Confirm this update to the saved article"),
                       "preserve": ("Import with preserved ID", "Confirm this migration and ID")}
@@ -359,11 +376,11 @@ class Management:
             "update": "Retain the existing ID. Material changes advance its revision.",
             "preserve": "Retain the source ID and revision for a migration or restoration.",
         }
-        breadcrumb = '<a href="/import">Import article</a>' if not durable else '<a href="/import/documents">Document batch</a>'
+        breadcrumb = '<a href="/import">Import article</a>' if not durable else f'<a href="{action}">Import batch</a>'
         preserve_field = f'''<fieldset class="mode-fields" data-mode-fields="preserve"{'' if mode == 'preserve' else ' disabled'}>
 <label>ID to preserve <input name="preserve_target" value="{esc(target if mode == 'preserve' else '')}" placeholder="Use the source ID"></label></fieldset>''' if not durable else ""
         review_actions = ('<button type="submit" class="secondary" form="import-settings" name="action" value="cancel" formnovalidate>Cancel import</button>'
-                          if not durable else '<a class="button secondary" href="/import/documents">Back to batch</a>')
+                          if not durable else f'<a class="button secondary" href="{action}">Back to batch</a>')
         refresh = "Save review and refresh preview" if durable else "Refresh preview"
         self.page("Preview import", f"""<nav class="editor-breadcrumb" aria-label="Breadcrumb">{breadcrumb}<span aria-hidden="true">/</span> Review</nav>
 <h1>Review import</h1>

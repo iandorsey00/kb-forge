@@ -309,7 +309,8 @@ def allocate(repo, ids, reserved, occupied):
 def template_capabilities(template):
     mode = template.get("presentation", "article")
     return (template.get("sections"), mode, template.get("pdf_cover", mode != "compact"),
-            template.get("pdf_toc", mode != "compact"))
+            template.get("pdf_toc", mode != "compact"), template.get("html_toc", mode == "article"),
+            template.get("replace_static_contents", False))
 
 
 def plan_transfer(repo, archive, scratch, legacy_digest=""):

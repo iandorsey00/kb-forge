@@ -167,6 +167,10 @@ def render_batch(handler, store, batch, *, watch=False):
 
 
 class SavedReview:
+    url = URL
+    new_only = False
+    reason_required = False
+
     def __init__(self, store, batch, key, previous, table_review):
         self.store = store
         self.batch = batch
@@ -214,9 +218,9 @@ class SavedReview:
         return ""
 
 
-def render_review(handler, store, batch, key, values=None, notice=""):
+def render_review(handler, store, batch, key, values=None, notice="", *, review_type=SavedReview):
     if store.receipt(batch, key).exists():
-        handler.redirect(URL)
+        handler.redirect(review_type.url)
         return
     source = store.source(batch, key)
     review = store.review(batch, key)
@@ -230,7 +234,7 @@ def render_review(handler, store, batch, key, values=None, notice=""):
         raise ValueError("Keep review Markdown under 512 KiB and metadata under 64 KiB.")
     session = ImportSession({"source.md": source}, float("inf"), key="source.md" if review else "",
                             options=review.get("options", {}))
-    durable = SavedReview(store, batch, key, generation, table_review_status(batch["items"][key], source))
+    durable = review_type(store, batch, key, generation, table_review_status(batch["items"][key], source))
     handler.render_import("", session, values, notice, durable=durable)
 
 

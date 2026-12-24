@@ -11,13 +11,13 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_IFDIR, S_IFREG, S_IFMT
-from tempfile import TemporaryDirectory
 from unicodedata import normalize
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
 
 from .catalog import group_values
+from .collection_files import collection_staging
 from .local_settings import local_process_lock
 from .renumber import LINKS, id_operation
 from .history import write_manifest
@@ -488,6 +488,8 @@ def inspect_import(repo, source, staged, *, mode="new", target="", corrections=N
             body = LINKS.sub(lambda m: m["destination"] + "../" + article_id if m["id"] == source_id else m[0], body)
         if mode == "update" and file.is_file():
             old, old_body = load_article(file)
+            if old.get("title") and old.get("title") != metadata.get("title"):
+                metadata.setdefault("legacy_title", old.get("legacy_title") or old["title"])
             for key in TRACKED | {"_kbforge_last_review"}:
                 if key in old:
                     metadata[key] = old[key]
@@ -648,12 +650,14 @@ def guard_import(repo, confirmation):
 
 
 def install_import(repo, source, *, expected=None, expected_destination=None, separate=False,
-                   confirmation=None, **options):
+                   confirmation=None, verify_input=None, review_reason="", **options):
     """Revalidate inside the collection writer lock and roll back failed installations."""
     with (guard_import(repo, confirmation) as operation,
           id_operation(repo, owner="kbforge-docx:" + operation if operation else ""),
-          TemporaryDirectory(prefix=".import-", dir=repo.path("registry")) as directory):
-        staged = Path(directory) / "article"
+          collection_staging(repo.path("registry"), ".import-") as directory):
+        staged = directory / "article"
+        if verify_input:
+            verify_input()
         plan = inspect_import(repo, source, staged, **options)
         if plan.mode == "update" and expected_destination is not None and plan.destination_fingerprint != expected_destination:
             raise ValueError(STALE_ARTICLE)
@@ -683,6 +687,8 @@ def install_import(repo, source, *, expected=None, expected_destination=None, se
                       "language": next(iter(plan.editions)), "before": plan.destination_fingerprint,
                       "after": tree_fingerprint(staged), "snapshot": snapshot.name if snapshot else "",
                       "source_keys": source_keys, "reserved_on": date.today().isoformat(), "signature": plan.signature}
+            if review_reason:
+                intent["separate_reason"] = review_reason
             write_json(confirmation, intent)
         if plan.unchanged:
             return plan

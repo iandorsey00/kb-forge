@@ -969,12 +969,16 @@ class BrowserTest(unittest.TestCase):
 
     def test_large_catalog_layout_and_columns(self):
         template, body = load_article(self.repo.article_path("FIELD-000003", "zh-CN"))
-        for number in range(10, 106):
+        for number in range(10, 110):
             key = f"FIELD-{number:06d}"
             path = self.repo.article_path(key, "zh-CN")
             path.parent.mkdir()
             save_article(path, {**template, "id": key, "status": "draft",
                          "title": f"合成测试文章 {number}：测试很长的标题 " + "长标题" * 30}, body)
+        self.workspace("/catalog?group=none", "document.querySelectorAll('.result-row').length >= 100")
+        self.click('nav[aria-label="Catalog pages"] a')
+        self.wait(lambda: self.js("location.search.includes('page=2') && document.querySelectorAll('.result-row').length < 100"),
+                  "second catalog page")
         self.workspace("/catalog?group=none", "document.querySelectorAll('.result-row').length >= 100")
         self.capture_artifact("catalog-desktop")
         self.cdp("Emulation.setDeviceMetricsOverride", width=420, height=860, deviceScaleFactor=1, mobile=False)
