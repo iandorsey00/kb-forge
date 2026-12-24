@@ -1,9 +1,12 @@
 """Conservative editable PDF layout using bounded Poppler coordinates and crops."""
 
 from collections import Counter
+from contextlib import suppress
 from math import ceil, floor, isfinite
+from pathlib import Path
 import re
 import shutil
+from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 from .pdf_process import pdf_tool
@@ -19,10 +22,27 @@ def layout_xml(path, check):
     program = shutil.which("pdftohtml")
     if not program:
         raise ValueError("Install Poppler's pdftohtml to inspect original headings and figure positions.")
-    raw, uncertain = pdf_tool(
-        program, ["-xml", "-stdout", "-dataurls", "-fmt", "png", "-zoom", "1", "-nomerge", "-q", str(path)],
-        label="PDF layout inspection", check=check, limit=MAX_LAYOUT,
-    )
+    with TemporaryDirectory(prefix="kbforge-pdf-layout-") as directory:
+        folder = Path(directory)
+        output = folder / "layout.xml"
+        shutil.copyfile(path, folder / "source.pdf")
+
+        def bounded_output():
+            check()
+            with suppress(FileNotFoundError):
+                if output.stat().st_size > MAX_LAYOUT:
+                    raise ValueError("The PDF layout exceeded the XML output limit.")
+
+        _, uncertain = pdf_tool(
+            program, ["-xml", "-dataurls", "-fmt", "png", "-zoom", "1", "-nomerge", "-q", "source.pdf", "layout"],
+            label="PDF layout inspection", check=bounded_output, limit=MAX_LAYOUT, cwd=folder,
+        )
+        if not output.is_file():
+            raise ValueError("Poppler did not write layout XML.")
+        with output.open("rb") as stream:
+            raw = stream.read(MAX_LAYOUT + 1)
+        if len(raw) > MAX_LAYOUT:
+            raise ValueError("The PDF layout exceeded the XML output limit.")
     raw = raw.replace(b'<!DOCTYPE pdf2xml SYSTEM "pdf2xml.dtd">', b"", 1)
     if b"<!DOCTYPE" in raw or b"<!ENTITY" in raw:
         raise ValueError("Unexpected declaration in PDF layout output.")
@@ -139,9 +159,10 @@ def editable_layout(path, extracted, sections, recognized, literal, check):
     notices = ["Review the recovered headings and reading order against the original PDF."]
     try:
         data, uncertain = layout_xml(path, check)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as error:
         check()
-        return sections, {}, notices + ["Original headings and figure positions could not be verified."], True
+        reason = str(error) if isinstance(error, ValueError) else "The isolated layout output could not be opened."
+        return sections, {}, notices + [reason], True
     pages = data.findall("page")
     if len(pages) != len(sections):
         return sections, {}, notices + ["Layout output did not match the original page count."], True

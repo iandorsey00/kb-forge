@@ -13,12 +13,13 @@ from ._pdf_worker import ISOLATION_ERROR, MEMORY_EXCEEDED
 MAX_DIAGNOSTICS = 16 * 1024
 
 
-def pdf_tool(program, arguments, *, label, check, limit, source=None):
+def pdf_tool(program, arguments, *, label, check, limit, source=None, cwd=None):
     check()
     command = [sys.executable, "-I", str(Path(__file__).with_name("_pdf_worker.py")), program, *arguments]
     with subprocess.Popen(
         command, stdin=source if source is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=os.name != "nt",
+        cwd=cwd,
         env={**os.environ, "LC_ALL": "C", "LANG": "C", "OMP_THREAD_LIMIT": "1"},
     ) as child:
         output = {}

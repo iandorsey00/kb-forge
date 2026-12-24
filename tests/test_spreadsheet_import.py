@@ -188,7 +188,7 @@ class SpreadsheetImportTest(unittest.TestCase):
         self.store.stage_row(batch["id"], one, preview["items"][one]["selected"])
         batch = self.convert(one)
         plan, values = self.review(batch, one)
-        self.assertIn("## Assembly sequence", plan.editions["en-US"][1])
+        self.assertIn("## Assembly sequence", plan.editions["en-US"][1], batch["items"][one]["warnings"])
         body = plan.editions["en-US"][1]
         self.assertLess(body.index("Start with the blue"), body.index("assets/page-1-figure-1.png"))
         self.assertLess(body.index("assets/page-1-figure-1.png"), body.index("Check the indicator"))

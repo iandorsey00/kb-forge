@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -20,8 +21,8 @@ from kbforge.repository import Repository, article_source, initialize_collection
 
 SERVICE = "S-1-5-19"
 CHECK = """
-param([Parameter(Mandatory=$true)][string]$Root)
 $ErrorActionPreference = 'Stop'
+$Root = Split-Path -Parent $PSCommandPath
 $Paths = Get-Content -LiteralPath (Join-Path $Root 'checks.json') -Raw | ConvertFrom-Json
 $Results = foreach ($Path in $Paths) {
     try {
@@ -50,25 +51,36 @@ class WindowsCollectionAccessTest(unittest.TestCase):
     def run_command(self, *args):
         process = subprocess.run(args, capture_output=True, text=True, timeout=30)
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        return process.stdout
 
     def service_read(self, paths):
         task = "KBForge-Fictional-Reader-" + uuid4().hex
         results = self.root / "receipts" / "check.json"
         results.unlink(missing_ok=True)
         write_json(self.root / "checks.json", list(map(str, paths)))
-        action = subprocess.list2cmdline(["powershell.exe", "-NoProfile", "-NonInteractive",
-                                         "-ExecutionPolicy", "RemoteSigned", "-File", str(self.root / "check.ps1"),
-                                         "-Root", str(self.root)])
-        self.run_command("schtasks.exe", "/Create", "/TN", task, "/SC", "ONCE", "/ST", "00:00", "/TR", action,
-                         "/RU", r"NT AUTHORITY\LOCAL SERVICE", "/F")
+        executable = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+
+        def quoted(value):
+            return "'" + str(value).replace("'", "''") + "'"
+
+        arguments = f'-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{self.root / "check.ps1"}"'
+        # Set the service-account logon type explicitly. The task has no time trigger.
+        command = f"""
+$ErrorActionPreference = 'Stop'
+$Action = New-ScheduledTaskAction -Execute {quoted(executable)} -Argument {quoted(arguments)} -WorkingDirectory {quoted(self.root)}
+$Principal = New-ScheduledTaskPrincipal -UserId '{SERVICE}' -LogonType ServiceAccount
+Register-ScheduledTask -TaskName '{task}' -Action $Action -Principal $Principal | Out-Null
+"""
+        self.run_command(str(executable), "-NoProfile", "-NonInteractive", "-Command", command)
         try:
             self.run_command("schtasks.exe", "/Run", "/TN", task)
             deadline = monotonic() + 25
             while not results.is_file() and monotonic() < deadline:
                 sleep(.1)
             if not results.is_file():
-                self.run_command("schtasks.exe", "/Query", "/TN", task, "/V", "/FO", "LIST")
-                self.fail("The native Local Service task did not return a receipt.")
+                status = self.run_command(str(executable), "-NoProfile", "-NonInteractive", "-Command",
+                                          f"(Get-ScheduledTaskInfo -TaskName '{task}').LastTaskResult")
+                self.fail(f"The native Local Service task did not return a receipt. Task result {status.strip()}.")
             record = json.loads(results.read_text(encoding="utf-8-sig"))
             self.assertEqual(record["identity"], SERVICE)
             return record["results"]
@@ -79,7 +91,8 @@ class WindowsCollectionAccessTest(unittest.TestCase):
         from os import replace
         from test_source_catalog import vector_pdf
 
-        self.root = Path(self.enterContext(TemporaryDirectory(prefix="kbforge-acl-")))
+        # A service account may be denied access by a hosted interactive user's profile.
+        self.root = Path(self.enterContext(TemporaryDirectory(prefix="kbforge-acl-", dir=os.environ["ProgramData"])))
         self.run_command("icacls.exe", str(self.root), "/grant", "*" + SERVICE + ":(OI)(CI)(RX)")
         receipts = self.root / "receipts"
         receipts.mkdir()
