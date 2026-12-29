@@ -72,7 +72,7 @@ def render_body(repo, path, body, link_for=article_url, **options):
 
 def render_body_parts(repo, path, body, link_for, *, strict_diagrams=False, staged=None,
                       hide_generated_captions=False, attachment_name=None, attachment_url=None,
-                      contents_depth=0, replace_static_contents=True, knowledge=None):
+                      contents_depth=0, replace_static_contents=True, knowledge=None, text_only=False):
     """Rewrite local links and images at the AST level before generating HTML."""
     ast = json.loads(pandoc(body, "json"))
 
@@ -99,7 +99,9 @@ def render_body_parts(repo, path, body, link_for, *, strict_diagrams=False, stag
         if not isinstance(value, dict):
             return value
         kind = value.get("t")
-        if is_mermaid(value):
+        if text_only and kind == "Image":
+            return {"t": "Span", "c": [["", [], []], rewrite(value["c"][1])]}
+        if not text_only and is_mermaid(value):
             try:
                 diagram = render_mermaid(value["c"][1])
             except ValueError as error:
@@ -273,7 +275,7 @@ def original_document(repo, path, metadata, link):
 
 
 def branded_article(repo, path, link_for=article_url, *, article=None, rendered=None, document_detail="",
-                    original_link=None, contents="", show_original_link=True):
+                    original_link=None, contents="", show_original_link=True, citable=False):
     metadata, body = article if article is not None else load_article(path)
     template = presentation(repo, metadata)
     mode = template.get("presentation", "article")
@@ -283,7 +285,8 @@ def branded_article(repo, path, link_for=article_url, *, article=None, rendered=
         rendered, contents = render_body_parts(
             repo, path, body, link_for, hide_generated_captions=mode != "article",
             attachment_name=metadata.get("original_pdf") if mode == "original-pdf" else None,
-            attachment_url=attachment, **contents_options(repo, template),
+            attachment_url=attachment, knowledge=ArticleText() if citable else None,
+            **contents_options(repo, template),
         )
     brand = repo.config["branding"]
     article_style = css(paper_palette(brand))

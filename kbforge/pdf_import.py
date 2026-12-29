@@ -173,6 +173,7 @@ class PDFExtraction:
     text: str
     coverage: str
     title: str
+    pages: tuple = ()
 
 
 def graphics_warnings(path, count, check):
@@ -219,6 +220,7 @@ def extract_pdf(path, filename, *, cancelled, ocr_language="", editable_layout=F
     warnings = [PDF_TEXT_NOTE]
     missing, damaged, sections, recognized, failures, weak_pages = [], [], [], [], [], []
     searchable = []
+    evidence = []
     for number, (text, is_damaged) in enumerate(extracted, 1):
         check()
         if ocr and number in needs_ocr:
@@ -238,6 +240,7 @@ def extract_pdf(path, filename, *, cancelled, ocr_language="", editable_layout=F
                     if text:
                         portions.extend(("Embedded PDF text", literal_markdown(text), "Local OCR text"))
                     searchable.append("\n".join(filter(None, (text, scanned))))
+                    evidence.append((number, searchable[-1], True))
                     portions.append(literal_markdown(scanned))
                     sections.append("\n\n".join(portions))
                     if is_damaged:
@@ -250,6 +253,7 @@ def extract_pdf(path, filename, *, cancelled, ocr_language="", editable_layout=F
             missing.append(number)
         else:
             searchable.append(text)
+            evidence.append((number, text, False))
         sections.append(f"## PDF page {number}\n\n" + (literal_markdown(text) or "No text was recovered from this page."))
     if len(missing) == len(pages):
         message = ("No usable text was recovered by local OCR. Check the scan and selected language or provide a text PDF."
@@ -289,7 +293,7 @@ def extract_pdf(path, filename, *, cancelled, ocr_language="", editable_layout=F
         warnings.append("The extracted Markdown exceeds the 512 KiB article import limit.")
     loss = bool(missing or damaged or image_pages or tool_warning or recognized or failures or graphics or layout_loss)
     coverage = "partial" if missing or damaged or tool_warning or recognized or failures else "full"
-    return PDFExtraction(proposal, warnings, loss, "\n\n".join(searchable), coverage, title)
+    return PDFExtraction(proposal, warnings, loss, "\n\n".join(searchable), coverage, title, tuple(evidence))
 
 
 def convert_pdf(path, filename, *, cancelled, ocr_language="", editable_layout=False):

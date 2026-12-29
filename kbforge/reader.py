@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlsplit
 
 from .network import AddressHTTPServer, READER_HEALTH, authority, print_deployment
 from .repository import LANGUAGE, TOKEN, read_mapping
-from .site_api import api_files
+from .site_api import CATALOG_PATH, api_files
 from .site_release import active_release, load_release
 
 MEDIA_TYPES = {
@@ -161,6 +161,11 @@ class ReaderHandler(BaseHTTPRequestHandler):
         if origins and origins != [origin]:
             self.reply(403, b"Cross-origin request refused.\n")
             return
+        if (path in ("/chat", "/chat.js") and os.getenv("KNOWLEDGE_PUBLISHED_KEY")
+                and self.command in ("GET", "HEAD", "POST")
+                and (self.server.settings.proxy or not self.headers.get_all("Authorization"))):
+            from . import chat
+            return chat.reader(self, path, origin)
         if self.command not in ("GET", "HEAD"):
             self.reply(405, b"This service is read-only.\n")
             return
@@ -172,6 +177,8 @@ class ReaderHandler(BaseHTTPRequestHandler):
             return
         name = "index.html" if path == "/" else path[1:]
         try:
+            chat_home = (name == "index.html" and os.getenv("KNOWLEDGE_PUBLISHED_KEY")
+                         and CATALOG_PATH in self.server.site.current()[1])
             file = self.server.site.file(name)
             stream = file.open("rb")
         except FileNotFoundError:
@@ -181,6 +188,13 @@ class ReaderHandler(BaseHTTPRequestHandler):
             self.reply(503, b"Publication unavailable. Contact the operator.\n")
             return
         with stream:
+            if chat_home:
+                # Add navigation at serve time only. Static and offline copies stay unchanged.
+                body = stream.read().replace(b'</header>', b'<a href="/chat">Chat</a></header>', 1)
+                self.respond(200, MEDIA_TYPES[".html"], len(body))
+                if self.command == "GET":
+                    self.wfile.write(body)
+                return
             self.respond(200, MEDIA_TYPES[file.suffix.lower()], os.fstat(stream.fileno()).st_size)
             if self.command == "GET":
                 shutil.copyfileobj(stream, self.wfile)

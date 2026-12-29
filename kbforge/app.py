@@ -19,7 +19,7 @@ import sys
 from tempfile import TemporaryDirectory, TemporaryFile
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
-from . import release_version
+from . import chat, release_version
 from .backup import backup_collections, backup_schedule, run_scheduled_backup
 from .catalog import PUBLIC_GROUPS, WORKSPACE_GROUPS, category_search_text, clean_category, group_values
 from .collection_manager import CollectionWorkspaces
@@ -207,6 +207,8 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
         links = (f'<a href="/catalog"{catalog_current}>Catalog</a>'
                  f'<a class="workspace-settings" href="/settings"{settings_current}>Settings</a>' +
                  action_menu("Create", (("New article", "/create"), ("Import article", "/import")))) if self.repo else ""
+        if chat.review_enabled(self):
+            links += '<a href="/chat">Chat</a>'
         if self.has_source_catalog():
             current = ' aria-current="page"' if route in SOURCE_ROUTES else ""
             links += f'<a href="{SOURCE_CATALOG}"{current}>Sources</a>'
@@ -231,7 +233,8 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
 
     def dispatch(self, method):
         manager = getattr(self.server, "collection_manager", None)
-        with manager.write_lock if manager and method == "POST" else nullcontext():
+        mutation = method == "POST" and self.path.partition("?")[0] != "/chat"
+        with manager.write_lock if manager and mutation else nullcontext():
             self.dispatch_request(method, manager)
 
     def dispatch_request(self, method, manager):
@@ -346,6 +349,8 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
                 values["edition"] = form.get("edition", [])
             if target.path == SOURCE_ASSIGNMENTS and method == "POST":
                 values["source_records"] = form.get("source_record", [])
+            if target.path == "/chat" or (method == "GET" and target.path == "/chat.js"):
+                return chat.workspace(self, method, target.path, values)
             if target.path in SOURCE_ROUTES:
                 self.source_dispatch(method, target.path, values)
                 return
@@ -1078,7 +1083,7 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
 <a class="button secondary" href="{esc(article_url(path, 'edit'))}">Edit</a>
 <a class="button" href="{esc(article_url(path, 'publish'))}">Publish</a>
 {original_download}{menu}{alternates}</div>
-{branded_article(self.repo, path, article=(metadata, body), document_detail=review_note, show_original_link=not original)}""",
+{branded_article(self.repo, path, article=(metadata, body), document_detail=review_note, show_original_link=not original, citable=chat.review_enabled(self))}""",
             publication=True,
         )
 

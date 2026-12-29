@@ -205,6 +205,8 @@ If PDF generation fails, the export reports the article ID and language and remo
 
 Add `--include-api` when exporting or publishing a site to make its published editions available as JSON. See the [API guide](docs/api.md) for the Windows smoke test, endpoint and field reference, access policy, structured citations, offline Lumen 7 example and incremental ingest workflow. Run `python -m kbforge COLLECTION --knowledge-report` to review published text coverage and advisories locally.
 
+Try [local Chat](docs/chat.md) for cited answers, passage search and restricted draft review. Chat is disabled by default.
+
 ### Publish and roll back a site
 
 Add named filesystem destinations to the collection's `kbforge.yaml`:

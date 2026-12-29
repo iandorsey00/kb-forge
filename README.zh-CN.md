@@ -204,6 +204,8 @@ python3 -m kbforge work-collection --export-site --output published-site
 
 导出或发布站点时加上 `--include-api`，即可生成已发布版本的 JSON。请参阅 [API 指南](docs/api.zh-CN.md)，了解 Windows 快速测试、端点与字段、访问策略、章节引用、Lumen 7 离线示例及增量同步流程。运行 `python -m kbforge COLLECTION --knowledge-report` 可在本地检查已发布正文的覆盖情况和建议。
 
+[本地对话试用指南（英文）](docs/chat.md)介绍带引用的回答、段落检索和受限草稿审阅。默认关闭。
+
 ### 发布和回滚站点
 
 在知识库的 `kbforge.yaml` 中配置具名的文件系统发布目标。
