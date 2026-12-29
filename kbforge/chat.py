@@ -16,7 +16,7 @@ def review_enabled(handler):
     root = os.getenv("KBFORGE_CHAT_COLLECTION")
     return bool(root and handler.repo and os.getenv("KNOWLEDGE_REVIEW_KEY")
                 and ip_address(handler.server.server_address[0]).is_loopback
-                and Path(root).resolve() == handler.repo.root)
+                and Path(root).is_absolute() and Path(root).resolve() == handler.repo.root)
 
 
 def page(languages, label, token=""):
@@ -55,7 +55,14 @@ def query(scope, source, values):
 def request_answer(scope, source, values):
     from .chat_feed import published, review
 
+    from .repository import LANGUAGE
+
     language = values["language"]
+    history = json.loads(values["history"])
+    if (not LANGUAGE.fullmatch(language) or not 0 < len(values["question"].strip()) <= 1000
+            or not isinstance(history, list) or len(history) > 4
+            or any(not isinstance(q, str) or len(q) > 1000 for q in history)):
+        raise ValueError("Invalid conversation")
     warnings = []
 
     def snapshot(notices):
@@ -64,7 +71,7 @@ def request_answer(scope, source, values):
         return list(review(source, language, os.getenv("KBFORGE_CHAT_DRAFTS") == "1", notices))
 
     data = dict(documents=snapshot(warnings), language=language, question=values["question"],
-                history=json.loads(values["history"]))
+                history=history)
     route = "/v1/search" if values["mode"] == "search" else "/v1/chat"
     key = os.environ[f"KNOWLEDGE_{scope.upper()}_KEY"]
     client = HTTPConnection("127.0.0.1", int(os.getenv("KNOWLEDGE_PORT", "8777")),
@@ -96,7 +103,7 @@ def workspace(handler, method, path, values):
         return handler.send_content(page(handler.repo.config["languages"], label, handler.token))
     try:
         result = query("review", handler.repo, values)
-    except (ValueError, OSError, HTTPException, LookupError, TypeError):
+    except (ValueError, OSError, HTTPException, LookupError, TypeError, RecursionError):
         return handler.send_content("{}", 503, JSON)
     handler.send_content(result, content_type=JSON)
 
@@ -110,7 +117,7 @@ def reader(handler, path, origin):
         if handler.command == "POST":
             size = int(handler.headers.get("Content-Length", 0))
             if (path != "/chat" or handler.headers.get_all("Origin") != [origin]
-                    or handler.headers.get("X-KB-Chat") != "1" or not 0 < size <= 32768):
+                    or handler.headers.get("X-KB-Chat") != "1" or not 0 < size <= 65536):
                 return handler.reply(403, b"Invalid chat request.")
             fields = parse_qs(handler.rfile.read(size).decode(), max_num_fields=8)
             body = query("published", site, {k: v[0] for k, v in fields.items()})
@@ -122,7 +129,7 @@ def reader(handler, path, origin):
             languages = sorted({e["language"] for e in entries})
             body = page(languages, "Published documentation").encode()
             mime = "text/html; charset=utf-8"
-    except (ValueError, OSError, HTTPException, LookupError, TypeError):
+    except (ValueError, OSError, HTTPException, LookupError, TypeError, RecursionError):
         return handler.reply(503, b"Chat unavailable.")
     handler.respond(200, mime, len(body))
     if handler.command != "HEAD":

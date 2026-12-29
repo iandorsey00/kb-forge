@@ -300,6 +300,8 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
                 # Keep form mutations tied to this server process and bound upload size.
                 size = int(self.headers.get("Content-Length", "0"))
                 limit = 24 * 1024 * 1024 if target.path in ("/import", "/import/docx", "/import/documents", PROPOSALS) else 12 * 1024 * 1024
+                if target.path == "/chat":
+                    limit = 65536
                 if not 0 < size <= limit:
                     raise ValueError("The form is empty or exceeds the upload limit.")
                 if (

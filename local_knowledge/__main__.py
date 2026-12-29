@@ -21,8 +21,11 @@ class Ollama:
     def call(self, action, **payload):
         connection = HTTPConnection("127.0.0.1", self.port, timeout=self.timeout)
         try:
-            connection.request("POST", "/api/" + action, json.dumps(payload),
-                               {"Content-Type": "application/json"})
+            if action == "tags":
+                connection.request("GET", "/api/tags")
+            else:
+                connection.request("POST", "/api/" + action, json.dumps(payload),
+                                   {"Content-Type": "application/json"})
             response = connection.getresponse()
             if response.status != 200:
                 raise ValueError("Local model request failed")
@@ -35,6 +38,16 @@ class Ollama:
         if "cloud" in model.lower() or info.get("remote_model") or info.get("remote_host"):
             raise ValueError("Only installed local models are supported")
         return model
+
+    def embedding_identity(self):
+        # An installed tag can be replaced without changing the configured name.
+        name = self.embedding
+        if ":" not in name.rsplit("/", 1)[-1]:
+            name += ":latest"
+        for item in self.call("tags")["models"]:
+            if item.get("name") == name and item.get("digest"):
+                return name + "@" + item["digest"]
+        raise ValueError("Embedding model is not installed locally.")
 
     def embed(self, texts):
         return self.call("embed", model=self.local(self.embedding), input=texts,
@@ -88,6 +101,8 @@ def main():
     module = os.getenv("KNOWLEDGE_PROVIDER", "ollama")
     provider = Ollama() if module == "ollama" else import_module(module).Provider()
     if "--check" in sys.argv:
+        if isinstance(provider, Ollama):
+            print("Embedding model", provider.embedding_identity())
         print("Embedding dimensions", len(provider.embed(["Local test"])[0]))
         if isinstance(provider, Ollama):
             print("Installed generation model", provider.local(provider.model))
@@ -98,8 +113,13 @@ def main():
         sys.exit("Configure distinct scope secrets of at least 32 characters.")
     server = ThreadingHTTPServer(("127.0.0.1", int(os.getenv("KNOWLEDGE_PORT", "8777"))), Handler)
     server.keys = keys
-    server.engine = Engine(provider)
-    server.serve_forever()
+    with server:
+        server.engine = Engine(provider, os.getenv("KNOWLEDGE_CACHE"))
+        print(f"Local knowledge service listening on 127.0.0.1:{server.server_port}")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == "__main__":

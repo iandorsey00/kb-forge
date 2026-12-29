@@ -10,39 +10,103 @@ Chat is opt-in. The ordinary workspace, exported files, backups, offline reader 
 
 Use a dedicated trusted workstation for review. Anyone with local workstation access can use the workspace. It has no per-user login. Do not forward it, put it behind the reader proxy or run it on a shared employee desktop. Anonymous LAN workspaces cannot enable review Chat. For employee access use only the published reader with the [authenticated proxy](network.md), applying the same policy to the entire origin including `/chat`, `/chat.js`, article and API paths. Permit same-origin POST to `/chat` and preserve Origin and Host. Anonymous reader mode makes **published** Chat anonymous too.
 
-## Windows 11 local trial
+## Install beside an existing Windows 11 deployment
 
-Use PowerShell in the checkout. Install normal KB Forge prerequisites including Pandoc. Run these checks under the actual service account. Keep Ollama on 127.0.0.1, disable its cloud features with `OLLAMA_NO_CLOUD=1` in the Ollama server environment and restart it. Keep its browser origins restricted. Block outbound network access for inference and inbound access to ports 11434 and 8777. Never proxy either port. Use only already installed local models. No startup path pulls a model.
+Use a new PowerShell session under a dedicated local pilot account. Leave the existing application, services, scheduled tasks and collection untouched. Use local storage outside sync folders and restrict the pilot directory to the pilot account and administrators. Install Git, Python 3.13 with the Windows launcher and Pandoc first. Run the following blocks in order, stopping on any error. Run installation commands before working with private material. The application itself requires no internet access.
 
 ```powershell
-ollama list
-py -3.13 -m local_knowledge --check
-py -3.13 -c "from kbforge.pdf_import import text_tools,ocr_tools,probe_pdf_tools; print(text_tools(),ocr_tools()); probe_pdf_tools(ocr_language='eng')"
+$ErrorActionPreference = 'Stop'
+$pilot = Join-Path $env:LOCALAPPDATA 'KBForgeChatPilot'
+if (Test-Path $pilot) { throw 'Choose a fresh pilot folder.' }
+New-Item -ItemType Directory -Path $pilot | Out-Null
+git clone --single-branch --branch feature/local-knowledge-chat https://github.com/iandorsey00/kb-forge.git "$pilot\app"
+Set-Location "$pilot\app"
+git rev-parse HEAD
+py -3.13 -m venv "$pilot\venv"
+$python = "$pilot\venv\Scripts\python.exe"
+& $python -m pip install -r requirements-import.txt -r requirements-network.txt -r requirements-pdf.txt
+pandoc --version
+$collection = "$pilot\collection"
+Copy-Item .\tests\fixtures\lumen $collection -Recurse
+$env:KBFORGE_COLLECTION_SCOPE = $collection
+$env:KBFORGE_RECENT_COLLECTIONS = "$pilot\recent.json"
+$env:KNOWLEDGE_CACHE = "$pilot\vectors.sqlite3"
+$env:KBFORGE_CHAT_COLLECTION = $collection
+$env:KBFORGE_CHAT_DRAFTS = '1'
+$env:KBFORGE_CHAT_OCR = ''
 ```
 
-Expect 1024 dimensions with the default embedding model. The generation check verifies local model metadata. Real generation is tested separately below. The PDF command exercises the isolated Poppler worker and English OCR. Use an empty language for Poppler alone or `chi_sim` for Simplified Chinese. Check PATH and Tesseract language packs in that account if it fails.
+Compare the Git revision with the handoff SHA before testing. Start with the fictional copy. For a separate private trial, use a fresh pilot directory and an approved **offline copy** instead of the Lumen copy. Remove live backup schedules, publication destinations, external source paths and repository remotes from that copy before opening it. Never point the pilot at live files. The workspace scope also rejects configured destinations outside the isolated collection. Use a new cache and export folder per trial. Set drafts to `0` for published-only review. Restart the workspace after changes.
 
-Run the following for a disposable local trial. The two long-lived child processes inherit their own environment at launch. Keep the same console open. Replace the fixture path with a reviewed test copy when ready.
+## Check ports and local dependencies
+
+Choose unused ports. The examples use 18775 for the workspace, 18776 for the reader and 18777 for the service. Only Ollama may already be listening. Never restart an existing production daemon for this test. Use an already secured local instance or start a dedicated one on another free port with the models already installed. Set the environment in the process that launches Ollama. Keep default restricted origins and block outbound access for inference. Never proxy the workspace, service or Ollama ports.
 
 ```powershell
-$env:KNOWLEDGE_REVIEW_KEY = py -3.13 -c "import secrets; print(secrets.token_hex(32))"
-$env:KNOWLEDGE_PUBLISHED_KEY = py -3.13 -c "import secrets; print(secrets.token_hex(32))"
-$service = Start-Process py -ArgumentList '-3.13 -m local_knowledge' -PassThru
+$workspacePort = 18775
+$readerPort = 18776
+$env:KNOWLEDGE_PORT = '18777'
+$env:OLLAMA_LOCAL_PORT = '11434'
+$env:OLLAMA_HOST = "127.0.0.1:$env:OLLAMA_LOCAL_PORT"
+$env:OLLAMA_NO_CLOUD = '1'
+$env:KNOWLEDGE_PROVIDER = 'ollama'
+$env:KNOWLEDGE_MODEL = 'qwen3.5:9b'
+$env:KNOWLEDGE_EMBED = 'qwen3-embedding:0.6b'
+$env:KNOWLEDGE_CONTEXT = '8192'
+Get-NetTCPConnection -State Listen | Where-Object LocalPort -in @($workspacePort,$readerPort,[int]$env:KNOWLEDGE_PORT,[int]$env:OLLAMA_LOCAL_PORT)
+# Only for a dedicated free port, if needed
+# $ollama = Start-Process ollama -ArgumentList 'serve' -PassThru
+ollama list
+& $python -m local_knowledge --check
+Get-Command pdfinfo,pdftotext,pdfimages,pdftoppm,tesseract -ErrorAction SilentlyContinue
+& $python -c "from kbforge.pdf_import import text_tools,ocr_tools; print(text_tools(),ocr_tools())"
+& $python -c "from kbforge.pdf_import import probe_pdf_tools; probe_pdf_tools()"
+```
+
+Confirm the Ollama listener uses loopback and the server has cloud features disabled. Setting the variables above does not reconfigure an existing process. Expect a local digest, 1024 embedding dimensions and the installed generation model. No automatic model downloads occur. Install Poppler for PDF extraction. For optional scanned pages install Tesseract and its language data. If discovery fails, prepend the actual binary folders to this session's PATH and set `TESSDATA_PREFIX` to the trained-data directory if necessary. Repeat the checks in the exact launch account. For OCR run the next block with `eng` or `chi_sim`.
+
+```powershell
+tesseract --list-langs
+$env:KBFORGE_CHAT_OCR = 'eng'
+& $python -c "import os; from kbforge.pdf_import import probe_pdf_tools; probe_pdf_tools(ocr_language=os.environ['KBFORGE_CHAT_OCR'])"
+```
+
+## Start the pilot
+
+Export only to a new local test folder. Keep the reader on loopback. The fixture uses HTML only. For original PDF reader tests configure [normal publication dependencies](../README.md) and omit `--html-only`. The review workspace reads eligible originals directly even without an export. Only the knowledge service needs both keys.
+
+```powershell
+$site = Join-Path $pilot ("site-" + [guid]::NewGuid())
+& $python -m kbforge $collection --export-site --include-api --html-only --output $site
+if ($LASTEXITCODE) { throw 'Export failed' }
+$env:KNOWLEDGE_REVIEW_KEY = & $python -c "import secrets; print(secrets.token_hex(32))"
+$env:KNOWLEDGE_PUBLISHED_KEY = & $python -c "import secrets; print(secrets.token_hex(32))"
+$service = Start-Process $python -ArgumentList '-m local_knowledge' -PassThru
 $reviewKey = $env:KNOWLEDGE_REVIEW_KEY
 Remove-Item Env:KNOWLEDGE_REVIEW_KEY
-$site = Join-Path $env:TEMP ("lamp-" + [guid]::NewGuid())
-py -3.13 -m kbforge .\tests\fixtures\lumen --export-site --include-api --html-only --output "$site"
-$reader = Start-Process py -ArgumentList "-3.13 -m kbforge network serve --mode server --host 127.0.0.1 --port 8776 --site `"$site`" --allow-anonymous-read" -PassThru
+$reader = Start-Process $python -ArgumentList "-m kbforge network serve --mode server --host 127.0.0.1 --port $readerPort --site `"$site`" --allow-anonymous-read" -PassThru
 Remove-Item Env:KNOWLEDGE_PUBLISHED_KEY
 $env:KNOWLEDGE_REVIEW_KEY = $reviewKey
-$env:KBFORGE_CHAT_COLLECTION = (Resolve-Path .\tests\fixtures\lumen).Path
-$env:KBFORGE_CHAT_DRAFTS = '1'
-py -3.13 -m kbforge "$env:KBFORGE_CHAT_COLLECTION" --port 8775
+$workspace = Start-Process $python -ArgumentList "-m kbforge `"$collection`" --port $workspacePort" -PassThru
+Remove-Item Env:KNOWLEDGE_REVIEW_KEY
+Remove-Variable reviewKey
+"http://127.0.0.1:$workspacePort/chat"
+"http://127.0.0.1:$readerPort/chat"
 ```
 
-Open [review](http://127.0.0.1:8775/chat) and [published](http://127.0.0.1:8776/chat) in separate tabs. The example uses a loopback anonymous reader with fictional articles. Omit `--html-only` for publications that should include PDFs. Configure normal PDF publishing prerequisites first. Only original PDFs referenced by eligible editions enter the review feed. Reader Chat can only extract PDFs already exported alongside the API.
+Check the three console windows for successful startup. Use the printed URLs. Keep the parent window for verification and shutdown. Store no keys in scripts, shell profiles, repository files or exports.
 
-Stop the workspace with Ctrl+C and close the two child consoles to stop the service and reader. Close the parent console to discard temporary credentials. Keep long-lived secrets in protected service environments outside the repository, collection and exported site. Set only the needed keys. Removing them and restarting KB Forge disables Chat. Restart both components to clear memory caches or rotate keys. Stop Ollama separately if needed.
+## Shutdown, rollback and cleanup
+
+Close the pilot tabs. Press Ctrl+C in the workspace, reader and knowledge service consoles. Stop a dedicated pilot Ollama daemon last if you started one. Verify `$workspace.HasExited`, `$reader.HasExited` and `$service.HasExited` and recheck the ports. Leave shared services alone. To restart in the same shell, rerun the startup block with fresh keys. To test restart reuse first ask a review question, restart and repeat it against the same collection and cache.
+
+For rollback, stop the pilot, close its PowerShell session to clear temporary settings and resume using the unchanged previous installation. No collection or API migration is needed. After shutdown, remove the pilot database and any matching journal, WAL or SHM files to reset the index. To uninstall, retain approved test evidence separately, then delete only the dedicated pilot folder including its test data, exports, environment and checkout. Follow local retention rules for derived data and backups.
+
+## Embedding storage
+
+Without `KNOWLEDGE_CACHE`, all passage embeddings are lost on service exit and rebuilt on the next search of each language and scope. The pilot sets an absolute SQLite path. The database stores hashed partition and passage identifiers and normalized vectors. Treat it as sensitive, unencrypted local data. Never put it in a collection, served directory or shared drive. No prompts, answers, secrets or passage text are stored there.
+
+Every request supplies a fresh authorized snapshot. SQLite cannot supply search results on its own. Changes to the embedded text, status or embedding model digest cause a miss. Unchanged passages survive a revision bump. A successful synchronization prunes obsolete keys for that scope and language, including an empty snapshot. Withdrawn content immediately becomes ineligible even when the model is offline. Unqueried partitions may retain vectors until refreshed or deleted. Each query still needs its own embedding. Extraction caches remain in memory. Use one service per database. Custom providers need a stable `embedding_identity()` string that changes with the embedding model to enable persistence.
 
 ## Operator settings
 
@@ -63,7 +127,7 @@ Select an exact edition language. **Find passages** skips generation. **Ask** us
 
 KB Forge uses the structured section extractor and image descriptions. It skips embedding the image bytes. The migration worker recovers text by page and optionally runs OCR on low-text PDF pages. Its existing limits apply, including 100 pages, 20 OCR pages and a 60-second conversion budget per file. Look for coverage warnings and compare scans manually. Image-only Markdown screenshots still need descriptions. An unavailable PDF leaves article text searchable.
 
-The service splits sections into overlapping passages of up to 960 characters, combines inverse-frequency keyword scores and cosine similarity, and returns up to five passages. Extraction and vector caches are process-local. A cold question can take minutes. The gateway rechecks the eligible snapshot before returning results. Retired, withdrawn, missing or excluded editions never participate in new searches. Old cache entries can persist in RAM until eviction or restart. No persisted chat, disk index or browser storage is created. Disable request-body logging in surrounding infrastructure.
+The service splits sections into overlapping passages of up to 960 characters, combines inverse-frequency keyword scores and cosine similarity, and returns up to five passages. Extraction caches are process-local. A cold question can take minutes. The gateway rechecks the eligible snapshot before returning results. Retired, withdrawn, missing or excluded editions never participate in new searches. Old cache entries can persist in RAM until eviction or restart. The application saves no chat history to disk or browser storage. Disable request-body logging in surrounding infrastructure.
 
 If embeddings fail, keyword search continues. If generation fails or citations are invalid, inspect the returned passages. If the service is stopped, the snapshot changes during generation, or two gateway requests are already running, retry later or use normal KB Forge search. A question sends the entire language snapshot over loopback. Measure size, cold indexing time and warm latency on the pilot copy before wider use.
 
@@ -92,9 +156,9 @@ The response has `answer` (string), `warnings` (strings) and `sources` (ordered 
 ## Acceptance
 
 ```powershell
-py -3.13 -m unittest discover -s tests -p test_chat.py
+& $python -m unittest discover -s tests -p test_chat.py
 $env:KB_REAL_MODELS = '1'
-py -3.13 -m unittest discover -s tests -p test_chat.py -v
+& $python -m unittest discover -s tests -p test_chat.py -v
 Remove-Item Env:KB_REAL_MODELS
 ```
 

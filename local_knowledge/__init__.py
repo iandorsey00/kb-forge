@@ -1,9 +1,10 @@
 """Local hybrid retrieval. Only the supplied snapshot is searchable."""
 from collections import Counter
-from hashlib import sha256
 import math
 import re
 from threading import Lock
+
+from .cache import VectorCache, fingerprint
 
 
 STOP_WORDS = set("a an and are can do does for how i in is it of on or the to what with".split())
@@ -42,26 +43,40 @@ def describe(row):
 
 
 class Engine:
-    def __init__(self, provider):
+    def __init__(self, provider, cache_path=None):
         self.provider = provider
-        self.vectors = {}
+        if cache_path and not callable(getattr(provider, "embedding_identity", None)):
+            raise ValueError("Persistent caching requires a provider with embedding_identity().")
+        self.cache = VectorCache(cache_path)
         self.lock = Lock()
 
-    def semantic(self, scope, texts, query):
-        # Reuse only embeddings, never hits or conversation state.
+    def semantic(self, scope, language, rows, texts, query):
+        partition = fingerprint(scope, language)
         with self.lock:
-            keys = [(scope, sha256(t.encode()).digest()) for t in texts]
-            missing = {k: t for k, t in zip(keys, texts) if k not in self.vectors}
+            if not rows:
+                self.cache.reconcile(partition, set())
+                return []
+            identity = getattr(self.provider, "embedding_identity", lambda: "session")
+            model = identity()
+            if not isinstance(model, str) or not model:
+                raise ValueError("Unknown embedding model")
+            keys = [fingerprint(type(self.provider).__module__, model, row["status"], text)
+                    for row, text in zip(rows, texts, strict=True)]
+            vectors = self.cache.reconcile(partition, set(keys))
+            missing = {k: t for k, t in zip(keys, texts) if k not in vectors}
             pending = list(missing)
             for i in range(0, len(pending), 24):
                 batch = pending[i:i + 24]
                 result = self.provider.embed([missing[k] for k in batch])
-                self.vectors.update(zip(batch, map(unit, result), strict=True))
-            vectors = [self.vectors[k] for k in keys]
-            if len(self.vectors) > 12000:
-                self.vectors.clear()
+                fresh = dict(zip(batch, map(unit, result), strict=True))
+                if identity() != model:
+                    raise ValueError("Embedding model changed during indexing")
+                self.cache.save(partition, fresh)
+                vectors.update(fresh)
         q = unit(self.provider.embed([query])[0])
-        return [sum(a*b for a, b in zip(q, v, strict=True)) for v in vectors]
+        if identity() != model:
+            raise ValueError("Embedding model changed during search")
+        return [sum(a*b for a, b in zip(q, vectors[key], strict=True)) for key in keys]
 
     def ask(self, scope, documents, language, question, history=(), search=False):
         if not isinstance(history, (tuple, list)) or not isinstance(question, str):
@@ -79,11 +94,10 @@ class Engine:
                    0.35 * sum(weights[w] for w in group & prior) for group in words]
         warnings = []
         similarities = [0.] * len(rows)
-        if rows:
-            try:
-                similarities = self.semantic(scope, texts, "\n".join([*history, question]))
-            except Exception:
-                warnings.append("Embeddings unavailable. Using keyword search.")
+        try:
+            similarities = self.semantic(scope, language, rows, texts, "\n".join([*history, question]))
+        except Exception:
+            warnings.append("Embeddings unavailable. Using keyword search.")
         scores = [s + 0.55 * x/(x+2) for s, x in zip(similarities, lexical)]
         sources = []
         for i in sorted(range(len(rows)), key=scores.__getitem__, reverse=True):
