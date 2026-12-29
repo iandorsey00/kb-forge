@@ -54,7 +54,6 @@ def query(scope, source, values):
 
 def request_answer(scope, source, values):
     from .chat_feed import published, review
-
     from .repository import LANGUAGE
 
     language = values["language"]
@@ -70,10 +69,11 @@ def request_answer(scope, source, values):
             return list(published(source, language, notices))
         return list(review(source, language, os.getenv("KBFORGE_CHAT_DRAFTS") == "1", notices))
 
+    credential = f"KNOWLEDGE_{scope.upper()}_KEY"
+    key = os.environ[credential]
     data = dict(documents=snapshot(warnings), language=language, question=values["question"],
                 history=history)
     route = "/v1/search" if values["mode"] == "search" else "/v1/chat"
-    key = os.environ[f"KNOWLEDGE_{scope.upper()}_KEY"]
     client = HTTPConnection("127.0.0.1", int(os.getenv("KNOWLEDGE_PORT", "8777")),
                             timeout=int(os.getenv("KBFORGE_CHAT_TIMEOUT", "300")))
     try:
@@ -84,7 +84,7 @@ def request_answer(scope, source, values):
             raise ValueError("Query failed")
         result = json.loads(response.read(1 << 20))
         # Publication changes, retirement and deletion invalidate in-flight answers.
-        if snapshot([]) != data["documents"]:
+        if os.getenv(credential) != key or snapshot([]) != data["documents"]:
             raise ValueError("Source changed")
         result["warnings"].extend(warnings)
         return json.dumps(result).encode()
@@ -103,6 +103,8 @@ def workspace(handler, method, path, values):
         return handler.send_content(page(handler.repo.config["languages"], label, handler.token))
     try:
         result = query("review", handler.repo, values)
+        if not review_enabled(handler):
+            return handler.send_content("{}", 403, JSON)
     except (ValueError, OSError, HTTPException, LookupError, TypeError, RecursionError):
         return handler.send_content("{}", 503, JSON)
     handler.send_content(result, content_type=JSON)

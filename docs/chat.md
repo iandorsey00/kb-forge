@@ -1,5 +1,7 @@
 # KB Forge Chat pilot
 
+For a pilot update, mobile commands and regression checks see [Chat reliability and acceptance](chat-reliability.md).
+
 Chat is opt-in. The ordinary workspace, exported files, backups, offline reader and [published v1 API](api.md) require no model software. No publication or draft status changes during indexing. Use a test copy first.
 
 | Entry point | Authority | Evidence |
@@ -117,17 +119,17 @@ Every request supplies a fresh authorized snapshot. SQLite cannot supply search 
 | Service | `OLLAMA_LOCAL_PORT` | 11434 on IPv4 loopback |
 | Service | `KNOWLEDGE_MODEL`, `KNOWLEDGE_EMBED` | `qwen3.5:9b`, `qwen3-embedding:0.6b` |
 | Service | `KNOWLEDGE_CONTEXT`, `KNOWLEDGE_TIMEOUT` | 8192 generation context, 120 seconds per model request |
-| Service | `KNOWLEDGE_PROVIDER` | `ollama`. An administrator can instead install a trusted local Python module exporting `Provider()` with `embed(list[str])` returning one vector per string and `generate(dict)` returning cited text. This executes code with service permissions. Review for offline operation first. |
+| Service | `KNOWLEDGE_PROVIDER` | `ollama`. An administrator can instead install a trusted local Python module exporting `Provider()` with `embed(list[str])` returning one vector per string and `generate(dict)` returning a JSON selection as described below. This executes code with service permissions. Review for offline operation first. |
 | Workspace | `KBFORGE_CHAT_COLLECTION`, `KBFORGE_CHAT_DRAFTS` | No collection, drafts excluded. Set an absolute path and use `1` to include drafts |
 | Gateway | `KBFORGE_CHAT_TIMEOUT`, `KBFORGE_CHAT_OCR` | 300 seconds for service response, OCR off. Set `eng` or `chi_sim` for scanned pages |
 
 ## Retrieval and verification
 
-Select an exact edition language. **Find passages** skips generation. **Ask** uses the last four questions in this tab to interpret follow-ups and retrieves fresh evidence each time. Prior generated answers are excluded from the prompt. Changing language, leaving the page or choosing **New chat** clears the thread. Close any open source tabs separately. Answers are plain text. Expand each numbered source to inspect the excerpt, status, heading or PDF page, edition link and revision. Verify every claim before use. The service validates reference numbers, which cannot establish factual correctness. Treat drafts as unapproved and OCR as approximate. Links point to the current edition and can change after edits or publication.
+Select an exact edition language. **Find passages** skips generation. **Ask** uses the last four questions in this tab to interpret follow-ups and retrieves fresh evidence each time. Prior generated answers are excluded from the prompt. Changing language, leaving the page or choosing **New chat** clears the thread. Close any open source tabs separately. Answers are plain text. Expand each numbered source to inspect the excerpt, status, heading or PDF page, edition link and revision. Verify every claim before use. The service renders citations from selected source statements. A quotation can still be irrelevant or inaccurate. Treat drafts as unapproved and OCR as approximate. Links point to the current edition and can change after edits or publication.
 
 KB Forge uses the structured section extractor and image descriptions. It skips embedding the image bytes. The migration worker recovers text by page and optionally runs OCR on low-text PDF pages. Its existing limits apply, including 100 pages, 20 OCR pages and a 60-second conversion budget per file. Look for coverage warnings and compare scans manually. Image-only Markdown screenshots still need descriptions. An unavailable PDF leaves article text searchable.
 
-The service splits sections into overlapping passages of up to 960 characters, combines inverse-frequency keyword scores and cosine similarity, and returns up to five passages. Extraction caches are process-local. A cold question can take minutes. The gateway rechecks the eligible snapshot before returning results. Retired, withdrawn, missing or excluded editions never participate in new searches. Old cache entries can persist in RAM until eviction or restart. The application saves no chat history to disk or browser storage. Disable request-body logging in surrounding infrastructure.
+The service splits sections into overlapping passages of up to 960 characters, combines inverse-frequency keyword scores and cosine similarity, and returns up to five search passages. Chat separately ranks up to eight candidates for evidence selection. Extraction caches are process-local. A cold question can take minutes. The gateway rechecks the eligible snapshot before returning results. Retired, withdrawn, missing or excluded editions never participate in new searches. Old cache entries can persist in RAM until eviction or restart. The application saves no chat history to disk or browser storage. Disable request-body logging in surrounding infrastructure.
 
 If embeddings fail, keyword search continues. If generation fails or citations are invalid, inspect the returned passages. If the service is stopped, the snapshot changes during generation, or two gateway requests are already running, retry later or use normal KB Forge search. A question sends the entire language snapshot over loopback. Measure size, cold indexing time and warm latency on the pilot copy before wider use.
 
@@ -152,6 +154,8 @@ POST UTF-8 JSON to `/v1/search` or `/v1/chat` with `Authorization: Bearer <secre
 ```
 
 The response has `answer` (string), `warnings` (strings) and `sources` (ordered objects with id, language, revision, title, status, heading, url and excerpt). Citation [1] points to the first source. Render text safely and restrict links to trusted source locations. Errors include 400 for invalid requests, 403 for denied requests and 413 for size violations.
+
+The optional `retrieval` object reports the candidate count and top scores without including additional passage text. The provider receives a map of eligible evidence keyed by string IDs. Its `generate` method returns JSON text such as `{"outcome":"answer","claims":["1","3"]}`. Allowed outcomes are `answer`, `partial`, `unknown` and `conflict`. The service formats selected evidence and assigns final citation numbers. Existing custom providers emitting free text must update before use. The default Ollama provider needs local support for structured JSON output.
 
 ## Acceptance
 

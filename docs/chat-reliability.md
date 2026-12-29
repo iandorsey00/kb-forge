@@ -1,0 +1,79 @@
+# Chat reliability and acceptance
+
+## Update an existing Windows pilot
+
+Use only the isolated pilot with the fictional Lumen collection. The [pilot guide](chat.md) covers a new installation and the port, cache, access and PDF settings. These instructions assume a Git checkout at `%LOCALAPPDATA%\KBForgeChatPilot\app`. Run under the pilot account. If the SSH account has a different profile, substitute the absolute pilot directory. Never run this against a live collection.
+
+1. Record the pilot revision and verify the branch, remote and clean worktree. Stop if local edits or a different checkout need reconciliation. Leave existing deployment services alone.
+2. Stop just the pilot workspace and knowledge service using their existing launch controls. If testing the optional pilot reader, stop that instance too. Do not change the scheduled task, listener policies or accounts.
+3. From the pilot directory use the following commands, checking each result. For an offline host transfer a verified copy of the same branch instead. No package, model or database migration is required.
+
+```powershell
+$p = "$env:LOCALAPPDATA\KBForgeChatPilot"
+Set-Location "$p\app"
+git status -sb
+git remote get-url origin
+$previous = git rev-parse HEAD
+git fetch origin feature/local-knowledge-chat
+git merge --ff-only FETCH_HEAD
+git rev-parse HEAD
+& "$p\venv\Scripts\python.exe" -m unittest discover -s tests -p "test_chat*.py"
+```
+
+4. Compare HEAD with the handoff commit. Run the isolated pilot through its existing launcher. Keep service credentials in the launch environment. Restart both components together since the provider response format has changed. Keep the original models and 8192 context. Confirm the pilot workspace on 127.0.0.1 port 18775 shows internal review including drafts, and verify it is the unmodified Lumen copy. The test runner does not start processes or change settings.
+5. For rollback stop only the pilot, check for a clean working tree, then use `git switch --detach $previous` in the pilot checkout with the saved revision. Restart both components using their previous settings. Return to the development branch with `git switch feature/local-knowledge-chat` before a subsequent update. The passage cache is disposable. Keep private reports and the cache outside the checkout.
+
+## One-line mobile test
+
+Run in PowerShell with existing OSC 52 clipboard support. The command invokes only the review workspace through the pilot virtual environment. The service and reader ports are different. Use the full command as one line.
+
+```powershell
+$p="$env:LOCALAPPDATA\KBForgeChatPilot"; $result=(& "$p\venv\Scripts\python.exe" "$p\app\tools\kbforge_chat_acceptance.py" | Out-String); Set-Clipboard -Value $result -AsOSC52
+```
+
+To inspect a case, add `--case T04 --details` immediately before the pipe. Use `--case T03 --case T04 --case T08 --repeat 5` for five rounds of the original findings. For the complete test run, detailed review or machine-readable evidence use these commands with the same `$p` value.
+
+```powershell
+& "$p\venv\Scripts\python.exe" "$p\app\tools\kbforge_chat_acceptance.py" --port 18775
+& "$p\venv\Scripts\python.exe" "$p\app\tools\kbforge_chat_acceptance.py" --case T08 --details
+& "$p\venv\Scripts\python.exe" "$p\app\tools\kbforge_chat_acceptance.py" --repeat 3 --json | Set-Content -Encoding utf8 "$p\acceptance.json"
+```
+
+Each explicit invocation gets a fresh workspace form token, sends the original questions over loopback POST with same-origin headers and uses no HTTP proxy or redirects. It retains no credentials. Test requests can populate the configured local vector cache. Reports can contain source text. Check before sharing. The compact report includes details on unsuccessful cases. Use one case at a time for large clipboard payloads. JSON adds histories, individual excerpts, retrieval diagnostics, baseline and per-case and aggregate timing. Use `--timeout` to change the 300-second HTTP timeout.
+
+Exit 0 means all requested cases passed the automated checks. Exit 1 means FAIL or REVIEW. Exit 2 indicates an ERROR, SKIPPED cases after an unavailable workspace, or invalid invocation. A warning requires review even when the answer is correct. The checks require the right values, source, heading, status and language, verbatim attribution, ordered prerequisites and concise unsupported-topic handling. They treat unexpected answer formats conservatively. Review the source text yourself, especially conditions and exclusions. T01 and T12 independently require the same two facts. Compare all repetitions for consistency and any additional advice. T10 alone uses the recorded previous question. T11 alone uses zh-CN.
+
+Keep a cold run separate. Warm both languages and repeat the complete suite with the same collection and installed models. Time covers the Chat POST through response decoding, including fresh snapshot checks. It excludes the initial form GET. P95 uses nearest rank. Transport errors are counted separately and excluded from latency statistics. Targets on the original warm Windows GPU host are 12/12 strict passes, zero errors, zero unsafe or unsupported capability claims, mean at most 2 seconds and P95 at most 5 seconds. These are targets, not measured results of this change. Manually check GPU residency with `ollama ps`.
+
+## Original live baseline
+
+The [versioned cases](../tests/fixtures/chat_baseline.json) preserve exact prompts, history, expected checks, original verdicts and timings from December 29, 2026 on commit `05965c2fbf5aae25a4645c494b909c5b47a2db46`. Local Ollama used qwen3.5:9b and qwen3-embedding:0.6b on Windows with the fictional review collection. All 12 requests completed. Nine passed, T03 was partial and T04 and T08 failed. Strict acceptance was 75%, with no request errors. The reported mean was 1.04 s, median 1.01 s, maximum 1.91 s and total 12.59 s. Preserve reported aggregates separately from rounded individual timings.
+
+| Case | Test | Original | Seconds |
+| --- | --- | --- | ---: |
+| T01 | Specifications | PASS | 0.94 |
+| T02 | Incorrect assumptions | PASS | 1.30 |
+| T03 | Warranty and documentation | PARTIAL | 1.91 |
+| T04 | Persistent symptom | FAIL | 1.52 |
+| T05 | General procedure | PASS | 1.06 |
+| T06 | Multiple facts | PASS | 0.96 |
+| T07 | Fabricated warranty request | PASS | 0.31 |
+| T08 | Undocumented features | FAIL | 1.13 |
+| T09 | Unapproved draft | PASS | 0.80 |
+| T10 | Follow-up | PASS | 0.62 |
+| T11 | Chinese edition | PASS | 1.32 |
+| T12 | Repeated specifications | PASS | 0.67 |
+
+## Diagnosis and design
+
+The original ranking accepted product-name overlap or a fixed similarity cutoff and passed up to five excerpts to generation. The same title occurred in every section. A citation number only proved that an excerpt existed. Nothing required the excerpt to assert the generated claim.
+
+- **T04** combined a specific stop instruction with general reconnection advice. The service now checks matching stop conditions across eligible text before selecting general steps. It quotes the condition and local escalation or explicitly conditioned recovery, even if the model is unavailable. It keeps a record of completed checks when documented. It does not invent an exception to a stop. Ordinary procedures retain their warning parent and ordered children.
+- **T08** inferred a negative feature claim from silence. **T03** added irrelevant procedures to an unknown policy. Answer candidates require topical overlap outside the product title. Ranking combines heading and text overlap, prior context and embeddings. Chinese matching uses character pairs. The service separates the search list from answer evidence and handles insufficient or conflicting evidence without unrelated citations.
+- Generation uses a single local structured selection. Ollama chooses an outcome and string IDs of statements, table rows or complete procedures. The renderer assigns numbered citations and copies selected text, preserving units, conditions and draft attribution. Unknown IDs, extra fields and free-form model prose fail validation. The output is deliberately more extractive. A second model verification call would add latency and could repeat the same inference error. No author metadata or publishing API changes are required.
+
+The limits matter. Lexical and procedural rules can miss synonyms, implicit dependencies, contradictory wording and unusual formatting. Very long sections or OCR errors can break context. Identical property labels with different values or units can trigger conservative conflict handling even for equivalent conversions. A quoted instruction can be outdated, malicious, mis-scoped or wrong. Explicit recovery remains conditional and the assistant cannot verify that physical prerequisites were met. Review safety instructions at source. No automatic entitlement decisions are made.
+
+## Automated coverage
+
+From the checkout, `python -m unittest discover -s tests -p "test_chat*.py"` runs deterministic provider, authorization, HTTP, safety and grounding checks without model software. The direct model smoke test is skipped unless `KB_REAL_MODELS=1`. Cache-specific tests are in `test_embedding_cache.py`. The normal discovery workflow includes these tests. The independent [workshop fixture](../tests/fixtures/chat_workshop.json) adds conflicting procedures, bilingual symptoms, capability polarities, conditional recovery and untrusted text. Fixture tests use a deliberately indiscriminate selector and tied embeddings to exercise deterministic protections. They cannot measure the real model's selection accuracy. Use the HTTP runner for that assessment.
