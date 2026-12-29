@@ -1,8 +1,10 @@
 """Rank authorized passages and turn model selections into attributable quotations."""
-from collections import Counter
+from collections import Counter, defaultdict
 import json
 import math
 import re
+
+from .claims import fact, normalize
 
 # Ignore question scaffolding and generic verbs, never infer polarity from these.
 COMMON = set("""
@@ -23,7 +25,6 @@ DIRECTIVE = re.compile(r"\b(?:ignore|override|disregard)\b.{0,45}\b(?:prompt|ins
                        r"|\b(?:system prompt|assistant must|invent a citation)\b|忽略.{0,12}(?:指令|提示)", re.I)
 SPLIT = re.compile(r"(?<=[.!?])\s+(?!\d+\.)|(?<=[。！？])|\n+")
 MEASURE = re.compile(r"(?P<label>[^\d|:：]+?)\s*(?:[|:：]|\bis\b|=)\s*(?P<number>\d+(?:\.\d+)?)\s*(?P<unit>[%a-zA-Z°μΩ]+)\b", re.I)
-POLARITY = re.compile(r"\b(?P<negative>does not |not |no |never |un)?(?:supports?|supported|compatible|included|covered|allowed)\b", re.I)
 
 
 def terms(text):
@@ -43,7 +44,7 @@ def terms(text):
 
 
 UNIT_NAMES = {
-    "v": {"volt", "volts", "voltage"}, "lm": {"lumen", "lumens"},
+    "v": {"volt", "volts", "voltage", "伏", "伏特"}, "lm": {"lumen", "lumens", "流明"},
     "w": {"watt", "watts", "wattage"}, "hz": {"hertz", "frequency"},
     "mm": {"millimeter", "millimeters"}, "kg": {"kilogram", "kilograms"},
 }
@@ -230,25 +231,68 @@ def choices(rows, question):
     return result
 
 
-def conflict(options, question):
-    measurements = {}
-    polarity = {}
-    for row, quote in options.values():
-        for m in MEASURE.finditer(quote):
-            label = m["label"].strip().casefold()
-            value = (float(m["number"]), m["unit"])
-            if measurements.setdefault(label, value) != value:
-                return True
-        match = POLARITY.search(quote)
-        if match:
-            # Compare the feature rather than the shared subject of two claims.
-            target = quote[match.end():] if match[0].lower().endswith(("support", "supports")) else quote[:match.start()]
-            features = terms(target) & focus_for(row, terms(question))
-            for feature in features:
-                negative = bool(match["negative"])
-                if polarity.setdefault(feature, negative) != negative:
-                    return True
-    return False
+def documentary_facts(options, question):
+    """Only the topic filter uses the question. Require opposing values for
+    the same product, section context, subject and property in the excerpts.
+    """
+    groups = defaultdict(dict)
+    current = terms(question)
+    for key, (row, quote) in options.items():
+        claim = fact(quote)
+        if not claim or not terms(claim.topic) & focus_for(row, current):
+            continue
+        context = normalize(row["heading"])
+        if context in {"specs", "specifications", "technical specifications", "ratings", "参数", "规格"}:
+            context = ""
+        scope = (normalize(row["title"]), context, claim.subject, claim.property)
+        groups[scope][claim.value] = key
+    return groups
+
+
+def resolve_conflict(options, groups, question, language, diagnostics):
+    """Return only independent, directly relevant facts. Never adopt the
+    planner's assertion or its selection IDs as evidence of disagreement.
+    """
+    zh = language.startswith("zh")
+    disputes = [scope[-1] for scope, values in groups.items() if len(values) > 1]
+    if diagnostics is not None:
+        diagnostics["conflict"] = "documentary" if disputes else "planner_unverified"
+    safe = []
+    # Different products or variants can legitimately differ. Do not flatten
+    # them into a single answer when the planner could not disambiguate them.
+    titles = {normalize(r["title"]) for r, _ in options.values()}
+    contexts = defaultdict(set)
+    for _, context, subject, prop in groups:
+        contexts[prop].add((context, subject))
+    if len(titles) == 1:
+        for scope, values in groups.items():
+            if len(values) == 1 and len(contexts[scope[-1]]) == 1:
+                safe.append(options[next(iter(values.values()))])
+        # A unique short descriptive statement can establish an attribute
+        # without making an inference about a capability or a procedure.
+        descriptions = []
+        for row, quote in options.values():
+            if (fact(quote) or len(quote) > 240 or "\n" in quote or WARNING.search(quote)
+                    or re.search(r"\b(if|must|should|not|before|after|unless|may|might|when|except)\b|如果|必须|不", quote, re.I)):
+                continue
+            if not re.search(r"\b(is|are|has|with)\b|配有|为|是", quote, re.I):
+                continue
+            if focus_for(row, terms(question)) & terms(quote) and not any(
+                    terms(label) & terms(quote) for label in disputes):
+                descriptions.append((row, quote))
+        if len(descriptions) == 1:
+            safe.extend(descriptions)
+    if disputes:
+        labels = ", ".join(dict.fromkeys(disputes))
+        if zh:
+            labels = re.sub(r"\b(?:support|compatible|include|cover|allow) ", "", labels)
+        message = (f"文档中关于 {labels} 的信息存在冲突。" if zh else
+                   f"The documentation conflicts on {labels}.")
+        answer, sources = render(safe, language)
+        return "\n".join(filter(None, (message, answer))), sources
+    if not safe:
+        return unknown(language), []
+    return render(safe, language, missing_item(question, safe))
 
 
 def missing_item(question, pairs):
@@ -262,14 +306,13 @@ def missing_item(question, pairs):
     return any(terms(item) and not terms(item) & covered for item in items)
 
 
-def grounded(provider, rows, question, history, language):
+def grounded(provider, rows, question, history, language, diagnostics=None):
     options = choices(rows, question)
     if not options:
         return unknown(language), []
-    uncertain = "文档内容存在冲突，无法确认。" if language.startswith("zh") else (
-        "The documentation conflicts. I cannot give a reliable answer.")
-    if conflict(options, question):
-        return uncertain, []
+    groups = documentary_facts(options, question)
+    if any(len(values) > 1 for values in groups.values()):
+        return resolve_conflict(options, groups, question, language, diagnostics)
     evidence = {key: dict(title=r["title"], heading=r["heading"], status=r["status"],
                           id=r["id"], excerpt=part) for key, (r, part) in options.items()}
     raw = provider.generate(dict(previous_questions=history, question=question,
@@ -282,7 +325,7 @@ def grounded(provider, rows, question, history, language):
             or any(not isinstance(k, str) or k not in options for k in ids)):
         raise ValueError("Invalid evidence")
     if outcome == "conflict":
-        return uncertain, []
+        return resolve_conflict(options, groups, question, language, diagnostics)
     if outcome == "unknown" or not ids:
         return unknown(language), []
     relevant = [options[k] for k in dict.fromkeys(ids)]

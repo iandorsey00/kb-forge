@@ -77,3 +77,21 @@ The limits matter. Lexical and procedural rules can miss synonyms, implicit depe
 ## Automated coverage
 
 From the checkout, `python -m unittest discover -s tests -p "test_chat*.py"` runs deterministic provider, authorization, HTTP, safety and grounding checks without model software. The direct model smoke test is skipped unless `KB_REAL_MODELS=1`. Cache-specific tests are in `test_embedding_cache.py`. The normal discovery workflow includes these tests. The independent [workshop fixture](../tests/fixtures/chat_workshop.json) adds conflicting procedures, bilingual symptoms, capability polarities, conditional recovery and untrusted text. Fixture tests use a deliberately indiscriminate selector and tied embeddings to exercise deterministic protections. They cannot measure the real model's selection accuracy. Use the HTTP runner for that assessment.
+
+## When a user disputes a documented value
+
+At `44ab931` the Windows operator observed 11/12 passes, with seven T02 failures and all 15 repeated T03/T04/T08 checks passing. Warm mean, median and P95 were 0.52, 0.68 and 0.78 seconds respectively. These are pre-fix observations. The original twelve-case baseline and evaluator remain unchanged.
+
+The earlier prompt allowed “conflict for disagreement”. An empty conflict selection alone could suppress all three documented facts. The same response could also result from a deterministic global label comparison. The old response did not identify the path. Replaying T02 with a deliberately incorrect conflict planner reproduces the failure even with consistent source statements.
+
+The service now compares explicit documentary values by title, contextual heading, subject and property. A user or history value can help select the topic but cannot supply either side of a contradiction. Recognized unit conversions use decimal arithmetic. A verified dispute withholds that property and can preserve independent facts. A planner-only conflict triggers a restricted local recovery of directly relevant specifications, capability statements and unambiguous descriptions. The service abstains when it cannot safely recover. No second inference call is needed.
+
+To investigate locally, optionally set `KNOWLEDGE_DIAGNOSTICS=1` in the knowledge service process environment before launch. No task configuration change is needed for ordinary testing. Run the following in the isolated Lumen pilot.
+
+```powershell
+$p="$env:LOCALAPPDATA\KBForgeChatPilot"; & "$p\venv\Scripts\python.exe" "$p\app\tools\kbforge_chat_acceptance.py" --case T02 --repeat 5 --json
+```
+
+When enabled, `results[].retrieval.conflict` is `documentary` for a deterministic contradiction or `planner_unverified` for a rejected planner verdict. It is absent if neither path ran. The flag adds only a categorical marker to the reply. It writes no logs. The normal detailed report still contains questions and excerpts, so limit its use to fictional data.
+
+Run the complete suite after repeating T02 and check the actual citations. Recognition is limited to the available candidates and supported grammatical forms. Ambiguous titles, unseen unit conversions, complex conditions and variant names can prevent reliable comparison. An unverified conflict does not prove the documents agree. Review ambiguous cases against the source editions.

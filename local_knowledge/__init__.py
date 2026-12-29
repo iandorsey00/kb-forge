@@ -1,5 +1,6 @@
 """Local hybrid retrieval. Only the supplied snapshot is searchable."""
 import math
+import os
 from threading import Lock
 
 from .cache import VectorCache, fingerprint
@@ -89,6 +90,8 @@ class Engine:
         except Exception:
             warnings.append("Embeddings unavailable. Using keyword search.")
         ranked = rank(rows, question, history, similarities, search)
+        retrieval = dict(candidates=len(ranked), scores=[round(s, 3) for _, s in ranked[:8]])
+        diagnostics = retrieval if os.getenv("KNOWLEDGE_DIAGNOSTICS") == "1" else None
         if search:
             sources = unique(rows[i] for i, _ in ranked)[:5]
             answer = "" if sources else unknown(language)
@@ -100,7 +103,7 @@ class Engine:
                 answer, sources = unknown(language), []
             else:
                 try:
-                    answer, sources = grounded(self.provider, candidates, question, history, language)
+                    answer, sources = grounded(self.provider, candidates, question, history, language, diagnostics)
                 except (ValueError, TypeError, RecursionError):
                     answer, sources = "", candidates[:5]
                     warnings.append("No verifiable answer. Check the matching passages.")
@@ -108,4 +111,4 @@ class Engine:
                     answer, sources = "", candidates[:5]
                     warnings.append("Generation unavailable. Showing matching passages.")
         return dict(answer=answer, sources=sources, warnings=warnings,
-                    retrieval=dict(candidates=len(ranked), scores=[round(s, 3) for _, s in ranked[:8]]))
+                    retrieval=retrieval)
