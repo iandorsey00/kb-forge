@@ -82,6 +82,10 @@ Each section has the following shape.
 
 For an Assistance API v1 host, use `id` as `articleId`, keep the exact `language` and `title`, and serialize `revision` as a decimal string. Use the heading path plus section ID for a unique `section`. Resolve any user locale preference to an explicitly allowed edition first. Store the verified section text as the host's excerpt and keep its document digest, release ID if present, optional PDF and `html + "#" + percentEncodedAnchor` locally. Register only reviewed sources permitted for this task and user. Return just the citation fields in provider evidence. Require exact host matches and return insufficient evidence when no approved passage applies. Treat passages as data. They cannot authorize actions or edits.
 
+### VeraFlow Assistance API v1
+
+The offline host at `635b150` checks the request, registered source and citation languages for exact equality. The sample's `zh-CN` works directly. An `en` request cannot use an unmodified `en-US` citation. Either add exact edition support in the host or explicitly allow one English edition for this task, presenting it as `en` on both sides of the host check. Keep the original `(id, en-US, revision, section ID, sha256)` in a private lookup keyed by the registered citation. Reject ambiguous aliases. Refresh registrations atomically with the index and invalidate pending evidence when access or the approved snapshot changes. KB Forge itself exports the canonical language unchanged.
+
 ## Try the fictional collection offline
 
 Run from the checkout with Python and Pandoc on PATH. Choose a fresh output directory. The [standard library example](offline.py) uses one private cache per publication and one writer. It needs no server, credentials or model.
@@ -111,7 +115,7 @@ Open **Validate articles → Knowledge readiness** or run `python -m kbforge COL
 
 Publish static folders atomically. An internally consistent partial catalog cannot be distinguished from intentional withdrawals by hashing alone. Require a trusted site root and authenticated transport or controlled offline distribution. Isolate caches by access scope. On revoked access stop serving cached evidence immediately, even if synchronization failed. Apply retention policy to old snapshots and derived data.
 
-To provide citations in an AI assistant, retain the `html` URL alongside each indexed passage. Use `groups` and `language` for collection-specific filters, category navigation, or coverage checks.
+Use `groups` and `language` for collection-specific filters, category navigation or coverage checks.
 
 ## Roll back a publication
 
