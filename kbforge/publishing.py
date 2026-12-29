@@ -5,7 +5,6 @@ from collections import Counter
 from contextlib import suppress
 import html
 from hashlib import file_digest, sha256
-from html.parser import HTMLParser
 import json
 import mimetypes
 from pathlib import Path
@@ -27,7 +26,7 @@ from .pdf import (
 from .fonts import font_notices, web_fonts
 from .palette import css, paper_palette, workspace_palette
 from .presentation import original_mode, original_pages, original_pdf, presentation
-from .site_api import API_VERSION, CATALOG_PATH, write_catalog, write_document
+from .site_api import API_VERSION, CATALOG_PATH, ArticleText, SearchText, section_anchors, write_catalog, write_document
 from .repository import (
     ARTICLE_ASSET,
     ASSET,
@@ -42,21 +41,6 @@ from .repository import (
 
 def esc(value):
     return html.escape(str(value), quote=True)
-
-
-class SearchText(HTMLParser):
-    """Collect the visible prose and image descriptions from a rendered article."""
-
-    def __init__(self):
-        super().__init__()
-        self.parts = []
-
-    def handle_data(self, data):
-        self.parts.append(data)
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "img" and (alt := dict(attrs).get("alt")):
-            self.parts.append(f" {alt} ")
 
 
 def article_url(path, page="article"):
@@ -88,7 +72,7 @@ def render_body(repo, path, body, link_for=article_url, **options):
 
 def render_body_parts(repo, path, body, link_for, *, strict_diagrams=False, staged=None,
                       hide_generated_captions=False, attachment_name=None, attachment_url=None,
-                      contents_depth=0, replace_static_contents=True):
+                      contents_depth=0, replace_static_contents=True, knowledge=None):
     """Rewrite local links and images at the AST level before generating HTML."""
     ast = json.loads(pandoc(body, "json"))
 
@@ -201,11 +185,12 @@ def render_body_parts(repo, path, body, link_for, *, strict_diagrams=False, stag
 
     blocks = ast["blocks"]
     contents = ""
-    if contents_depth:
-        if replace_static_contents:
-            blocks = without_static_contents(blocks, static_contents(blocks, contents_depth))
-        if not any(contents_title(block) for block in blocks):
-            contents = contents_navigation(blocks, contents_depth, path.stem)
+    if contents_depth and replace_static_contents:
+        blocks = without_static_contents(blocks, static_contents(blocks, contents_depth))
+    if knowledge is not None:
+        intro = section_anchors(blocks)
+    if contents_depth and not any(contents_title(block) for block in blocks):
+        contents = contents_navigation(blocks, contents_depth, path.stem)
     if hide_generated_captions:
         filtered = []
         for index, block in enumerate(blocks):
@@ -235,6 +220,10 @@ def render_body_parts(repo, path, body, link_for, *, strict_diagrams=False, stag
         r'\1 disabled',
         rendered,
     )
+    if knowledge is not None:
+        knowledge.extract(rendered, intro)
+        if knowledge.sections and knowledge.sections[0]["level"] == 0:
+            rendered = f'<span id="{intro}"></span>' + rendered
     return rendered, contents
 
 
@@ -601,21 +590,20 @@ def export_html(repo, destination, *, include_pdfs=True, include_api=False, rele
                 return link_for(other, article_folder)
 
             attachment = quote(pdf_path.name) if "pdf" in edition else ""
+            readable = ArticleText() if include_api else None
             body_html, contents = render_body_parts(
                 repo, path, body, article_link, strict_diagrams=True,
                 hide_generated_captions=mode != "article",
                 attachment_name=metadata.get("original_pdf") if mode == "original-pdf" else None,
-                attachment_url=attachment, **contents_options(repo, template),
+                attachment_url=attachment, knowledge=readable, **contents_options(repo, template),
             )
             article_html = branded_article(
                 repo, path, article_link, article=article, rendered=body_html,
                 original_link=attachment, contents=contents, show_original_link=not original,
             )
             if include_api:
-                readable = SearchText()
-                readable.feed(body_html)
                 api_entries.append(
-                    write_document(destination, edition, metadata, groups, "".join(readable.parts).strip())
+                    write_document(destination, edition, metadata, groups, readable)
                 )
             visible = SearchText()
             visible.feed(article_html)

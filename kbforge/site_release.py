@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 from .backup import is_real_directory
 from .publishing import export_html, site_editions
-from .site_api import api_files
+from .site_api import api_files, verify_api
 from .repository import TOKEN, read_mapping
 
 RELEASE_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}")
@@ -236,6 +236,7 @@ def verify_release_files(folder, manifest=None):
                 raise FileNotFoundError(name)
         except FileNotFoundError:
             raise ValueError(f"Release is incomplete. Restore or rebuild the missing output: {name}.") from None
+    verify_api(folder, manifest)
 
 
 def release_history(target):
