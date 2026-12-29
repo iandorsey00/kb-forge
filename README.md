@@ -203,7 +203,7 @@ If PDF generation fails, the export reports the article ID and language and remo
 
 ### Published documentation API
 
-Add `--include-api` when exporting or publishing a site to make its published editions available as JSON. See the [API guide](docs/api.md) for the Windows smoke test, endpoint and field reference, access policy, and incremental ingest workflow.
+Add `--include-api` when exporting or publishing a site to make its published editions available as JSON. See the [API guide](docs/api.md) for the Windows smoke test, endpoint and field reference, access policy, structured citations, offline Lumen 7 example and incremental ingest workflow. Run `python -m kbforge COLLECTION --knowledge-report` to review published text coverage and advisories locally.
 
 ### Publish and roll back a site
 

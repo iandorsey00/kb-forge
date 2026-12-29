@@ -1,0 +1,6 @@
+{
+  "identifiers": {"prefix":"LAMP","separator":"-","digits":4,"start":1},
+  "languages": ["en-US", "zh-CN"],
+  "branding": {"name":"Fictional Lamp Workshop","color":"#135573"},
+  "templates": {"guide":{"label":"Guide","sections":[]}}
+}

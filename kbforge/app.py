@@ -25,6 +25,7 @@ from .catalog import PUBLIC_GROUPS, WORKSPACE_GROUPS, category_search_text, clea
 from .collection_manager import CollectionWorkspaces
 from .collection_settings import config_fingerprint, suggested_review_date
 from .collection_ui import CollectionPages
+from .knowledge import knowledge_report
 from .package import export_packages, import_package, write_packages
 from .network import (
     AddressHTTPServer,
@@ -1404,6 +1405,20 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
         self.redirect(article_url(path, "edit"))
 
     def validation(self, values):
+        if values.get("knowledge") == "1":
+            report = knowledge_report(self.repo)
+            summary = [["Articles", report["total_articles"]]]
+            for field in ("editions", "published_languages", "published_coverage"):
+                summary.extend([f"{field.replace('_', ' ')} · {name.replace('_', ' ')}", count]
+                               for name, count in report[field].items())
+            rows = [[kind, level, esc(item["path"]), esc(item["message"])]
+                    for kind in ("validation", "advisory")
+                    for level, items in report[kind].items() for item in items]
+            self.page("Knowledge readiness", '<h1>Knowledge readiness</h1><a href="/validate">Validation</a>'
+                      '<p>Advisories do not block publication. Coverage counts published editions.</p>'
+                      + table(["Measure", "Count"], [[esc(k), str(v)] for k, v in summary])
+                      + table(["Source", "Severity", "File", "Suggested correction"], rows))
+            return
         levels = ("Error", "Warning", "Info")
         severity = values.get("severity", "")
         if severity not in levels:
@@ -1439,7 +1454,7 @@ data-article-id="{esc(path.parent.name)}" data-language="{esc(path.stem)}" data-
         )
         self.page(
             "Validation",
-            f'<h1>Validation</h1><form class="validation-filter">{severity_filter}'
+            f'<h1>Validation</h1><a href="/validate?knowledge=1">Knowledge readiness</a><form class="validation-filter">{severity_filter}'
             f'<button type="submit">Apply filter</button></form>{content}',
         )
 
@@ -1529,6 +1544,9 @@ def main(argv=None):
     actions.add_argument(
         "--allow-anonymous-workspace", metavar="LAN_IP",
         help="Serve the full workspace on this assigned IP over HTTP without sign-in",
+    )
+    actions.add_argument(
+        "--knowledge-report", action="store_true", help="Print local knowledge readiness as JSON and exit"
     )
     actions.add_argument(
         "--validate", action="store_true", help="Validate the collection and exit"
@@ -1963,6 +1981,9 @@ def main(argv=None):
             finally:
                 temp.unlink(missing_ok=True)
             print(args.output)
+            return 0
+        if args.knowledge_report:
+            print(json.dumps(knowledge_report(repo), indent=2))
             return 0
         if args.validate:
             findings = repo.validate()
