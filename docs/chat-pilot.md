@@ -2,6 +2,8 @@
 
 Use the [Windows update and rollback steps](chat-reliability.md#update-an-existing-windows-pilot) with the isolated pilot checkout. A [new pilot](chat.md) needs separate collection and cache paths. Keep both services on loopback. Use the pilot account and leave any production launcher and credentials alone. Update both pilot processes together. No new package or model is required.
 
+The [technical assistance extension](chat-support.md) adds a separate eleven-case support suite and private product terminology. The eight-case suite below remains available as the default.
+
 ## What to verify
 
 The previous instrumented run at `0805b27` reached generation on eight of eight questions. Human review found three partial answers, three failures and two abstentions. The older acceptance suites passed on that host. These observations motivate the following separate checks.

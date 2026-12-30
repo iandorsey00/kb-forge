@@ -2,7 +2,7 @@
 
 For a pilot update, mobile commands, [technical scale checks](chat-reliability.md#technical-collection-acceptance) and regression checks see [Chat reliability and acceptance](chat-reliability.md).
 
-See the [grounded Chat pilot guide](chat-pilot.md) for updates, rollback, diagnostics, resumable tests and Windows CI.
+For the current Windows workflow see [technical assistance acceptance](chat-support.md). See the [grounded Chat pilot guide](chat-pilot.md) for updates, rollback, diagnostics, resumable tests and Windows CI.
 
 Chat is opt-in. The ordinary workspace, exported files, backups, offline reader and [published v1 API](api.md) require no model software. No publication or draft status changes during indexing. Use a test copy first.
 
@@ -157,7 +157,7 @@ POST UTF-8 JSON to `/v1/search` or `/v1/chat` with `Authorization: Bearer <secre
 
 The response has `answer` (string), `warnings` (strings) and `sources` (ordered objects with id, language, revision, title, status, heading, url and excerpt). Citation [1] points to the first source. Render text safely and restrict links to trusted source locations. Errors include 400 for invalid requests, 403 for denied requests and 413 for size violations.
 
-The optional `retrieval` object reports the candidate count and top scores without including additional passage text. The provider receives a map of eligible evidence keyed by string IDs. Its `generate` method returns JSON text such as `{"outcome":"answer","claims":["1","3"]}`. The default Ollama provider also returns a parallel `wording` array, one proposed sentence per ID. The service verifies each rewrite or uses the original span. Set `KNOWLEDGE_SYNTHESIS=0` in the service or pass the optional Boolean `extractive: true` in the v1 request for the original quotation format. Allowed outcomes are `answer`, `partial`, `unknown` and `conflict`. The service formats selected evidence and assigns final citation numbers. Existing custom providers emitting free text must update before use. The default Ollama provider needs local support for structured JSON output.
+The optional `retrieval` object reports the candidate count and top scores without including additional passage text. The provider receives a map of eligible evidence keyed by string IDs. Its `generate` method returns JSON text such as `{"outcome":"answer","claims":["1","3"]}`. The default Ollama path now returns individual `{"key":"1","text":"..."}` claims in the claims array. Older providers may also return a parallel `wording` array. The service verifies each rewrite or uses the original span. Set `KNOWLEDGE_SYNTHESIS=0` in the service or pass the optional Boolean `extractive: true` in the v1 request for the original quotation format. Allowed outcomes are `answer`, `partial`, `unknown` and `conflict`. The service formats selected evidence and assigns final citation numbers. Existing custom providers emitting free text must update before use. The default Ollama provider needs local support for structured JSON output.
 
 ## Acceptance
 
