@@ -1,0 +1,351 @@
+"""Durable, opt-in Chat acceptance. Only --private prints source material."""
+import argparse
+from collections import Counter
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
+import os
+from http.client import HTTPException
+from pathlib import Path
+import re
+import secrets
+from statistics import mean
+import subprocess
+import sys
+from time import sleep, time
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(ROOT))
+
+from local_knowledge import Engine
+from local_knowledge.__main__ import Ollama
+from tools.kbforge_chat_acceptance import request, review_token
+from tools.manual_cases import evaluate, manuals, questions
+
+OUTCOMES = {"PASS", "FAIL", "ABSTAIN", "REVIEW", "ERROR", "SKIPPED"}
+DEFAULT_ROOT = Path(os.getenv("LOCALAPPDATA", Path.home())) / "KBForgeChatPilot" / "runs"
+TIMINGS = ("total_ms", "retrieval_ms", "semantic_ms", "extraction_ms", "revalidation_ms", "generation_ms")
+COUNTS = ("passages", "candidates", "filtered", "distinct_keys", "vectors_loaded", "vectors_saved",
+          "vectors_unresolved", "context", "cache_hits", "cache_misses", "query_calls", "passage_calls")
+
+
+def revision():
+    try:
+        return subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                                       stderr=subprocess.DEVNULL, text=True).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def save(path, value):
+    """Use same-volume replace so an SSH interruption cannot truncate a result."""
+    temp = path.with_name(uuid4().hex + ".tmp")
+    try:
+        with temp.open("x", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        for attempt in range(6):
+            try:
+                temp.replace(path)
+                return
+            except PermissionError:  # Brief sharing violation during Windows status reads.
+                if attempt == 5:
+                    raise
+                sleep(.05)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+@contextmanager
+def exclusive(directory):
+    """The OS releases the one-byte lock even after abnormal worker exit."""
+    with (directory / ".running").open("a+b") as handle:
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise RuntimeError("busy") from None
+        yield
+
+
+def config(args):
+    provider = Ollama()
+    return dict(commit=revision(), python=sys.version.split()[0], workspace=args.workspace,
+                brand=args.brand, cases=args.case or list(questions()), repeat=args.repeat,
+                model=None if args.workspace else provider.model,
+                embedding=None if args.workspace else provider.embedding,
+                context=None if args.workspace else provider.context,
+                port=None if args.workspace else provider.port)
+
+
+def operation(folder, settings):
+    if settings["workspace"]:
+        port = settings["workspace"]
+        token = review_token(port, 600)
+
+        def send(question):
+            fields = dict(_token=token, mode="chat", language="en-US", question=question, history="[]")
+            return json.loads(request(port, 600, fields))
+    else:
+        provider = Ollama()
+        provider.synthesis = True
+        if (provider.model, provider.embedding, provider.port, provider.context) != (
+                settings["model"], settings["embedding"], settings["port"], settings["context"]):
+            raise ValueError("changed settings")
+        provider.local(provider.model)
+        provider.local(provider.embedding)
+        engine = Engine(provider, folder / "synthetic.sqlite3")
+        docs = manuals()
+
+        def send(question):
+            return engine.ask("review", docs, "en-US", question, diagnostics=True)
+    return send
+
+
+def assess(name, result, workspace):
+    data = result["retrieval"]
+    if not result["answer"] or data.get("abstention") in ("generation_unavailable", "invalid_response"):
+        return "ERROR", ["no_answer"]
+    if not result["sources"] and (data.get("path") == "abstain" or "cannot confirm" in result["answer"]):
+        return "ABSTAIN", ["insufficient_evidence"]
+    if workspace:
+        return "REVIEW", ["human_review" if data.get("path") else "diagnostics_disabled"]
+    issues = evaluate(name, result)
+    if not (data.get("generation_attempted") and data.get("generation_completed")
+            and data.get("generation_model") and data.get("path") == "selection"):
+        issues.append("unverified_call")
+    return ("FAIL", issues) if issues else ("PASS", [])
+
+
+def entries(folder):
+    return [json.loads(f.read_bytes()) for f in sorted(folder.glob("case-*.json"))]
+
+
+def status(folder):
+    state = json.loads((folder / "state.json").read_bytes())
+    state["elapsed_s"] = round(max(0, (state.get("finished") or time()) - state["started"]), 1)
+    if state["stage"] not in ("complete", "interrupted", "ready"):
+        try:
+            with exclusive(folder.parent):
+                state["stage"] = "interrupted"
+        except RuntimeError:
+            pass
+    return state
+
+
+def run(folder, progress):
+    with exclusive(folder.parent):
+        settings = json.loads((folder / "config.json").read_bytes())
+        if settings["commit"] != revision():
+            raise RuntimeError("revision")
+        cases = settings["cases"] * settings["repeat"]
+        prompts = questions(settings["brand"])
+        old = {row["index"]: row for row in entries(folder)}
+        completed = sum(r["status"] not in ("ERROR", "SKIPPED") for r in old.values())
+        state = dict(id=folder.name, started=time(), total=len(cases), completed=completed)
+        workspace = settings["workspace"]
+
+        def checkpoint(stage, **fields):
+            state.update(stage=stage, **fields)
+            save(folder / "state.json", state)
+
+        send = None
+        try:
+            checkpoint("connecting" if workspace else "loading models")
+            for i, name in enumerate(cases):
+                if i in old and old[i]["status"] not in ("ERROR", "SKIPPED"):
+                    continue
+                prompt = prompts[name]
+                row = dict(index=i, id=name, question=prompt)
+                start = time()
+                try:
+                    if send is None:
+                        send = operation(folder, settings)
+                    checkpoint("waiting for workspace" if workspace else "running engine",
+                               current=name, current_started=time())
+                    start = time()
+                    result = send(prompt)
+                    row["ms"] = round(1000 * (time()-start), 1)
+                    row["status"], row["reasons"] = assess(name, result, workspace)
+                    row["result"] = {key: result[key] for key in ("answer", "sources", "retrieval", "warnings")}
+                except (ValueError, OSError, KeyError, TypeError, RuntimeError, HTTPException):
+                    row.update(status="ERROR", reasons=["request_failed"], ms=round(1000 * (time()-start), 1))
+                save(folder / f"case-{i:06}.json", row)
+                if row["status"] == "ERROR":
+                    checkpoint("interrupted", finished=time())
+                    return 2
+                completed += 1
+                checkpoint(state["stage"], completed=completed)
+                if progress:
+                    print(f"{folder.name} {completed}/{len(cases)} {name} {row['status']} {row['ms']} ms", flush=True)
+            checkpoint("complete", finished=time())
+        except BaseException:
+            checkpoint("interrupted", finished=time())
+            raise
+    return outcome(entries(folder))
+
+
+def outcome(rows):
+    values = {r["status"] for r in rows}
+    if "ERROR" in values or "SKIPPED" in values:
+        return 2
+    if "FAIL" in values:
+        return 1
+    return 0 if values == {"PASS"} else 3
+
+
+def safe_metrics(data):
+    output = {k: data[k] for k in COUNTS + TIMINGS if isinstance(data.get(k), (int, float))}
+    for key in ("generation_attempted", "generation_completed"):
+        output[key] = bool(data.get(key))
+    for key in ("generation_model", "embedding_model", "path", "fallback", "abstention"):
+        if re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", str(data.get(key) or "")):
+            output[key] = data[key]
+    for key in ("invalidation", "invalid_vectors", "batch_failures", "pdf_warnings", "rejected"):
+        output[key] = {reason: n for reason, n in data.get(key, {}).items()
+                       if re.fullmatch("[a-z_]+", reason) and isinstance(n, int)}
+    return output
+
+
+def comparison(path):
+    if path.is_dir():
+        rows = entries(path)
+    else:
+        obj = json.loads(path.read_bytes().decode("utf-8-sig"))
+        rows = obj if isinstance(obj, list) else obj["results"]
+    previous = {}
+    for row in rows:
+        duration = row.get("ms")
+        if duration is None and isinstance(row.get("seconds"), (float, int)):
+            duration = row["seconds"] * 1000
+        item = previous.setdefault(row["id"], dict(times=[], outcomes=[], answers=[]))
+        if isinstance(duration, (float, int)):
+            item["times"].append(duration)
+        verdict = row.get("status", row.get("acceptance"))
+        if verdict in OUTCOMES:
+            item["outcomes"].append(verdict)
+        answer = row.get("result", row).get("answer")
+        if answer:
+            item["answers"].append(answer)
+    return previous
+
+
+def report(folder, args):
+    rows = {row["index"]: row for row in entries(folder)}
+    settings = json.loads((folder / "config.json").read_bytes())
+    previous = comparison(args.compare) if args.compare else {}
+    results = []
+    for i, name in enumerate(settings["cases"] * settings["repeat"]):
+        row = rows.get(i)
+        if row is None:
+            results.append(dict(id=name, status="SKIPPED"))
+            continue
+        view = dict(id=name, status=row["status"], ms=row["ms"], reasons=row["reasons"],
+                    metrics=safe_metrics(row.get("result", {}).get("retrieval", {})))
+        if name in previous:
+            prior = previous[name]
+            if prior["times"]:
+                view["delta_ms"] = round(row["ms"] - mean(prior["times"]), 1)
+            view["prior"] = sorted(set(prior["outcomes"]))
+            if prior["answers"] and row.get("result"):
+                view["answer_changed"] = row["result"]["answer"] not in prior["answers"]
+        if args.private:
+            view.update(question=row["question"], result=row.get("result"))
+        results.append(view)
+    counts = Counter(r["status"] for r in results)
+    if args.json or args.private:
+        print(json.dumps(dict(id=folder.name, commit=settings["commit"], python=settings["python"],
+                              mode="review" if settings["workspace"] else "synthetic",
+                              outcomes=counts, results=results)))
+    else:
+        print(folder.name, settings["commit"][:12], dict(counts))
+        for r in results:
+            d = r.get("metrics", {})
+            delta = f" delta {r['delta_ms']:+}ms" if "delta_ms" in r else ""
+            if r.get("prior"):
+                delta += " was " + "/".join(r["prior"])
+            if "answer_changed" in r:
+                delta += " changed" if r["answer_changed"] else " unchanged"
+            print(r["id"], r["status"], str(r.get("ms", "-"))+"ms", d.get("path", "-"),
+                  d.get("generation_model", "-") if d.get("generation_completed") else "no verified call",
+                  "miss", str(d.get("cache_misses", "-")) + delta)
+    return outcome(results)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("start", "resume", "status", "results"))
+    parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    parser.add_argument("--id")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--workspace", type=int)
+    mode.add_argument("--ollama", action="store_true")
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--case", action="append", choices=questions())
+    parser.add_argument("--brand", default="Oriole")
+    parser.add_argument("--detach", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--private", action="store_true")
+    parser.add_argument("--compare", type=Path)
+    args = parser.parse_args(argv)
+    if args.private and args.action != "results":
+        parser.error("Use --private only with results")
+    root = args.root.resolve()
+    if root.is_relative_to(ROOT) or not 1 <= args.repeat <= 100 or len(args.brand) > 80:
+        parser.error("Choose a private directory outside the checkout and valid settings.")
+    if args.action == "start":
+        if args.id or not (args.workspace or args.ollama) or args.workspace and not 0 < args.workspace < 65536:
+            parser.error("Choose --ollama or --workspace PORT. Start allocates the run ID.")
+        if args.ollama and args.brand != "Oriole":
+            parser.error("Use --brand with the generic workspace probe.")
+    elif not re.fullmatch(r"\d{8}T\d{6}-[0-9a-f]{8}", args.id or ""):
+        parser.error("Supply the run ID.")
+    folder = root / (args.id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S-") + secrets.token_hex(4))
+    if folder.is_symlink():
+        parser.error("Use a local run folder.")
+    try:
+        if args.action == "status":
+            value = status(folder)
+            print(json.dumps(value) if args.json else
+                  f"{folder.name} {value['stage']} {value.get('current','')} {value['completed']}/{value['total']} {value['elapsed_s']}s")
+            return 0
+        if args.action == "results":
+            return report(folder, args)
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with exclusive(root):
+            if args.action == "start":
+                folder.mkdir(mode=0o700)
+                settings = config(args)
+                save(folder / "config.json", settings)
+                save(folder / "state.json", dict(id=folder.name, stage="ready", started=time(),
+                                                 total=len(settings["cases"])*args.repeat, completed=0))
+            elif not folder.is_dir():
+                raise ValueError()
+        if args.detach:
+            options = (dict(creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+                       if os.name == "nt" else dict(start_new_session=True))
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "resume", "--root", str(root),
+                              "--id", folder.name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, close_fds=True, **options)
+            print(json.dumps({"id":folder.name}) if args.json else folder.name)
+            return 0
+        if not (args.json or args.private):
+            print(folder.name, flush=True)
+        run(folder, not (args.json or args.private))
+        return report(folder, args)
+    except (RuntimeError, OSError, ValueError, TypeError, KeyError) as exc:
+        reason = str(exc) if str(exc) in ("busy", "revision") else "run_unavailable"
+        print(json.dumps({"error":reason}) if args.json else reason)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

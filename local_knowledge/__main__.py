@@ -60,6 +60,8 @@ class Ollama:
         model = self.local(self.embedding)
         if (metrics := current.get()) is not None:
             metrics["embedding_requests"] += 1
+            if re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", model):
+                metrics["embedding_model"] = model
         return self.call("embed", model=model, input=texts,
                          truncate=False)["embeddings"]
 
@@ -103,6 +105,7 @@ Never include nearby administrative, reset or shutdown steps for a different tas
         metrics = current.get()
         if metrics is not None:
             metrics["generation_attempted"] = True
+            metrics["context"] = self.context
         response = self.call("chat", model=model, messages=messages, stream=False, format=schema,
                              think=False, options=dict(num_ctx=self.context, temperature=0, num_predict=768))
         content = response["message"]["content"]
