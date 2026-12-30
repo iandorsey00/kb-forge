@@ -100,3 +100,69 @@ class CacheTest(unittest.TestCase):
             tags["models"].clear()
             with self.assertRaises(ValueError):
                 provider.embedding_identity()
+
+
+class CacheRecoveryTest(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "index.db"
+        self.docs = [edition(str(i)) for i in range(2224)]
+        self.model = CountingModel()
+
+    def stats(self, question="question", scope="review", language="en-US"):
+        return Engine(self.model, self.path).ask(scope, self.docs, language, question,
+                                                 search=True, diagnostics=True)["retrieval"]
+
+    def test_batch_failure_does_not_strand_tail_or_invalidate_hits(self):
+        all_docs = self.docs
+        self.docs = all_docs[:1060]
+        self.assertEqual(self.stats()["vectors_saved"], 1060)
+        self.docs = all_docs
+        self.docs[1684] = edition("BadInput")
+        original = self.model.embed
+
+        def failing(texts):
+            if any("BadInput" in s for s in texts):
+                raise ValueError("private content")
+            return original(texts)
+
+        with patch.object(self.model, "embed", side_effect=failing):
+            first = self.stats()
+            self.assertEqual((first["cache_hits"], first["cache_misses"]), (1060, 1164))
+            self.assertEqual(first["vectors_saved"], 1163)
+            self.assertEqual(first["vectors_unresolved"], 1)
+            self.assertEqual(first["fallback"], "partial")
+            self.assertNotIn("private", str(first))
+            warm = self.stats("other")
+            self.assertEqual((warm["vectors_loaded"], warm["passage_calls"]), (2223, 1))
+            self.assertEqual(warm["batch_failures"], {"input_rejected": 1})
+        self.assertEqual(self.stats()["vectors_saved"], 1)
+        warm = self.stats("new question")
+        self.assertEqual((warm["cache_hits"], warm["cache_misses"], warm["query_calls"],
+                          warm["passage_calls"]), (2224, 0, 1, 0))
+        self.assertIsNone(warm["fallback"])
+
+    def test_duplicate_keys_invalidation_and_partitions(self):
+        self.docs = [edition("One"), edition("Two"), edition("Two"), dict(edition("Two"), language="zh-CN")]
+        self.assertEqual(self.stats()["distinct_keys"], 2)
+        self.assertEqual(self.stats(language="zh-CN")["cache_misses"], 1)
+        self.assertEqual(self.stats(scope="published")["cache_misses"], 2)
+        self.assertEqual(self.stats()["passage_calls"], 0)
+        self.docs[0]["sections"][0]["text"] += " Revision."
+        self.assertEqual(self.stats()["vectors_saved"], 1)
+        self.docs[0]["status"] = "retired"
+        self.assertEqual(self.stats()["invalidation"], {"snapshot_change": 1})
+        self.model.digest = "different-model"
+        self.assertEqual(self.stats()["invalidation"], {"model_change": 1})
+        self.docs.clear()
+        self.assertEqual(self.stats()["invalidation"], {"empty_snapshot": 1})
+
+    def test_bad_norm_and_dimension_repaired(self):
+        self.docs = self.docs[:2]
+        self.stats()
+        for size, reason in ((1, "encoding"), (4, "cached_dimension"), (8, "cached_norm")):
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("UPDATE passage_v1 SET vector=?", (bytes(size),))
+            data = self.stats()
+            self.assertEqual(data["invalid_vectors"], {reason: 2})
+            self.assertEqual(data["vectors_saved"], 2)
+            self.assertEqual(self.stats()["cache_misses"], 0)

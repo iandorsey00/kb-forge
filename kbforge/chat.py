@@ -73,10 +73,10 @@ def request_answer(scope, source, values):
 
     credential = f"KNOWLEDGE_{scope.upper()}_KEY"
     key = os.environ[credential]
-    start = perf_counter()
+    request_start = perf_counter()
     data = dict(documents=snapshot(warnings), language=language, question=values["question"],
                 history=history)
-    extraction = perf_counter() - start
+    extraction = perf_counter() - request_start
     route = "/v1/search" if values["mode"] == "search" else "/v1/chat"
     client = HTTPConnection("127.0.0.1", int(os.getenv("KNOWLEDGE_PORT", "8777")),
                             timeout=int(os.getenv("KBFORGE_CHAT_TIMEOUT", "300")))
@@ -94,6 +94,7 @@ def request_answer(scope, source, values):
         stats = result.get("retrieval", {})
         if "path" in stats:
             if scope == "review":
+                stats["total_ms"] = round((perf_counter() - request_start) * 1000, 2)
                 stats["extraction_ms"] = round(extraction * 1000, 2)
                 stats["revalidation_ms"] = round((perf_counter() - start) * 1000, 2)
                 categories = {"PDF coverage": "partial", "OCR unavailable": "ocr_unavailable",

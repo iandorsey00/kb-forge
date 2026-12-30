@@ -6,7 +6,7 @@ from threading import Lock
 from time import perf_counter
 
 from .cache import VectorCache, fingerprint
-from .diagnostics import current, elapsed, metrics, reject
+from .diagnostics import count, current, elapsed, metrics, reject
 from .evidence import grounded, rank, render, select, unique, unknown
 from .safety import ESCALATE, RECOVERY, STOP, WARNING, stops_for
 from .topics import query_terms, scoped
@@ -74,13 +74,70 @@ class Engine:
         self.cache = VectorCache(cache_path)
         self.lock = Lock()
 
-    def embed(self, texts):
-        if (data := current.get()) is not None and not getattr(self.provider, "reports_calls", False):
-            data["embedding_requests"] += 1
+    def embed(self, texts, kind):
+        if (data := current.get()) is not None:
+            data[kind] += 1
+            if not getattr(self.provider, "reports_calls", False):
+                data["embedding_requests"] += 1
         return self.provider.embed(texts)
 
-    def semantic(self, scope, language, rows, texts, query):
+    def _fill(self, partition, identity, model, missing, vectors, dimensions):
+        """Salvage independent batches and isolate bad inputs. Never align a
+        short response with the first N keys or persist an invalid vector.
+        """
+        data = current.get()
+        pending = list(missing)
+        failures = 0
+
+        def batch(keys):
+            nonlocal failures
+            try:
+                result = self.embed([missing[k] for k in keys], "passage_calls")
+            except ValueError:
+                count("batch_failures", "input_rejected")
+                failures += 1
+                if len(keys) > 1 and failures < 16:
+                    middle = len(keys) // 2
+                    batch(keys[:middle])
+                    batch(keys[middle:])
+                return
+            except Exception as exc:
+                count("batch_failures", "timeout" if isinstance(exc, TimeoutError) else "provider")
+                raise
+            if not isinstance(result, (list, tuple)) or len(result) != len(keys):
+                count("batch_failures", "length")
+                failures += 1
+                return
+            fresh = {}
+            for key, vector in zip(keys, result, strict=True):
+                try:
+                    if len(vector) != dimensions:
+                        count("invalid_vectors", "response_dimension")
+                        continue
+                    fresh[key] = unit(vector)
+                except (TypeError, ValueError, OverflowError):
+                    count("invalid_vectors", "response_norm")
+            if len(fresh) != len(keys):
+                count("batch_failures", "invalid_vector")
+                failures += 1
+            if not fresh:
+                return
+            if identity() != model:
+                count("batch_failures", "model_changed")
+                raise ValueError("Embedding model changed during indexing")
+            self.cache.save(partition, fresh)
+            vectors.update(fresh)
+            if data is not None:
+                data["vectors_saved"] += len(fresh)
+
+        for i in range(0, len(pending), 24):
+            if failures >= 16:  # Bound retries for a persistently broken provider.
+                break
+            batch(pending[i:i+24])
+
+    def semantic(self, scope, language, rows, texts, query, warnings):
         partition = fingerprint(scope, language)
+        data = current.get()
         with self.lock:
             if not rows:
                 self.cache.reconcile(partition, set())
@@ -89,31 +146,38 @@ class Engine:
             model = identity()
             if not isinstance(model, str) or not model:
                 raise ValueError("Unknown embedding model")
-            keys = [fingerprint(type(self.provider).__module__, model, row["status"], text)
+            namespace = type(self.provider).__module__
+            keys = [fingerprint(namespace, model, row["status"], text)
                     for row, text in zip(rows, texts, strict=True)]
-            vectors = self.cache.reconcile(partition, set(keys))
-            q = unit(self.embed([query])[0])
-            vectors = {k: v for k, v in vectors.items()
-                       if len(v) == len(q) and math.isclose(math.hypot(*v), 1, rel_tol=1e-5)}
+            active = set(keys)
+            vectors = self.cache.reconcile(partition, active, fingerprint(namespace, model))
+            if data is not None:
+                data.update(vectors_loaded=len(vectors), distinct_keys=len(active))
+            q = unit(self.embed([query], "query_calls")[0])
+            for key, vector in list(vectors.items()):
+                if len(vector) != len(q):
+                    count("invalid_vectors", "cached_dimension")
+                elif not math.isclose(math.hypot(*vector), 1, rel_tol=1e-5):
+                    count("invalid_vectors", "cached_norm")
+                else:
+                    continue
+                del vectors[key]
             missing = {k: t for k, t in zip(keys, texts) if k not in vectors}
-            if (data := current.get()) is not None:
+            if data is not None:
                 data.update(cache_hits=len(vectors), cache_misses=len(missing))
-            pending = list(missing)
-            for i in range(0, len(pending), 24):
-                batch = pending[i:i + 24]
-                result = self.embed([missing[k] for k in batch])
-                fresh = dict(zip(batch, map(unit, result), strict=True))
-                if any(len(v) != len(q) for v in fresh.values()):
-                    raise ValueError("Incompatible vector dimensions")
-                if identity() != model:
-                    raise ValueError("Embedding model changed during indexing")
-                self.cache.save(partition, fresh)
-                vectors.update(fresh)
+            try:
+                self._fill(partition, identity, model, missing, vectors, len(q))
+            finally:
+                if data is not None:
+                    data["vectors_unresolved"] = len(active) - len(vectors)
         if identity() != model:
             raise ValueError("Embedding model changed during search")
-        if hasattr(math, "sumprod"):  # Native dot product on Python 3.12+
-            return [math.sumprod(q, vectors[key]) for key in keys]
-        return [sum(a*b for a, b in zip(q, vectors[key], strict=True)) for key in keys]
+        if len(vectors) < len(active):
+            warnings.append("Some passages are available only through keyword search.")
+            if data is not None:
+                data["fallback"] = "partial" if vectors else "lexical"
+        dot = getattr(math, "sumprod", lambda a, b: sum(x*y for x, y in zip(a, b, strict=True)))
+        return [dot(q, vectors[key]) if key in vectors else 0. for key in keys]
 
     def ask(self, scope, documents, language, question, history=(), search=False, *, diagnostics=None):
         if diagnostics is None:
@@ -138,8 +202,10 @@ class Engine:
         warnings = []
         similarities = [0.] * len(rows)
         try:
-            similarities = self.semantic(scope, language, rows, texts, "\n".join([*history, question]))
-        except Exception:
+            similarities = self.semantic(scope, language, rows, texts, "\n".join([*history, question]), warnings)
+        except Exception as exc:
+            if data is not None:
+                data.update(fallback="lexical", semantic_failure=type(exc).__name__)
             warnings.append("Embeddings unavailable. Using keyword search.")
         if data is not None:
             data["semantic_ms"] = elapsed(started)
@@ -185,7 +251,7 @@ class Engine:
                     reason = "generation_unavailable"
                     warnings.append("Generation unavailable. Showing matching passages.")
         if data is not None:
-            data.update(path=path, abstention=reason, filtered=count,
+            data.update(total_ms=elapsed(started), path=path, abstention=reason, filtered=count,
                         retrieval_ms=round(max(0, elapsed(started) - data["generation_ms"]), 2))
             retrieval.update(data)
         return dict(answer=answer, sources=[{k: v for k, v in row.items() if k != "products"}
