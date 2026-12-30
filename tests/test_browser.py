@@ -560,11 +560,23 @@ class BrowserTest(unittest.TestCase):
             target.writestr(folder + markdown, original + b"\nBrowser-reviewed fictional guidance.\n")
         self.workspace("/revision-proposals", "document.body?.textContent.includes('Awaiting ZIP')")
         self.click('.history-timeline a[href*="batch="]')
-        self.wait(lambda: self.js("!!document.querySelector('#proposal-zip')"), "the saved export batch")
-        field = self.cdp("Runtime.evaluate", expression="document.querySelector('#proposal-zip')")["result"]["objectId"]
-        self.cdp("DOM.setFileInputFiles", objectId=field, files=[str(revised)])
+        # The file input can appear before the deferred upload handler.
+        # Submitting then navigates away without encoding the ZIP.
+        self.wait(lambda: self.js("document.readyState === 'complete' && location.search.includes('batch=') && "
+                                  "!!document.querySelector('#proposal-zip')"), "the saved export batch")
+        self.cdp("DOM.enable")
+        document = self.cdp("DOM.getDocument")["root"]["nodeId"]
+        field = self.cdp("DOM.querySelector", nodeId=document, selector="#proposal-zip")["nodeId"]
+        self.cdp("DOM.setFileInputFiles", nodeId=field, files=[str(revised)])
+        self.wait(lambda: self.js("document.querySelector('#proposal-zip').files[0]?.size") == revised.stat().st_size,
+                  "the edited ZIP selection")
         self.click("form[data-import-upload] button")
-        self.wait(lambda: self.js("document.body?.textContent.includes('Pending review')"), "the staged proposal")
+
+        def staged():
+            error = self.js("document.querySelector('[role=alert]')?.textContent")
+            self.assertFalse(error, error)
+            return self.js("document.body?.textContent.includes('Pending review')")
+        self.wait(staged, "the staged proposal")
         self.click('.history-timeline a[href*="article="]')
         self.wait(lambda: self.js("document.querySelector('.proposal-diff')?.textContent.includes('Browser-reviewed fictional guidance')"),
                   "the Markdown diff")

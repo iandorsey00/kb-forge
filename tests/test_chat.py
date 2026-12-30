@@ -113,6 +113,18 @@ class ChatTest(unittest.TestCase):
             del os.environ["KNOWLEDGE_PUBLISHED_KEY"]
             self.assertEqual(request(reader, "/chat")[0], 404)
 
+    def test_forbidden_post_returns_denial_without_processing_body(self):
+        self.start()
+        # Multiple TCP buffers of invalid JSON. Never deserialize or invoke
+        # the engine, even for a credential accompanied by a browser Origin.
+        body = b"untrusted" * 32768
+        with patch.object(self.engine, "ask") as ask:
+            for headers in ({}, {"Origin": "http://127.0.0.1",
+                                  "Authorization": "Bearer " + self.api.keys["review"]}):
+                status, _, reply = request(self.api, "/v1/chat", method="POST", headers=headers, body=body)
+                self.assertEqual((status, reply), (403, b"{}"))
+            ask.assert_not_called()
+
     def test_draft_retired_while_generating(self):
         self.start()
         server = AddressHTTPServer(LOCAL, 0, partial(app.Handler, self.repo, "test"))

@@ -138,6 +138,26 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def deny(self):
+        # Decide and send the denial before reading any untrusted payload.
+        # Closing with unread POST data can reset the socket on Windows,
+        # discarding the 403. Discard a bounded body without parsing it.
+        self.close_connection = True
+        self.reply(403, {})
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if 0 < size <= 32 << 20:
+                from time import monotonic
+                deadline = monotonic() + 0.25
+                while size and (remaining := deadline - monotonic()) > 0:
+                    self.connection.settimeout(remaining)
+                    chunk = self.rfile.read1(min(size, 65536))
+                    if not chunk:
+                        break
+                    size -= len(chunk)
+        except (OSError, ValueError):
+            pass
+
     def disconnected(self):
         return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
 
@@ -146,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
         scope = next((key for key, secret in self.server.keys.items()
                       if secrets.compare_digest(token, ("Bearer " + secret).encode())), None)
         if not scope or self.headers.get("Origin") or self.path not in ("/v1/chat", "/v1/search"):
-            return self.reply(403, {})
+            return self.deny()
         try:
             size = int(self.headers.get("Content-Length", 0))
             if not 0 < size <= 32 << 20:
