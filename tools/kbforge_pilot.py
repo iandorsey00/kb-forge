@@ -28,7 +28,7 @@ from tools.manual_cases import evaluate, manuals, questions
 OUTCOMES = {"PASS", "FAIL", "ABSTAIN", "REVIEW", "ERROR", "SKIPPED"}
 DEFAULT_ROOT = Path(os.getenv("LOCALAPPDATA", Path.home())) / "KBForgeChatPilot" / "runs"
 TIMINGS = ("total_ms", "retrieval_ms", "semantic_ms", "extraction_ms", "revalidation_ms", "generation_ms", "preparation_ms")
-COUNTS = ("generation_calls", "candidate_articles", "selected_articles", "selected_sections", "context_chars",
+COUNTS = ("reused_norm_checks", "scored_vectors", "generation_calls", "candidate_articles", "selected_articles", "selected_sections", "context_chars",
           "prompt_eval_count", "eval_count", "query_variants", "deferred_vectors", "refused_chars",
           "validated_keys", "evidence_keys", "citations", "passages", "candidates", "filtered", "distinct_keys", "vectors_loaded", "vectors_saved",
           "vectors_unresolved", "embedding_requests", "verified_claims", "context", "cache_hits", "cache_misses", "query_calls", "passage_calls")

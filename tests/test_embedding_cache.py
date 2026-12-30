@@ -234,3 +234,22 @@ print(stats['vectors_loaded'], stats['passage_calls'], stats['query_calls'])
             for _ in range(4):
                 self.assertEqual(self.stats()["batch_failures"], {"timeout": 1})
         self.assertEqual(self.stats()["vectors_saved"], 1)
+
+    def test_packed_norm_memo_does_not_hide_corruption_or_change_scope(self):
+        docs = [edition("Tern X1"), edition("Tern X2")]
+        engine = Engine(self.model, self.path)
+        def ask(q):
+            return engine.ask("review", docs, "en-US", q, search=True, diagnostics=True)["retrieval"]
+        self.assertEqual(ask("Tern X1")["vectors_saved"], 2)
+        self.assertEqual(ask("Tern X1")["scored_vectors"], 1)
+        data = ask("Tern X2")
+        self.assertEqual((data["reused_norm_checks"], data["passage_calls"]), (2, 0))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE passage_v1 SET vector=?", (bytes(8),))
+        repaired = ask("Tern X2")
+        self.assertEqual(repaired["invalid_vectors"], {"cached_norm": 2})
+        self.assertEqual(repaired["reused_norm_checks"], 0)
+        self.assertEqual(repaired["vectors_saved"], 2)
+        docs.clear()
+        self.assertEqual(ask("Tern X2")["passages"], 0)
+        self.assertEqual(engine._validated, {})

@@ -1,5 +1,6 @@
 """Local hybrid retrieval. Only the supplied snapshot is searchable."""
 import math
+from hashlib import sha256
 import os
 import re
 from threading import Lock
@@ -102,6 +103,7 @@ class Engine:
             raise ValueError("Persistent caching requires a provider with embedding_identity().")
         self.cache = VectorCache(cache_path)
         self.lock = Lock()
+        self._validated = {}
 
     def embed(self, texts, kind):
         if (data := current.get()) is not None:
@@ -172,7 +174,7 @@ class Engine:
                 break
             batch(pending[i:i+24])
 
-    def semantic(self, scope, language, rows, texts, query, warnings):
+    def semantic(self, scope, language, rows, texts, query, warnings, indices):
         partition = fingerprint(scope, language)
         data = current.get()
         with self.lock:
@@ -180,6 +182,7 @@ class Engine:
             if not rows:
                 self.cache.reconcile(partition, set())
                 self.cache.deferred(partition, set())
+                self._validated.clear()
                 return [[]]
             identity = getattr(self.provider, "embedding_identity", lambda: "session")
             model = identity()
@@ -196,17 +199,32 @@ class Engine:
             q = queries[0]
             if len(queries) != len(query) or any(len(v) != len(q) for v in queries):
                 raise ValueError("Invalid query embeddings")
+            # Recheck the exact packed bytes on every SQLite read. Only
+            # unchanged vectors of the expected dimension can reuse a norm
+            # check. The memo never supplies a vector or an eligible key.
+            validated = {}
+            reused = 0
+            previous = self._validated.get(partition, {})
             for key, vector in list(vectors.items()):
+                digest = sha256(vector).digest() if isinstance(vector, memoryview) else None
                 if len(vector) != len(q):
                     count("invalid_vectors", "cached_dimension")
+                elif digest and previous.get(key) == digest:
+                    validated[key] = digest
+                    reused += 1
+                    continue
                 elif not math.isclose(math.hypot(*vector), 1, rel_tol=1e-5):
                     count("invalid_vectors", "cached_norm")
                 else:
+                    if digest:
+                        validated[key] = digest
                     continue
                 del vectors[key]
+            self._validated = {partition: validated}
             missing = {k: t for k, t in zip(keys, texts) if k not in vectors}
             if data is not None:
-                data.update(cache_hits=len(vectors), cache_misses=len(missing))
+                data.update(cache_hits=len(vectors), cache_misses=len(missing),
+                            reused_norm_checks=reused, scored_vectors=len(indices))
             deferred = self.cache.deferred(partition, missing)
             for key in deferred:
                 del missing[key]
@@ -224,7 +242,8 @@ class Engine:
             if data is not None:
                 data["fallback"] = "partial" if vectors else "lexical"
         dot = getattr(math, "sumprod", lambda a, b: sum(x*y for x, y in zip(a, b, strict=True)))
-        return [[dot(v, vectors[key]) if key in vectors else 0. for key in keys] for v in queries]
+        candidates = [vectors.get(keys[i]) for i in indices]
+        return [[dot(v, vector) if vector is not None else 0. for vector in candidates] for v in queries]
 
     def ask(self, scope, documents, language, question, history=(), search=False, *, diagnostics=None, extractive=False, cancelled=None):
         if diagnostics is None:
@@ -257,9 +276,12 @@ class Engine:
         if data is not None:
             data.update(query_variants=len(plan.variants), expansion="deterministic" if plan.expansion else "none",
                         intent=plan.task or "general", preparation_ms=elapsed(started))
-        similarities = [[0.] * len(rows)]
+        # Synchronize the whole authorized partition, but compute dot
+        # products only for models eligible for this particular question.
+        indices = scoped(rows, plan.focus, history, plan.family)
+        similarities = [[0.] * len(indices)]
         try:
-            similarities = self.semantic(scope, language, rows, texts, plan.variants, warnings)
+            similarities = self.semantic(scope, language, rows, texts, plan.variants, warnings, indices)
         except Cancelled:
             raise
         except Exception as exc:
@@ -269,13 +291,11 @@ class Engine:
         if data is not None:
             data["semantic_ms"] = elapsed(started)
         checkpoint()
-        indices = scoped(rows, plan.focus, history, plan.family)
         product_filtered = len(rows) - len(indices)
         reject("product", product_filtered)
         if data is not None:
             data["passages"] = len(rows)
         rows = [rows[i] for i in indices]
-        similarities = [[v[i] for i in indices] for v in similarities]
         topic = plan.focus
         ranked, pool = retrieve(rows, plan, history, similarities, search, data)
         retrieval = dict(candidates=len(ranked), scores=[round(s, 3) for _, s in ranked[:8]])
