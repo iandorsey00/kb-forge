@@ -1,6 +1,6 @@
 # KB Forge Chat pilot
 
-For a pilot update, mobile commands and regression checks see [Chat reliability and acceptance](chat-reliability.md).
+For a pilot update, mobile commands, [technical scale checks](chat-reliability.md#technical-collection-acceptance) and regression checks see [Chat reliability and acceptance](chat-reliability.md).
 
 Chat is opt-in. The ordinary workspace, exported files, backups, offline reader and [published v1 API](api.md) require no model software. No publication or draft status changes during indexing. Use a test copy first.
 
@@ -129,7 +129,7 @@ Select an exact edition language. **Find passages** skips generation. **Ask** us
 
 KB Forge uses the structured section extractor and image descriptions. It skips embedding the image bytes. The migration worker recovers text by page and optionally runs OCR on low-text PDF pages. Its existing limits apply, including 100 pages, 20 OCR pages and a 60-second conversion budget per file. Look for coverage warnings and compare scans manually. Image-only Markdown screenshots still need descriptions. An unavailable PDF leaves article text searchable.
 
-The service splits sections into overlapping passages of up to 960 characters, combines inverse-frequency keyword scores and cosine similarity, and returns up to five search passages. Chat separately ranks up to eight candidates for evidence selection. Extraction caches are process-local. A cold question can take minutes. The gateway rechecks the eligible snapshot before returning results. Retired, withdrawn, missing or excluded editions never participate in new searches. Old cache entries can persist in RAM until eviction or restart. The application saves no chat history to disk or browser storage. Disable request-body logging in surrounding infrastructure.
+The service packs longer sections at sentence boundaries targeting 960 characters, keeps conditions and escalation steps together, combines inverse-frequency keyword scores and cosine similarity, and returns up to five search passages. Chat separately ranks up to eight candidates for evidence selection. Extraction caches are process-local. A cold question can take minutes. The gateway rechecks the eligible snapshot before returning results. Retired, withdrawn, missing or excluded editions never participate in new searches. Old cache entries can persist in RAM until eviction or restart. The application saves no chat history to disk or browser storage. Disable request-body logging in surrounding infrastructure.
 
 If embeddings fail, keyword search continues. If generation fails or citations are invalid, inspect the returned passages. If the service is stopped, the snapshot changes during generation, or two gateway requests are already running, retry later or use normal KB Forge search. A question sends the entire language snapshot over loopback. Measure size, cold indexing time and warm latency on the pilot copy before wider use.
 

@@ -68,6 +68,7 @@ def review(repo, language, drafts, warnings):
             options["hide_generated_captions"] = template.get("presentation", "article") != "article"
             sections = rendered(repo.root, path, body, tuple(options.items()))
             doc = document(meta, sections, article_url(path), meta["status"])
+            doc["products"] = meta.get("products", [])
         except (ValueError, KeyError, OSError):
             warnings.append(f"{path.parent.name} could not be rendered.")
             continue

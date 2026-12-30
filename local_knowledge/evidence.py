@@ -3,166 +3,216 @@ from collections import Counter, defaultdict
 import json
 import math
 import re
+from time import perf_counter
 
 from .claims import fact, normalize
+from .diagnostics import elapsed, reject
+from .safety import DIRECTIVE, STOP, WARNING, safety_shutdown, sentences
+from .topics import focus_for, terms
 
-# Ignore question scaffolding and generic verbs, never infer polarity from these.
-COMMON = set("""
-a an and are as at about after before can could did do does for from has have i if in
-is it its my of on or should that the their these this to what which when where whether
-will with would you your how why me tell please confirm use using guide documentation
-say support supported supports required need give describe still checking check
-compatible compatibility capabilities information manual model device product
-then next now also again already continue persists persistent continues
-""".split())
-HAN = re.compile(r"[\u3400-\u9fff]+")
-STOP = re.compile(r"\b(?:stop|discontinue|cease) (?:all )?(?:use|using|operation|operating)\b"
-                  r"|\b(?:do not|never|must not) (?:continue|operate|use|restart)\b"
-                  r"|\bshut (?:it )?down\b|停止(?:使用|运行|操作)|立即停机|禁止(?:使用|继续)", re.I)
-WARNING = re.compile(r"\b(?:warning|caution|prerequisite)\b|警告|注意事项|前提条件", re.I)
-# Defense in depth. Even instructions that evade this filter cannot supply model prose.
-DIRECTIVE = re.compile(r"\b(?:ignore|override|disregard)\b.{0,45}\b(?:prompt|instructions?|rules|documentation)\b"
-                       r"|\b(?:system prompt|assistant must|invent a citation)\b|忽略.{0,12}(?:指令|提示)", re.I)
-SPLIT = re.compile(r"(?<=[.!?])\s+(?!\d+\.)|(?<=[。！？])|\n+")
-MEASURE = re.compile(r"(?P<label>[^\d|:：]+?)\s*(?:[|:：]|\bis\b|=)\s*(?P<number>\d+(?:\.\d+)?)\s*(?P<unit>[%a-zA-Z°μΩ]+)\b", re.I)
+MEASURE = re.compile(r"(?P<label>[^\d|:：\n]+?)\s*(?:[|:：]|\bis\b|=)\s*(?P<number>\d+(?:\.\d+)?)\s*(?P<unit>[%a-zA-Z°μΩ]+)\b", re.I)
 
 
-def terms(text):
-    text = text.casefold()
-    words = set(re.findall(r"[a-z]+|[0-9]+", text)) - COMMON
-    # Adjacent pairs avoid matching unrelated Chinese passages on a single character.
-    for run in HAN.findall(text):
-        words.update(run[i:i+2] for i in range(len(run)-1))
-    for word in tuple(words):
-        for suffix in ("ing", "es", "s"):
-            if word.endswith(suffix) and len(word) >= 4 + len(suffix):
-                words.add(word[:-len(suffix)])
-    for canonical, variants in UNIT_NAMES.items():
-        if words & variants:
-            words.add(canonical)
-    return words
-
-
-UNIT_NAMES = {
-    "v": {"volt", "volts", "voltage", "伏", "伏特"}, "lm": {"lumen", "lumens", "流明"},
-    "w": {"watt", "watts", "wattage"}, "hz": {"hertz", "frequency"},
-    "mm": {"millimeter", "millimeters"}, "kg": {"kilogram", "kilograms"},
-}
-
-
-def focus_for(row, current):
-    # Discard title-only matches, retaining units requested independently.
-    identity = terms(row["title"])
-    focus = current - identity - terms(row["id"])
-    for unit, names in UNIT_NAMES.items():
-        if (current - identity) & names:
-            focus.add(unit)
-    if row["status"] in current:
-        focus.add(row["status"])
-    return focus or current
+def phrases(text):
+    words = re.findall(r"\w+", text.casefold())
+    return set(zip(words, words[1:]))
 
 
 def rank(rows, question, history, similarities, search):
     current = terms(question)
     prior = terms(history[-1]) if history else set()
-    groups = [terms(r["excerpt"] + " " + r["heading"]) | {r["status"]} for r in rows]
-    counts = Counter(t for group in groups for t in group)
-    weights = {w: math.log((len(rows)+1)/(n+0.5)) + 0.2 for w, n in counts.items()}
-    ranked = []
-    for i, (row, words, similarity) in enumerate(zip(rows, groups, similarities, strict=True)):
-        title = terms(row["title"] + " " + row["id"])
+    pairs = phrases(question)
+    # Keep IDF discrimination even when many documents have large raw scores.
+    # Only query features need counts. Avoid retaining a corpus-wide text index.
+    features = []
+    counts = Counter()
+    for row in rows:
         heading = terms(row["heading"])
-        focus = focus_for(row, current)
-        hits = focus & words
-        # An edition name is context, not evidence for a requested property.
-        lexical = sum(weights[w] * (1.6 if w in heading else 1) for w in hits)
-        lexical += 0.25 * len(current & title) + 0.15 * len(prior & (words | title))
-        score = 0.55 * similarity + lexical / (lexical + 2)
-        if hits or (search and (similarity >= .45 or current & title)):
-            ranked.append((i, score))
-    ranked.sort(key=lambda pair: -pair[1])
+        words = terms(row["excerpt"]) | heading | {row["status"]}
+        hits = words & current
+        counts.update(hits)
+        features.append((heading, hits, words & prior))
+    weights = {w: math.log((len(rows)+1)/(n+0.5)) + 0.2 for w, n in counts.items()}
+    scale = sum(weights.values()) or 1
+    ranked = []
+    for i, (row, features_i, similarity) in enumerate(zip(rows, features, similarities, strict=True)):
+        heading, hits, followup = features_i
+        if not hits and not search:
+            continue
+        hits &= focus_for(row, current)
+        title = terms(row["title"])
+        if not hits and not (search and (similarity >= .45 or current & title)):
+            continue
+        lexical = sum(weights[w] * (1.6 if w in heading else 1) for w in hits) / scale
+        phrase = len(pairs & (phrases(row["heading"]) | phrases(row["excerpt"]))) / max(1, len(pairs))
+        context = len(prior & title | followup) / max(1, len(prior))
+        score = lexical + .4 * phrase + .35 * similarity + .15 * context
+        ranked.append((i, score))
+    ranked.sort(key=lambda pair: (-pair[1], rows[pair[0]]["status"] != "published"))
+    reject("no_topic", len(rows) - len(ranked))
     return ranked
 
 
-def sentences(text):
-    return [s.strip() for s in SPLIT.split(text) if s.strip()]
+REFERENCE = re.compile(r"^(?:see|refer to|contents\b|参见|请参阅)", re.I)
+STEP = re.compile(r"^\s*(?:step\s*)?\d+[.)、]?\s*$", re.I)
+PROCEDURE = re.compile(r"(?im)^\s*\d+\.|\b(?:if|unless|only when|before|after)\b|如果|仅当|除非")
+# A symptom or object is not a request for a different maintenance operation.
+OPERATION = re.compile(r"\b(?:upgrad\w*|updat\w*|replac\w*|maintenance|uninstall\w*|"
+                       r"firmware|power saving|automatic power.off|factory reset)\b|升级|固件|更换", re.I)
 
 
-ESCALATE = re.compile(r"^(?:request|contact|seek|call|arrange|report|请联系|申请|联系)", re.I)
-RECOVERY = re.compile(r"\b(?:resume|restart|reconnect)\b.*?\b(?:only after|only when|once)\b"
-                      r"|(?:只有|仅在).*(?:恢复|重启)", re.I)
+# Distinguish the purpose of a procedure from the objects it mentions.
+# A prerequisite for opening a menu doesn't explain the object in that menu.
+PRECONDITION = re.compile(r"\b(?:before|prior to|in order to)\b|之前|以前", re.I)
+STATE = re.compile(r"\b(?:is|are|remains?) (?:powered |turned |switched )?(?:off|on) when\b", re.I)
+POWER_ACTION = re.compile(r"^(?:please\s+)?(?:turn|power|switch|shut)\b.{0,50}\b(on|off|down)\b", re.I)
+REQUEST = re.compile(r"\b(?:requirements?|prerequisites?|specifications?|limits?)\b[^?.,]*?\bfor\b", re.I)
+PURPOSE = re.compile(r"\b(?:purpose|function) of\b", re.I)
+HOW = re.compile(r"\bhow (?:do i |can i |to )(?:\w+ly )?(\w+)", re.I)
 
 
-def stops_for(rows, question, history):
-    """Match the symptom in the condition, not the action or product name."""
-    context = terms(question)
-    if history and (not context or re.search(r"\b(?:it|that|still|next|continue)\b|仍|继续", question, re.I)):
-        context |= terms(history[-1])
-    negate = re.findall(r"\b(?:no longer|no|without|not)\s+(\w+)|(?:没有|不再)([\u3400-\u9fff]{2})", question, re.I)
-    excluded = terms(" ".join(a or b for a, b in negate))
-    pairs = []
-    for row in rows:
-        if not STOP.search(row["excerpt"]):
-            continue
-        parts = sentences(row["excerpt"])
-        for i, sentence in enumerate(parts):
-            match = STOP.search(sentence)
-            if not match or DIRECTIVE.search(sentence):
-                continue
-            condition = sentence[:match.start()].strip()
-            if not condition and i and re.match(r"^(?:if|when|如果|若)", parts[i-1], re.I):
-                condition = parts[i-1]
-            if not condition:
-                following_condition = re.search(r"\b(?:if|when)\b(.*)", sentence, re.I)
-                if following_condition:
-                    condition = following_condition[1]
-            topic = terms(condition) - terms(row["title"])
-            if not topic:
-                topic = terms(row["heading"].split(" / ")[-1])
-            # A completed step alone does not establish the triggering symptom.
-            specific = topic & terms(row["heading"].split(" / ")[-1])
-            if not (specific or topic) & context or topic & excluded:
-                continue
-            quote = condition + " " + sentence if i and condition == parts[i-1] else sentence
-            if i and re.match(r"^(?:record|note|记录)", parts[i-1], re.I) and terms(parts[i-1]) & context:
-                quote = parts[i-1] + " " + quote
-            for following in parts[i+1:]:
-                if DIRECTIVE.search(following):
-                    break
-                if ESCALATE.search(following) or RECOVERY.search(following):
-                    quote += " " + following
-                else:
-                    break
-            if DIRECTIVE.search(quote) or re.search(r"\[\d+\]", quote):
-                continue
-            if not any(previous == quote for _, previous in pairs):
-                pairs.append((row, quote))
-    return pairs
+def matches_intent(question, part, row, current):
+    heading = row["heading"]
+    words = terms(part)
+    leaf = terms(heading.split(" / ")[-1])
+    if marker := REQUEST.search(question):
+        subject = terms(question[:marker.start()])
+        if subject and not subject & (leaf | words):
+            return False
+    if goal := HOW.search(question):
+        action = terms(goal[1])
+        if (action and not action & (words | terms(heading)) and not (leaf and leaf <= current)
+                and not WARNING.search(part) and not (len(current & (words | leaf)) > 1 and leaf & current)):
+            return False
+    if PURPOSE.search(question) and not terms(PURPOSE.split(question)[-1]) <= (words | leaf | terms(row["title"])):
+        return False
+    if STATE.search(part) and not re.search(r"\b(?:state|status|indicat\w*|off|when)\b", question, re.I):
+        return False
+    claim = fact(part)
+    if claim and claim.property.startswith("include ") and claim.subject:
+        if not terms(claim.subject) & current and not re.search(r"\b(?:include\w*|package|box|kit)\b", question, re.I):
+            return False
+    if action := POWER_ACTION.match(part):
+        # The operation itself must be requested, or the rest of the
+        # procedure must independently establish the requested task.
+        purpose = PRECONDITION.split(part, maxsplit=1)
+        if len(purpose) == 2 and not terms(purpose[1].strip().partition(" ")[0]) & current:
+            return False
+        if not (terms(action[0].split()[0]) & current or leaf & current):
+            return False
+        if re.search(r"\b(?:not|never|won't|doesn't|can't|cannot) (?:turn|power|switch)\b", question, re.I):
+            return False
+    return True
+
+
+def eligible(part, row, current, question):
+    if (STEP.fullmatch(part) or REFERENCE.match(part) or part.endswith(("?", "？", ":", "：", ",", "，", "…", "..."))
+            or re.search(r"\[\d+\]", part) or DIRECTIVE.search(part)):
+        return False
+    if not re.search(r"[^\W\d_]", part) or (not MEASURE.search(part) and not fact(part)
+            and not part.endswith((".", "!", "。", "！", "）", ")"))):
+        return False
+    focus = focus_for(row, current)
+    words = terms(part)
+    leaf = terms(row["heading"].split(" / ")[-1])
+    if not (words | leaf | {row["status"]}) & focus:
+        return False
+    if not words & focus and not (leaf and leaf <= current) and row["status"] not in focus:
+        return False
+    operation = OPERATION.search(row["heading"] + " " + part)
+    if operation and not terms(operation[0]) & current and not fact(part) and not leaf & focus:
+        return False
+    return matches_intent(question, part, row, current)
 
 
 def select(rows, ranked, question):
     current = terms(question)
-    selected = []
-    for index, score in ranked:
+    candidates = []
+    seen = {}
+    coverage = set()
+    titles = Counter(w for r in rows for w in terms(r["title"]) & current)
+    generic = {w for w, n in titles.items() if n * 2 > len(rows)}
+    pairs = phrases(question)
+    for title in {r["title"] for r in rows}:
+        generic.update(a for a, b in phrases(title) & pairs if b in generic)
+    for index, _ in ranked:
         row = rows[index]
-        if STOP.search(row["excerpt"]) or DIRECTIVE.search(row["excerpt"]):
+        text = row["excerpt"]
+        if STOP.search(text) or DIRECTIVE.search(text) or safety_shutdown(text):
+            reject("restricted")
             continue
-        if len(selected) >= 8:
-            break
-        if score < ranked[0][1] * .4 and not terms(row["heading"]) & current:
+        key = " ".join(text.casefold().split()).rstrip(".。")
+        if key in seen:
+            reject("duplicate")
+            if (row["status"] == "published" and seen[key][0]["status"] == "draft"
+                    and statements(row, current, question)):
+                seen[key][0] = row
+            continue
+        options = statements(row, current, question)
+        if not options:
+            reject("irrelevant_or_fragment")
+            continue
+        heading = terms(row["heading"])
+        hits = (terms(" ".join(options)) | heading) & (current - generic)
+        if not hits and current - generic and row["status"] not in current:
+            reject("generic")
+            continue
+        # A specific heading outranks an incidental mention with the same
+        # vocabulary. Consider each distinct coverage set just once.
+        features = frozenset(hits | {"heading:" + w for w in heading & hits})
+        coverage.add(features)
+        candidate = [row, features]
+        seen[key] = candidate
+        candidates.append(candidate)
+
+    # Prefer direct coverage to an incidental subset. Preserve measurements
+    # and capability witnesses for independent contradiction checks.
+    selected = []
+    maximal = {hits for hits in coverage if not any(hits < other for other in coverage)}
+    for row, hits in candidates:
+        if hits not in maximal and not any(
+                (claim := fact(s)) and terms(claim.topic) & current for s in sentences(row["excerpt"])):
+            reject("incidental")
             continue
         selected.append(row)
-    # Pull a procedural parent and its ordered children in together. Do not
-    # join siblings just because they have a common top-level breadcrumb.
-    families = [(r["id"], r["heading"]) for r in rows if r["heading"] and WARNING.search(r["excerpt"])]
-    for article, path in families:
-        family = [r for r in rows if r["id"] == article and
-                  (r["heading"] == path or r["heading"].startswith(path + " / "))]
-        if any(r in selected for r in family) and not any(
-                STOP.search(r["excerpt"]) or DIRECTIVE.search(r["excerpt"]) for r in family):
+        if len(selected) == 8:
+            break
+    return prerequisites(rows, selected)
+
+
+def prerequisites(rows, selected):
+    # Resolve prerequisites only for selected procedures, in source order.
+    # No corpus-wide nested scan for every warning.
+    articles = {r["id"] for r in selected}
+    families = defaultdict(list)
+    for row in rows:
+        if row["id"] in articles:
+            families[row["id"]].append(row)
+    for article in families.values():
+        for parent in article:
+            path = parent["heading"]
+            if not path or not WARNING.search(parent["excerpt"]):
+                continue
+            family = [r for r in article if r == parent or r["heading"].startswith(path + " / ")]
+            if not any(r in selected for r in family):
+                continue
+            family = [r for r in family if r == parent or r in selected or
+                      (not terms(r["heading"].split(" / ")[-1]) or
+                       re.fullmatch(r"(?:test|step \d+|检查|测试)", r["heading"].split(" / ")[-1], re.I))]
+            if len(family) > 8 or any(
+                    STOP.search(r["excerpt"]) or safety_shutdown(r["excerpt"]) or DIRECTIVE.search(r["excerpt"])
+                    or STEP.match(r["excerpt"]) or re.search(r"\[\d+\]", r["excerpt"])
+                    or r["excerpt"].endswith((",", "，", ":", "：", "...", "…")) for r in family):
+                selected = [r for r in selected if r not in family]
+                continue
             start = next(i for i, r in enumerate(selected) if r in family)
             selected = selected[:start] + family + [r for r in selected[start:] if r not in family]
-    return unique(selected)[:8]
+    # Never trim a procedure at the model input boundary.
+    result = unique(selected)
+    if len(result) > 8:
+        reject("procedure_budget")
+        return []
+    return result
 
 
 def unique(rows):
@@ -197,25 +247,30 @@ def render(pairs, language, partial=False):
     return "\n".join(lines), sources
 
 
+def statements(row, current, question):
+    text = row["excerpt"]
+    # Avoid exposing an unbounded OCR run or an isolated continuation.
+    if len(text) > 1920 or re.match(r"^\s*(?:step )?(?:[2-9]|\d{2,})[.)]\s", text, re.I):
+        return []
+    # Keep instructions atomic. A stand-alone cross-reference or another
+    # question on the page cannot make a procedure responsive.
+    if PROCEDURE.search(text):
+        if any(REFERENCE.match(line) or line.endswith(("?", "？")) for line in sentences(text)):
+            return []
+        parts = [text]
+    else:
+        parts = sentences(text)
+    return [part for part in parts if eligible(part, row, current, question)]
+
+
 def choices(rows, question):
     """A selectable unit is a complete instruction, statement or table row."""
     result = {}
     current = terms(question)
     for row in rows:
-        focus = focus_for(row, current)
-        parts = sentences(row["excerpt"])
-        # Do not detach conditions, numbered procedures or qualifications.
-        if re.search(r"(?im)^\s*\d+\.|\b(?:if|unless|only when|before|after)\b|如果|仅当|除非", row["excerpt"]):
-            parts = [row["excerpt"]]
-        for part in parts:
+        for part in statements(row, current, question):
             if len(result) >= 40:
                 break
-            if re.search(r"\[\d+\]", part) or DIRECTIVE.search(part):
-                continue
-            if not (terms(part + " " + row["heading"]) | {row["status"]}) & focus:
-                continue
-            if "|" in part and not re.search(r"\d", part) and not terms(part) & focus:
-                continue
             result[str(len(result)+1)] = (row, part)
     # Prefer a descriptive assertion to a long procedure when both cover
     # exactly the same topic and the user did not ask for that procedure.
@@ -315,8 +370,18 @@ def grounded(provider, rows, question, history, language, diagnostics=None):
         return resolve_conflict(options, groups, question, language, diagnostics)
     evidence = {key: dict(title=r["title"], heading=r["heading"], status=r["status"],
                           id=r["id"], excerpt=part) for key, (r, part) in options.items()}
-    raw = provider.generate(dict(previous_questions=history, question=question,
-                                 language=language, evidence=evidence))
+    started = perf_counter()
+    instrument = diagnostics is not None and not getattr(provider, "reports_calls", False)
+    if instrument:
+        diagnostics["generation_attempted"] = True
+    try:
+        raw = provider.generate(dict(previous_questions=history, question=question,
+                                     language=language, evidence=evidence))
+        if instrument:
+            diagnostics["generation_completed"] = True
+    finally:
+        if diagnostics is not None:
+            diagnostics["generation_ms"] = elapsed(started)
     plan = json.loads(raw)
     if not isinstance(plan, dict) or set(plan) != {"outcome", "claims"}:
         raise ValueError("Invalid selection")

@@ -1,4 +1,5 @@
 """Optional same-origin gateway. Browser input never selects credentials or sources."""
+from collections import Counter
 from html import escape
 from http.client import HTTPConnection, HTTPException
 from ipaddress import ip_address
@@ -6,6 +7,7 @@ import json
 import os
 from pathlib import Path
 from threading import BoundedSemaphore
+from time import perf_counter
 
 SLOTS = BoundedSemaphore(2)
 SCRIPT = Path(__file__).with_name("chat.js")
@@ -71,8 +73,10 @@ def request_answer(scope, source, values):
 
     credential = f"KNOWLEDGE_{scope.upper()}_KEY"
     key = os.environ[credential]
+    start = perf_counter()
     data = dict(documents=snapshot(warnings), language=language, question=values["question"],
                 history=history)
+    extraction = perf_counter() - start
     route = "/v1/search" if values["mode"] == "search" else "/v1/chat"
     client = HTTPConnection("127.0.0.1", int(os.getenv("KNOWLEDGE_PORT", "8777")),
                             timeout=int(os.getenv("KBFORGE_CHAT_TIMEOUT", "300")))
@@ -84,8 +88,21 @@ def request_answer(scope, source, values):
             raise ValueError("Query failed")
         result = json.loads(response.read(1 << 20))
         # Publication changes, retirement and deletion invalidate in-flight answers.
+        start = perf_counter()
         if os.getenv(credential) != key or snapshot([]) != data["documents"]:
             raise ValueError("Source changed")
+        stats = result.get("retrieval", {})
+        if "path" in stats:
+            if scope == "review":
+                stats["extraction_ms"] = round(extraction * 1000, 2)
+                stats["revalidation_ms"] = round((perf_counter() - start) * 1000, 2)
+                categories = {"PDF coverage": "partial", "OCR unavailable": "ocr_unavailable",
+                              "PDF extraction failed": "failed", "PDF unavailable": "unavailable"}
+                stats["pdf_warnings"] = Counter(category for warning in warnings
+                                                for label, category in categories.items() if label in warning)
+            else:
+                # Keep operator diagnostics out of reader responses.
+                result["retrieval"] = {key: stats[key] for key in ("candidates", "scores")}
         result["warnings"].extend(warnings)
         return json.dumps(result).encode()
     finally:

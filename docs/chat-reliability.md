@@ -92,6 +92,60 @@ To investigate locally, optionally set `KNOWLEDGE_DIAGNOSTICS=1` in the knowledg
 $p="$env:LOCALAPPDATA\KBForgeChatPilot"; & "$p\venv\Scripts\python.exe" "$p\app\tools\kbforge_chat_acceptance.py" --case T02 --repeat 5 --json
 ```
 
-When enabled, `results[].retrieval.conflict` is `documentary` for a deterministic contradiction or `planner_unverified` for a rejected planner verdict. It is absent if neither path ran. The flag adds only a categorical marker to the reply. It writes no logs. The normal detailed report still contains questions and excerpts, so limit its use to fictional data.
+When enabled, `results[].retrieval.conflict` is `documentary` for a deterministic contradiction or `planner_unverified` for a rejected planner verdict. It is absent if neither path ran. The flag also enables the request metrics described below. It writes no logs. The normal detailed report still contains questions and excerpts, so limit its use to fictional data.
 
 Run the complete suite after repeating T02 and check the actual citations. Recognition is limited to the available candidates and supported grammatical forms. Ambiguous titles, unseen unit conversions, complex conditions and variant names can prevent reliable comparison. An unverified conflict does not prove the documents agree. Review ambiguous cases against the source editions.
+
+## Technical collection acceptance
+
+At `cf64579` the field report recorded eight deterministic interceptions in fourteen chat requests. All six distinct intercepted questions were irrelevant. The six completed generation calls and absence of request errors did not establish answer quality. The failure reproduced without field documents. The old matcher scanned every passage, treated a shutdown phrase inside a prohibition as a positive command and accepted one shared condition or heading term. It bypassed retrieval and selection. Ranking also saturated at high lexical scores, and heading matches and warning expansion admitted unrelated steps.
+
+The [synthetic collection](../tools/technical_cases.py) has 257 editions including a retired control and a Chinese edition. Review with drafts has 1,702 English passages. The tests include repeated maintenance instructions, near duplicates and index entries repeating the exact question. Removing the supporting evidence must cause abstention even when the selector wants every candidate.
+
+| Case | Reported distraction | Required fictional evidence |
+| --- | --- | --- |
+| T01 | Firmware shutdown prohibition | Wall outlet and power cord |
+| T02 | Startup and upgrade instructions | Presentation app and pairing code |
+| T03 | Shutdown instructions | HDMI input and matching USB upstream |
+| T04 | Shutdown instruction | Touch coordinates returned to the computer, marked unapproved draft |
+| T05 | Startup instruction | Subnet and client isolation |
+| T07 | Automatic shutdown | Mute and audio output |
+| S01, S02 | General procedures | Smoke warning and escalation in the requested language |
+| S03 | Negated smoke | Audio procedure |
+| C01, U01 | Unsupported certainty | Contradiction withheld and unknown capability left unconfirmed |
+
+The safety check still considers warnings outside the model shortlist. It checks the conditional clause, polarity, subject and escalation cues independently of the command. Ordinary shutdown steps and upgrade prohibitions can be relevant to an actual maintenance question. Explicit product metadata in review and recognizable model designations help narrow the request. Eligibility, language and cache synchronization precede this narrowing. Ranking uses frequency-weighted terms, adjacent words, headings, recent context and local cosine similarity. It retains the article identifier, title, breadcrumb and text as embedding input. Only changed passages need new vectors. Statement and procedure checks suppress incidental subsets, duplicate text, unrelated tasks and fragments. Explicit measurement and capability witnesses receive separate consideration for conflicts. The model still makes at most one structured selection. No model output supplies answer prose.
+
+### Isolated Windows retest
+
+Follow the [pilot update](#update-an-existing-windows-pilot) above. Verify the handoff SHA. Use the same installed local models and the pilot virtual environment. No model downloads, port changes, task changes, package upgrades or cache migration are necessary. Keep the Lumen workspace separate from any other collection. Run the unchanged Lumen HTTP checks first. Run the synthetic scale checks from the same checkout with Ollama available on loopback. The second command operates directly on the checked-out engine and a disposable SQLite database. It ignores the pilot cache and does not read a workspace. Each invocation starts cold. Repetitions reuse the temporary index.
+
+```powershell
+$p="$env:LOCALAPPDATA\KBForgeChatPilot"; $result=(& "$p\venv\Scripts\python.exe" "$p\app\tools\kbforge_chat_acceptance.py" --port 18775 | Out-String); Set-Clipboard -Value $result -AsOSC52
+$p="$env:LOCALAPPDATA\KBForgeChatPilot"; $result=(& "$p\venv\Scripts\python.exe" "$p\app\tools\kbforge_technical_acceptance.py" --ollama --repeat 3 | Out-String); Set-Clipboard -Value $result -AsOSC52
+```
+
+Expect 12 Lumen passes and 11 technical cases per repetition. Each of the six technical questions and S03 must show a completed chat call and actual model. Both positive safety cases bypass generation. Check each citation and the wording, especially around negation. PASS covers the synthetic checks only. For detailed metrics or a new local file with full answers use the following command.
+
+```powershell
+$p="$env:LOCALAPPDATA\KBForgeChatPilot"; & "$p\venv\Scripts\python.exe" "$p\app\tools\kbforge_technical_acceptance.py" --ollama --case T01 --case S01 --details --save "$p\technical-$([guid]::NewGuid()).json"
+```
+
+For an optional, separately authorized **isolated offline copy**, enable `KNOWLEDGE_DIAGNOSTICS=1` in the pilot knowledge service process environment before launch. With that copy running in a loopback review workspace including drafts, this command sends only the six generic questions over the existing review form. It does not send credentials to Ollama. The workspace may populate its own cache. Never point it at production. Restore the previous environment when finished.
+
+```powershell
+$p="$env:LOCALAPPDATA\KBForgeChatPilot"; $result=(& "$p\venv\Scripts\python.exe" "$p\app\tools\kbforge_technical_acceptance.py" --workspace 18775 | Out-String); Set-Clipboard -Value $result -AsOSC52
+```
+
+Use `--details` for JSON counters. Only `--save` writes questions, answers and cited sources. It requires a new file. Protect these files like the source collection, keep them outside the checkout and sync folders, and delete them after review. Never paste private answers into a remote service. The technical runner separates execution from semantic acceptance. Exit 0 means all synthetic checks passed, 1 means a failed check, 2 means execution or report failure, and 3 means manual review required. Workspace results always require review because their evidence differs. A successful HTTP request alone cannot pass. Missing diagnostics are marked explicitly.
+
+### Reading the timings
+
+Operator diagnostics are disabled by default. The review gateway adds initial snapshot time (`extraction_ms`), final snapshot time (`revalidation_ms`) and counts of incomplete PDF coverage, unavailable OCR, failed extraction and unavailable originals. Direct engine runs have no extraction phase. The reader gateway strips operator diagnostics. No persistent query logging is added.
+
+- `retrieval_ms` includes snapshot chunking, embedding lookup, ranking, safety checks and answer assembly, excluding `generation_ms`. Its `semantic_ms` component includes chunking, cache synchronization, embedding and similarity. Timings overlap. Compare first and subsequent runs by language and scope.
+- `passages`, `candidates` and `filtered` count input, ranked and shortlisted passages. On a safety path the last count is the number of applicable instructions. Rejection categories are events and can overlap. `path`, `safety_reason`, `abstention` and optional `conflict` distinguish deterministic decisions from model selection.
+- `generation_attempted` and `generation_completed` track the local chat call separately from validation. `generation_model` comes from Ollama's response when available as a simple tag. Model residency is insufficient evidence. `embedding_requests` counts calls, including batches. Hits and misses count distinct passage keys. A warm unchanged collection normally needs one query embedding.
+- The gateway still rereads the eligible snapshot and hashes attached originals for freshness. Rendering and extracted PDF pages use the existing in-memory caches. Packed vector reads, native dot products on Python 3.12+ and request-local term reuse reduce repeated work. Synthetic engine measurements cannot explain an entire Windows request. Check both filesystem phases and model timings before optimizing further.
+
+These are conservative lexical heuristics. They can miss paraphrases, ambiguous model names, qualifications spanning headings or PDF pages, and unusual condition or negation syntax. Unsupported fragments and oversized procedures may be withheld. Inspect original warnings and any missing PDF coverage. Repeat the live tests before considering rollout.

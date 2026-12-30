@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sqlite3
 import struct
+import sys
 
 
 class VectorCache:
@@ -36,7 +37,10 @@ class VectorCache:
             for key, blob in db.execute(
                     "SELECT fingerprint, vector FROM passage_v1 WHERE partition=?", (partition,)):
                 if key in active and blob and len(blob) % 4 == 0:
-                    live[key] = struct.unpack(f"<{len(blob)//4}f", blob)
+                    # Keep packed float32 vectors until the dot product. Avoid retaining
+                    # millions of boxed Python floats for large authorized snapshots.
+                    live[key] = (memoryview(blob).cast("f") if sys.byteorder == "little" else
+                                 struct.unpack(f"<{len(blob)//4}f", blob))
                 else:
                     obsolete.append((partition, key))
             db.executemany("DELETE FROM passage_v1 WHERE partition=? AND fingerprint=?", obsolete)

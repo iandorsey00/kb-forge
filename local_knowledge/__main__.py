@@ -4,13 +4,17 @@ from importlib import import_module
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 import secrets
 import sys
 
 from . import Engine
+from .diagnostics import current
 
 
 class Ollama:
+    reports_calls = True
+
     def __init__(self):
         self.port = int(os.getenv("OLLAMA_LOCAL_PORT", "11434"))
         self.timeout = int(os.getenv("KNOWLEDGE_TIMEOUT", "120"))
@@ -50,7 +54,10 @@ class Ollama:
         raise ValueError("Embedding model is not installed locally.")
 
     def embed(self, texts):
-        return self.call("embed", model=self.local(self.embedding), input=texts,
+        model = self.local(self.embedding)
+        if (metrics := current.get()) is not None:
+            metrics["embedding_requests"] += 1
+        return self.call("embed", model=model, input=texts,
                          truncate=False)["embeddings"]
 
     def generate(self, data):
@@ -67,6 +74,9 @@ For each requested fact include the relevant table row or complete statement. Re
 evidence for positive AND negative claims. Missing information is unknown, never exclusion.
 A draft status means unapproved. Include the draft statement when asked about its approval.
 Choose partial if only some facts are established, unknown with [] if none, conflict only for documentary contradictions.
+Match the symptom, operation and procedural scope, not just a common device name.
+Omit unrelated setup steps, status messages, repeated boilerplate and index entries.
+Prefer published evidence when equally applicable. Combine complementary instructions in order.
 Do not substitute other models, policies, products or unrelated procedures. Respect prerequisites,
 completed steps and stopping conditions. Prefer a concise descriptive fact over an installation guide."""
         schema = dict(type="object", additionalProperties=False, required=["outcome", "claims"],
@@ -74,9 +84,21 @@ completed steps and stopping conditions. Prefer a concise descriptive fact over 
                                       claims=dict(type="array", items=dict(type="string", enum=list(data["evidence"])))))
         messages = [dict(role="system", content=system),
                     dict(role="user", content=json.dumps(data, ensure_ascii=False))]
-        return self.call("chat", model=self.local(self.model), messages=messages, stream=False, format=schema,
-                         think=False, options=dict(num_ctx=self.context, temperature=0,
-                                                   num_predict=768))["message"]["content"]
+        model = self.local(self.model)
+        metrics = current.get()
+        if metrics is not None:
+            metrics["generation_attempted"] = True
+        response = self.call("chat", model=model, messages=messages, stream=False, format=schema,
+                             think=False, options=dict(num_ctx=self.context, temperature=0, num_predict=768))
+        content = response["message"]["content"]
+        if metrics is not None:
+            metrics["generation_completed"] = response.get("done", True) is True
+            actual = response.get("model")
+            if isinstance(actual, str) and re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", actual):
+                metrics["generation_model"] = actual
+        if response.get("done") is False:
+            raise ValueError("Incomplete selection")
+        return content
 
 
 class Handler(BaseHTTPRequestHandler):
