@@ -93,7 +93,28 @@ completed steps and stopping conditions. Prefer a concise descriptive fact over 
         schema = dict(type="object", additionalProperties=False, required=["outcome", "claims"],
                       properties=dict(outcome=dict(type="string", enum=["answer", "partial", "unknown", "conflict"]),
                                       claims=dict(type="array", items=dict(type="string", enum=list(data["evidence"])))))
-        if self.synthesis and not data.get("extractive"):
+        if self.synthesis and data.get("structured") and not data.get("extractive"):
+            # Keep the immutable article metadata on the server. Describe a
+            # section once even when it contributes several steps.
+            groups = {}
+            spans = {}
+            for key, row in data["evidence"].items():
+                group = str(row["group"])
+                groups.setdefault(group, {k: row[k] for k in ("title", "heading", "products", "status", "kind")})
+                spans[key] = [group, row["excerpt"]]
+            data = dict(data, groups=groups, evidence=spans)
+            system = system.replace("ordered string IDs", "ordered objects with key and text")
+            system += """
+Each evidence value is [group, original statement]. Use only evidence keys, not group numbers.
+Return one {key,text} claim per selected statement. Restate it concisely in the source language.
+Preserve exact names, values, paths, port direction, conditions, alternatives and prerequisites.
+Select complete relevant procedures in order, including conditional escalation. Include independent
+methods when requested. A tested setup is not a requirement. Review is not approval.
+Do not write headings, numbers for list items, citation markers, source IDs or draft labels."""
+            key_schema = schema["properties"]["claims"]["items"]
+            schema["properties"]["claims"]["items"] = dict(type="object", additionalProperties=False,
+                required=["key", "text"], properties=dict(key=key_schema, text=dict(type="string")))
+        elif self.synthesis and not data.get("extractive"):
             system += """
 Return wording, an array of the same length and order as claims. Each entry is a concise
 natural-language restatement of that one excerpt, in its language. Preserve subject, action,
@@ -117,6 +138,9 @@ Never include nearby administrative, reset or shutdown steps for a different tas
         content = response["message"]["content"]
         if metrics is not None:
             metrics["generation_completed"] = response.get("done", True) is True
+            for field in ("prompt_eval_count", "eval_count"):
+                if isinstance(response.get(field), int):
+                    metrics[field] = response[field]
             actual = response.get("model")
             if isinstance(actual, str) and re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", actual):
                 metrics["generation_model"] = actual

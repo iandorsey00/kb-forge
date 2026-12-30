@@ -194,3 +194,43 @@ print(stats['vectors_loaded'], stats['passage_calls'], stats['query_calls'])
                 cwd=Path(__file__).resolve().parents[1], text=True, timeout=30).strip()
         self.assertEqual(process("sun"), "0 1 1")
         self.assertEqual(process("lamp"), "1 0 1")
+
+    def test_backoff_survives_restart_and_preserves_freshness(self):
+        self.docs = [edition("BadInput")]
+        original = self.model.embed
+        def reject(texts):
+            if any("BadInput" in t for t in texts):
+                raise ValueError("bad input")
+            return original(texts)
+
+        with patch("local_knowledge.cache.time", return_value=1000), patch.object(self.model, "embed", side_effect=reject):
+            for _ in range(3):
+                self.assertEqual(self.stats()["passage_calls"], 1)
+            for _ in range(2):
+                data = self.stats()
+                self.assertEqual((data["deferred_vectors"], data["passage_calls"], data["vectors_unresolved"]), (1, 0, 1))
+                self.assertEqual(data["fallback"], "lexical")
+            self.assertEqual(self.stats(scope="published")["passage_calls"], 1)
+            with patch("local_knowledge.cache.time", return_value=1061):
+                self.assertEqual(self.stats()["passage_calls"], 1)
+            self.docs[0]["sections"][0]["text"] += " changed"
+            self.assertEqual(self.stats()["passage_calls"], 1)
+            self.model.digest = "new"
+            self.assertEqual(self.stats()["passage_calls"], 1)
+        self.docs.clear()
+        self.stats()
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM retry_v1").fetchone()[0], 1)  # Published only.
+        self.assertNotIn(b"BadInput", self.path.read_bytes())
+
+    def test_transient_embedding_timeout_is_not_a_negative_cache_entry(self):
+        self.docs = self.docs[:1]
+        original = self.model.embed
+        def transient(texts):
+            if texts == ["question"]:
+                return original(texts)
+            raise TimeoutError()
+        with patch.object(self.model, "embed", side_effect=transient):
+            for _ in range(4):
+                self.assertEqual(self.stats()["batch_failures"], {"timeout": 1})
+        self.assertEqual(self.stats()["vectors_saved"], 1)

@@ -23,7 +23,7 @@ CAPTION = re.compile(r"^(?:page \d+(?: of \d+)?|(?:auto[- ]?generated )?(?:image
 STEP = re.compile(r"^(?:(?:step|步骤)\s*)?\d+(?:\.\d+)*[.)、:：](?!\d)\s*", re.I)
 BOUNDARY = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n+")
 WIRELESS = re.compile(r"\b(?:wireless(?:ly)?|wi-?fi|cast(?:ing)?|mirroring)\b|无线|投屏", re.I)
-SHARING = re.compile(r"\b(?:shar(?:e|es|ing)|cast(?:ing)?|mirror(?:ing)?|presentation)\b|共享|投屏|镜像", re.I)
+SHARING = re.compile(r"\b(?:shar(?:e|es|ing)|cast(?:ing)?|mirror(?:ing)?|present(?:ation|ing)?)\b|共享|投屏|镜像", re.I)
 NETWORK = re.compile(r"\b(?:network\w*|subnet|ssid|vlan|multicast|firewall|wi-?fi|lan|isolation)\b|网络|子网|局域网", re.I)
 MEETING = re.compile(r"\b(?:meetings?|conference|conferencing|video calls?)\b|会议", re.I)
 TOUCH = re.compile(r"\btouch\b|触控|触摸", re.I)

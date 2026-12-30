@@ -121,6 +121,7 @@ function answer(parent, text, refs) {
         const body = add(list || parent, step ? "li" : "p");
         if (!line.includes("[") && !/[.。?？]$/.test(line)) body.className = "model";
         if (/^(warning|caution|警告|注意)/i.test(line)) body.className = "notice";
+        if (/(?:\(unapproved draft\)|（未批准的草稿）)$/.test(line)) body.className = "badge caution";
         for (const token of (step ? step[2] : line).split(/(\[\d+\])/)) {
             const ref = /^\[\d+\]$/.test(token) && refs[Number(token.slice(1,-1))-1];
             if (!ref) { body.append(token); continue; }

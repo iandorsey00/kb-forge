@@ -63,9 +63,21 @@ def compose(pairs, rewrites, question, language, data, partial):
     sources, lines = [], []
     seen = set()
     qualified = False
-    steps = sum(bool(ACTION.match(q)) for _, q in pairs)
+    def is_step(row, part):
+        if row.get("_kind") == "procedure":
+            return not WARNING.match(part) and not re.match(
+                r"if |when |before |only |after |若|如果|完成|仅", part, re.I)
+        return bool(ACTION.match(part))
+
+    steps = sum(is_step(r, q) for r, q in pairs)
     number = 0
     scope = None
+    previous = None
+    procedures = {r["_order"] for r, _ in pairs if r.get("_kind") == "procedure"}
+    draft_counts = {}
+    for r, _ in pairs:
+        if r["status"] == "draft":
+            draft_counts[r["id"]] = draft_counts.get(r["id"], 0) + 1
     for row, original in pairs:
         names = products(row)
         key = (names, " ".join(original.split()).casefold())
@@ -92,9 +104,19 @@ def compose(pairs, rewrites, question, language, data, partial):
                 qualified |= not any(n.casefold() in mentioned or any(
                     code.casefold() in mentioned for code in MODEL.findall(n)) for n in names)
         prefix = ""
+        group = row.get("_order", row["url"])
+        if previous != group and group in procedures and len(procedures) > 1:
+            number = 0
+            if row["heading"]:
+                lines.append(row["heading"].split(" / ")[-1])
         if row["status"] == "draft":
-            prefix = row["id"] + ("（未批准的草稿） " if zh else " (unapproved draft) ")
-        if steps > 1 and ACTION.match(original):
+            notice = row["id"] + ("（未批准的草稿）" if zh else " (unapproved draft)")
+            if draft_counts[row["id"]] == 1:
+                prefix = notice + " "
+            elif previous != group:
+                lines.append(notice)
+        previous = group
+        if steps > 1 and is_step(row, original):
             number += 1
             prefix = f"{number}. " + prefix
         lines.append(f"{prefix}{text} [{sources.index(row)+1}]")

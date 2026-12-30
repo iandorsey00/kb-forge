@@ -7,10 +7,11 @@ from time import perf_counter
 
 from .cache import VectorCache, fingerprint
 from .diagnostics import Cancelled, cancel, checkpoint, count, current, elapsed, metrics, reject
-from .evidence import grounded, rank, render, select, unique, unknown
+from .evidence import grounded, render, select, unique, unknown
 from .safety import ESCALATE, RECOVERY, STOP, WARNING, stops_for
 from .topics import query_terms, scoped
-from .procedures import followup
+from .query import understand
+from .retrieval import retrieve
 
 
 def passages(text):
@@ -128,7 +129,11 @@ class Engine:
             except ValueError:
                 count("batch_failures", "input_rejected")
                 failures += 1
-                if len(keys) > 1 and failures < 16:
+                if len(keys) == 1:
+                    self.cache.refused(partition, keys[0])
+                    if data is not None:
+                        data["refused_chars"] = max(data.get("refused_chars", 0), len(missing[keys[0]]))
+                elif failures < 16:
                     middle = len(keys) // 2
                     batch(keys[:middle])
                     batch(keys[middle:])
@@ -174,7 +179,8 @@ class Engine:
             checkpoint()
             if not rows:
                 self.cache.reconcile(partition, set())
-                return []
+                self.cache.deferred(partition, set())
+                return [[]]
             identity = getattr(self.provider, "embedding_identity", lambda: "session")
             model = identity()
             if not isinstance(model, str) or not model:
@@ -186,7 +192,10 @@ class Engine:
             vectors = self.cache.reconcile(partition, active, fingerprint(namespace, model))
             if data is not None:
                 data.update(vectors_loaded=len(vectors), distinct_keys=len(active))
-            q = unit(self.embed([query], "query_calls")[0])
+            queries = [unit(v) for v in self.embed(list(query), "query_calls")]
+            q = queries[0]
+            if len(queries) != len(query) or any(len(v) != len(q) for v in queries):
+                raise ValueError("Invalid query embeddings")
             for key, vector in list(vectors.items()):
                 if len(vector) != len(q):
                     count("invalid_vectors", "cached_dimension")
@@ -198,6 +207,11 @@ class Engine:
             missing = {k: t for k, t in zip(keys, texts) if k not in vectors}
             if data is not None:
                 data.update(cache_hits=len(vectors), cache_misses=len(missing))
+            deferred = self.cache.deferred(partition, missing)
+            for key in deferred:
+                del missing[key]
+            if data is not None:
+                data["deferred_vectors"] = len(deferred)
             try:
                 self._fill(partition, identity, model, missing, vectors, len(q))
             finally:
@@ -210,7 +224,7 @@ class Engine:
             if data is not None:
                 data["fallback"] = "partial" if vectors else "lexical"
         dot = getattr(math, "sumprod", lambda a, b: sum(x*y for x, y in zip(a, b, strict=True)))
-        return [dot(q, vectors[key]) if key in vectors else 0. for key in keys]
+        return [[dot(v, vectors[key]) if key in vectors else 0. for key in keys] for v in queries]
 
     def ask(self, scope, documents, language, question, history=(), search=False, *, diagnostics=None, extractive=False, cancelled=None):
         if diagnostics is None:
@@ -233,13 +247,19 @@ class Engine:
                 not isinstance(turn, str) or len(turn) > 1000 for turn in history):
             raise ValueError("Invalid conversation")
         rows = list(chunks(documents, scope, language))
+        article_index = {}
         for i, row in enumerate(rows):
             row["_order"] = i
+            row["_ordinal"] = article_index.setdefault(row["id"], len(article_index))
         texts = list(map(describe, rows))
         warnings = []
-        similarities = [0.] * len(rows)
+        plan = understand(rows, question, history, language)
+        if data is not None:
+            data.update(query_variants=len(plan.variants), expansion="deterministic" if plan.expansion else "none",
+                        intent=plan.task or "general", preparation_ms=elapsed(started))
+        similarities = [[0.] * len(rows)]
         try:
-            similarities = self.semantic(scope, language, rows, texts, "\n".join([*history, question]), warnings)
+            similarities = self.semantic(scope, language, rows, texts, plan.variants, warnings)
         except Cancelled:
             raise
         except Exception as exc:
@@ -249,19 +269,27 @@ class Engine:
         if data is not None:
             data["semantic_ms"] = elapsed(started)
         checkpoint()
-        indices = scoped(rows, question, history)
+        indices = scoped(rows, plan.focus, history, plan.family)
         product_filtered = len(rows) - len(indices)
         reject("product", product_filtered)
         if data is not None:
             data["passages"] = len(rows)
         rows = [rows[i] for i in indices]
-        similarities = [similarities[i] for i in indices]
-        topic = followup(question, history)
-        ranked = rank(rows, topic, history, similarities, search)
+        similarities = [[v[i] for i in indices] for v in similarities]
+        topic = plan.focus
+        ranked, pool = retrieve(rows, plan, history, similarities, search, data)
         retrieval = dict(candidates=len(ranked), scores=[round(s, 3) for _, s in ranked[:8]])
         path, reason, count = "abstain", None, 0
         if search:
-            sources = unique(rows[i] for i, _ in ranked)[:5]
+            sources = unique(rows[i] for i, _ in ranked)
+            if plan.task:
+                # Diversify the first page without losing the only relevant
+                # section for an article. Subsequent sections fill spare slots.
+                best = {}
+                for source in sources:
+                    best.setdefault(source["id"], source)
+                sources = list(best.values()) + [r for r in sources if best[r["id"]] is not r]
+            sources = sources[:5]
             path, count = "search", len(sources)
             answer = "" if sources else unknown(language)
         else:
@@ -271,7 +299,7 @@ class Engine:
                 if data is not None:
                     data["safety_reason"] = "applicable_conditional_stop"
                 answer, sources = render(stopping, language)
-            elif not (candidates := select(rows, ranked, topic)):
+            elif not (candidates := select(rows, ranked, plan, pool)):
                 reason = "rejected_evidence" if ranked else "no_topic_match" if rows else "empty_scope"
                 answer, sources = unknown(language), []
                 if product_filtered and not rows:
@@ -281,7 +309,9 @@ class Engine:
                 checkpoint()
                 try:
                     count = len(candidates)
-                    answer, sources = grounded(self.provider, candidates, topic, history, language, data, extractive)
+                    if data is not None:
+                        data.update(selected_articles=len({r["id"] for r in candidates}), selected_sections=count)
+                    answer, sources = grounded(self.provider, candidates, question, history, language, data, extractive, topic)
                     if data and data.get("conflict") == "documentary":
                         path = "conflict"
                     elif sources:
@@ -297,7 +327,8 @@ class Engine:
                     reason = "generation_unavailable"
                     warnings.append("Generation unavailable. Showing matching passages.")
         if data is not None:
-            data.update(total_ms=elapsed(started), path=path, abstention=reason, filtered=count,
+            data.update(generation_calls=int(data["generation_attempted"]), citations=len(sources),
+                        total_ms=elapsed(started), path=path, abstention=reason, filtered=count,
                         retrieval_ms=round(max(0, elapsed(started) - data["generation_ms"]), 2))
             retrieval.update(data)
         return dict(answer=answer, sources=[{k: v for k, v in row.items() if k != "products" and not k.startswith("_")}

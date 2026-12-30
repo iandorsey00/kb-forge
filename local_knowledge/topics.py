@@ -79,7 +79,7 @@ MODEL = re.compile(r"(?<!\w)[a-z]+[-_]?\d+[a-z]*\b", re.I)
 NUMBERED = re.compile(r"\b([A-Z][a-zA-Z]+ \d+)\b")
 
 
-def scoped(rows, question, history):
+def scoped(rows, question, history, family=""):
     """Return eligible row indices. Never change cache membership for a query."""
     identities = {}
     for row in rows:
@@ -105,5 +105,16 @@ def scoped(rows, question, history):
         target = models
     if not target and history and re.search(r"\b(it|its|that|still|about)\b|它|仍", question, re.I):
         target = requested(history[-1])
-    return [i for i, row in enumerate(rows)
-            if not target or not identities[row["id"]] or identities[row["id"]] & target]
+    def applies(row):
+        if family and row["products"] and any(MODEL.search(n) for n in row["products"]):
+            if not any(family in n.casefold().split() for n in row["products"]) and family not in row["title"].casefold().split():
+                return False
+        labels = identities[row["id"]]
+        if not target or not labels or labels & target:
+            return True
+        # A family-wide comparison table can carry a more precise scope
+        # than its article title. Never override an explicit conflicting code.
+        if "|" in row["excerpt"] and not any(MODEL.search(s) for s in labels):
+            return any(m.casefold() in target for m in MODEL.findall(row["excerpt"]))
+        return False
+    return [i for i, row in enumerate(rows) if applies(row)]

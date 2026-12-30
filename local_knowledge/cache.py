@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import struct
 import sys
+from time import time
 
 from .diagnostics import count
 
@@ -15,14 +16,46 @@ class VectorCache:
         self.path = path
         self.memory = {}
         self.models = {}
+        self.failures = {}
         if path:
             if not Path(path).is_absolute() or Path(path).is_symlink():
                 raise ValueError("Use an absolute local file path for KNOWLEDGE_CACHE.")
             with closing(sqlite3.connect(path)) as db:
+                db.execute("""CREATE TABLE IF NOT EXISTS retry_v1 (
+                    partition BLOB, fingerprint BLOB, attempts INTEGER, retry_at REAL,
+                    PRIMARY KEY(partition, fingerprint)) WITHOUT ROWID""")
                 db.execute("CREATE TABLE IF NOT EXISTS model_v1 (partition BLOB PRIMARY KEY, digest BLOB)")
                 db.execute("""CREATE TABLE IF NOT EXISTS passage_v1 (
                     partition BLOB, fingerprint BLOB, vector BLOB NOT NULL,
                     PRIMARY KEY(partition, fingerprint)) WITHOUT ROWID""")
+
+    def deferred(self, partition, missing):
+        """Only isolated refusals count. Forget withdrawn, changed and repaired inputs."""
+        now = time()
+        if not self.path:
+            failures = self.failures.get(partition, {})
+            self.failures[partition] = {k: v for k, v in failures.items() if k in missing}
+            return {k for k, (_, until) in self.failures[partition].items() if now < until <= now + 3600}
+        with closing(sqlite3.connect(self.path)) as db, db:
+            records = dict(db.execute("SELECT fingerprint,retry_at FROM retry_v1 WHERE partition=?", (partition,)))
+            db.executemany("DELETE FROM retry_v1 WHERE partition=? AND fingerprint=?",
+                           ((partition, k) for k in records if k not in missing))
+        return {k for k, until in records.items() if k in missing and now < until <= now + 3600}
+
+    def refused(self, partition, key):
+        def next_retry(previous):
+            attempts = min(previous + 1, 10)
+            delay = 0 if attempts < 3 else min(3600, 60 * 2**(attempts-3))
+            return attempts, time() + delay
+        if not self.path:
+            failures = self.failures.setdefault(partition, {})
+            failures[key] = next_retry(failures.get(key, (0, 0))[0])
+            return
+        with closing(sqlite3.connect(self.path)) as db, db:
+            row = db.execute("SELECT attempts FROM retry_v1 WHERE partition=? AND fingerprint=?",
+                             (partition, key)).fetchone()
+            db.execute("INSERT OR REPLACE INTO retry_v1 VALUES (?, ?, ?, ?)",
+                       (partition, key, *next_retry(row[0] if row else 0)))
 
     def reconcile(self, partition, active, model=None):
         """Remove obsolete rows even for an empty snapshot. Never enumerate evidence."""
@@ -72,8 +105,12 @@ class VectorCache:
             if sum(map(len, self.memory.values())) > 12000:
                 self.memory.clear()
             self.memory.setdefault(partition, {}).update(batch)
+            for key in batch:
+                self.failures.get(partition, {}).pop(key, None)
             return
         with closing(sqlite3.connect(self.path)) as db, db:
+            db.executemany("DELETE FROM retry_v1 WHERE partition=? AND fingerprint=?",
+                           ((partition, key) for key in batch))
             db.executemany("INSERT OR REPLACE INTO passage_v1 VALUES (?, ?, ?)", (
                 (partition, key, struct.pack(f"<{len(vector)}f", *vector))
                 for key, vector in batch.items()

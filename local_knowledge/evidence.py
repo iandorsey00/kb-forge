@@ -11,6 +11,8 @@ from .safety import DIRECTIVE, STOP, WARNING, safety_shutdown, sentences
 from .topics import focus_for, terms
 from .procedures import narrow, technical_context
 from .synthesis import ACTION, compose
+from .units import evidence_unit, INTERNAL, TESTED
+from .procedures import requested
 
 MEASURE = re.compile(r"(?P<label>[^\d|:：\n]+?)\s*(?:[|:：]|\bis\b|=)\s*(?P<number>\d+(?:\.\d+)?)\s*(?P<unit>[%a-zA-Z°μΩ]+)\b", re.I)
 
@@ -108,6 +110,9 @@ def matches_intent(question, part, row, current):
 
 
 def eligible(part, row, current, question):
+    if (INTERNAL.search(part) and not requested(INTERNAL, question)
+            or TESTED.search(part) and not re.search(r"test|验证|测试", question, re.I)):
+        return False
     if (STEP.fullmatch(part) or REFERENCE.match(part) or part.endswith(("?", "？", ":", "：", ",", "，", "…", "..."))
             or re.search(r"\[\d+\]", part) or DIRECTIVE.search(part)):
         return False
@@ -130,10 +135,21 @@ def eligible(part, row, current, question):
     return matches_intent(question, part, row, current)
 
 
-def select(rows, ranked, question):
+def select(rows, ranked, plan, articles):
+    question = plan.focus
     current = terms(question)
-    articles = {rows[i]["id"] for i, _ in ranked}
-    rows = [narrow(r, question) if r["id"] in articles else None for r in rows]
+
+    def prepare(row):
+        if row["id"] not in articles:
+            return None
+        if DIRECTIVE.search(row["heading"] + " " + row["title"]):
+            return None
+        unit = evidence_unit(row, plan)
+        if unit is False:
+            reject("inapplicable")
+            return None
+        return unit or narrow(row, question)
+    rows = list(map(prepare, rows))
     candidates = []
     seen = {}
     coverage = set()
@@ -163,7 +179,7 @@ def select(rows, ranked, question):
             continue
         heading = terms(row["heading"])
         hits = (terms(" ".join(options)) | heading) & (current - generic)
-        if not hits and current - generic and row["status"] not in current:
+        if not hits and current - generic and row["status"] not in current and not row.get("_claims"):
             reject("generic")
             continue
         # A specific heading outranks an incidental mention with the same
@@ -179,8 +195,8 @@ def select(rows, ranked, question):
     selected = []
     maximal = {hits for hits in coverage if not any(hits < other for other in coverage)}
     for row, hits in candidates:
-        if hits not in maximal and not any(
-                (claim := fact(s)) and terms(claim.topic) & current for s in sentences(row["excerpt"])):
+        if (hits not in maximal and not row.get("_claims") and not (plan.task == "cast" and row.get("products")) and not any(
+                (claim := fact(s)) and terms(claim.topic) & current for s in sentences(row["excerpt"]))):
             reject("incidental")
             continue
         selected.append(row)
@@ -258,6 +274,8 @@ def render(pairs, language, partial=False):
 
 def statements(row, current, question):
     text = row["excerpt"]
+    if row.get("_claims"):
+        return row["_claims"]
     # Avoid exposing an unbounded OCR run or an isolated continuation.
     if len(text) > 1920 or re.match(r"^\s*(?:step )?(?:[2-9]|\d{2,})[.)]\s", text, re.I):
         return []
@@ -277,9 +295,11 @@ def choices(rows, question):
     result = {}
     current = terms(question)
     for row in rows:
-        for part in statements(row, current, question):
-            if len(result) >= 40:
-                break
+        parts = statements(row, current, question)
+        if len(parts) + len(result) > 40:
+            reject("procedure_budget")
+            continue
+        for part in parts:
             result[str(len(result)+1)] = (row, part)
     # A mention inside an installation procedure adds nothing when
     # the requested property already has a direct descriptive witness.
@@ -367,25 +387,34 @@ def missing_item(question, pairs):
     covered = set()
     for row, part in pairs:
         covered.update(terms(part + " " + row["heading"]))
+    if covered & {"adapter", "dongle", "transmitter", "hardware"}:
+        covered.add("equipment")
+    if covered & {"application", "app", "install"}:
+        covered.add("software")
     return any(terms(item) and not terms(item) & covered for item in items)
 
 
-def grounded(provider, rows, question, history, language, diagnostics=None, extractive=False):
-    options = choices(rows, question)
+def grounded(provider, rows, question, history, language, diagnostics=None, extractive=False, focus=None):
+    options = choices(rows, focus or question)
     if not options:
         return unknown(language), []
     groups = documentary_facts(options, question)
     if any(len(values) > 1 for values in groups.values()):
         return resolve_conflict(options, groups, question, language, diagnostics)
     evidence = {key: dict(title=r["title"], heading=r["heading"], status=r["status"],
-                          id=r["id"], products=r.get("products", []), excerpt=part) for key, (r, part) in options.items()}
+                          id=r["id"], products=r.get("products", []), excerpt=part,
+                          group=r.get("_order"), kind=r.get("_kind", "statement"))
+                for key, (r, part) in options.items()}
+    if diagnostics is not None:
+        diagnostics["context_chars"] = sum(len(r["excerpt"]) for r in evidence.values())
+        diagnostics["evidence_keys"] = len(evidence)
     started = perf_counter()
     instrument = diagnostics is not None and not getattr(provider, "reports_calls", False)
     if instrument:
         diagnostics["generation_attempted"] = True
     try:
         raw = provider.generate(dict(previous_questions=history, question=question,
-                                     language=language, evidence=evidence, extractive=extractive))
+                                     language=language, evidence=evidence, extractive=extractive, structured=True))
         if instrument:
             diagnostics["generation_completed"] = True
     finally:
@@ -395,14 +424,40 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
     if not isinstance(plan, dict) or set(plan) not in ({"outcome", "claims"}, {"outcome", "claims", "wording"}):
         raise ValueError("Invalid selection")
     outcome, ids = plan["outcome"], plan["claims"]
+    invalid = 0
+    if isinstance(ids, list) and any(isinstance(c, dict) for c in ids):
+        # Paired claims can fail independently. Keep the original string-ID
+        # contract strict for older providers and extractive acceptance.
+        if extractive or "wording" in plan:
+            raise ValueError("Mixed claim formats")
+        valid = [c for c in ids if isinstance(c, dict) and set(c) == {"key", "text"}
+                 and isinstance(c["key"], str) and c["key"] in options and isinstance(c["text"], str)]
+        invalid = len(ids) - len(valid)
+        reject("invalid_claim", invalid)
+        if not valid:
+            raise ValueError("No valid claims")
+        ids = [c["key"] for c in valid]
+        plan["wording"] = [c["text"] for c in valid]
     if (outcome not in ("answer", "partial", "unknown", "conflict") or not isinstance(ids, list)
             or any(not isinstance(k, str) or k not in options for k in ids)):
         raise ValueError("Invalid evidence")
+    if diagnostics is not None:
+        diagnostics["validated_keys"] = len(set(ids))
     if outcome == "conflict":
         return resolve_conflict(options, groups, question, language, diagnostics)
     if outcome == "unknown" or not ids:
         return unknown(language), []
     relevant = [options[k] for k in dict.fromkeys(ids)]
+    # Restore only complete units that passed the procedure/table gate.
+    # An omitted intermediate step or last conditional is not optional.
+    restored = []
+    for row, quote in relevant:
+        if row.get("_claims"):
+            if not any(r is row for r, _ in restored):
+                restored.extend((row, part) for part in row["_claims"])
+        else:
+            restored.append((row, quote))
+    relevant = restored
     # Once the planner selected a specification table, preserve other
     # explicitly requested measurements from that same table.
     tables = [r for r, quote in relevant if "|" in quote and MEASURE.search(quote)]
@@ -439,7 +494,7 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
             relevant = ordered + [(r, q) for r, q in relevant if r not in family]
     if any(re.search(r"\[\d+\]", quote) for _, quote in relevant):
         return unknown(language), []
-    partial = outcome == "partial" or missing_item(question, relevant)
+    partial = invalid > 0 or outcome == "partial" or missing_item(question, relevant)
     if extractive or "wording" not in plan:
         return render(relevant, language, partial)
     wording = plan["wording"]
@@ -455,5 +510,10 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
     order = {}
     for row, quote in relevant:
         order.setdefault(row["id"], len(order))
-    relevant.sort(key=lambda p: (order[p[0]["id"]], p[0].get("_order", 0), p[0]["excerpt"].find(p[1])))
+    def position(pair):
+        row, part = pair
+        group = row.get("_claims", [])
+        offset = group.index(part) if part in group else row["excerpt"].find(part)
+        return order[row["id"]], row.get("_order", 0), offset
+    relevant.sort(key=position)
     return compose(relevant, rewrites, question, language, diagnostics, partial)
