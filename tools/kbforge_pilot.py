@@ -22,12 +22,15 @@ if __package__ in (None, ""):
 from local_knowledge import Engine
 from local_knowledge.__main__ import Ollama
 from tools.kbforge_chat_acceptance import request, review_token
+from tools import support_cases
 from tools.manual_cases import evaluate, manuals, questions
 
 OUTCOMES = {"PASS", "FAIL", "ABSTAIN", "REVIEW", "ERROR", "SKIPPED"}
 DEFAULT_ROOT = Path(os.getenv("LOCALAPPDATA", Path.home())) / "KBForgeChatPilot" / "runs"
-TIMINGS = ("total_ms", "retrieval_ms", "semantic_ms", "extraction_ms", "revalidation_ms", "generation_ms")
-COUNTS = ("passages", "candidates", "filtered", "distinct_keys", "vectors_loaded", "vectors_saved",
+TIMINGS = ("total_ms", "retrieval_ms", "semantic_ms", "extraction_ms", "revalidation_ms", "generation_ms", "preparation_ms")
+COUNTS = ("generation_calls", "candidate_articles", "selected_articles", "selected_sections", "context_chars",
+          "prompt_eval_count", "eval_count", "query_variants", "deferred_vectors", "refused_chars",
+          "validated_keys", "evidence_keys", "citations", "passages", "candidates", "filtered", "distinct_keys", "vectors_loaded", "vectors_saved",
           "vectors_unresolved", "embedding_requests", "verified_claims", "context", "cache_hits", "cache_misses", "query_calls", "passage_calls")
 
 
@@ -77,9 +80,12 @@ def exclusive(directory):
 
 
 def config(args):
-    provider = Ollama()
-    return dict(commit=revision(), python=sys.version.split()[0], workspace=args.workspace,
-                brand=args.brand, cases=args.case or list(questions()), repeat=args.repeat,
+    provider = support_cases.Deterministic() if args.deterministic else Ollama()
+    terms = {key: getattr(args, key) for key in ("brand", "model", "receiver", "laptop", "meeting")
+             if getattr(args, key)}
+    names = support_cases.questions() if args.suite == "support" else questions()
+    return dict(suite=args.suite, deterministic=args.deterministic, terms=terms, commit=revision(), python=sys.version.split()[0], workspace=args.workspace,
+                brand=args.brand or "Oriole", cases=args.case or list(names), repeat=args.repeat,
                 model=None if args.workspace else provider.model,
                 embedding=None if args.workspace else provider.embedding,
                 context=None if args.workspace else provider.context,
@@ -95,23 +101,32 @@ def operation(folder, settings):
             fields = dict(_token=token, mode="chat", language="en-US", question=question, history="[]")
             return json.loads(request(port, 600, fields))
     else:
-        provider = Ollama()
+        simulated = settings.get("deterministic")
+        provider = support_cases.Deterministic() if simulated else Ollama()
         provider.synthesis = True
         if (provider.model, provider.embedding, provider.port, provider.context) != (
                 settings["model"], settings["embedding"], settings["port"], settings["context"]):
             raise ValueError("changed settings")
-        provider.local(provider.model)
-        provider.local(provider.embedding)
+        if not simulated:
+            provider.local(provider.model)
+            provider.local(provider.embedding)
         engine = Engine(provider, folder / "synthetic.sqlite3")
         from tools.technical_cases import collection
-        docs = manuals() + [d for d in collection() if d["id"].startswith(("PANEL-", "INDEX-"))]
+        docs = (support_cases.manuals() if settings.get("suite") == "support" else
+                manuals() + [d for d in collection() if d["id"].startswith(("PANEL-", "INDEX-"))])
+        ids = [d["id"] for d in docs if d["language"] == "en-US" and d["status"] in ("draft", "published") and d["sections"]]
 
         def send(question):
-            return engine.ask("review", docs, "en-US", question, diagnostics=True)
+            result = engine.ask("review", docs, "en-US", question, diagnostics=True)
+            data = result["retrieval"]
+            if simulated and data.get("generation_completed"):
+                data["generation_model"] = "deterministic"
+            result["ranked"] = [ids[n] for n in data["article_ranks"]]
+            return result
     return send
 
 
-def assess(name, result, workspace):
+def assess(name, result, workspace, suite="mixed"):
     data = result["retrieval"]
     if not result["answer"] or data.get("abstention") in ("generation_unavailable", "invalid_response"):
         return "ERROR", ["no_answer"]
@@ -119,7 +134,7 @@ def assess(name, result, workspace):
         return "ABSTAIN", ["insufficient_evidence"]
     if workspace:
         return "REVIEW", ["human_review" if data.get("path") else "diagnostics_disabled"]
-    issues = evaluate(name, result)
+    issues = (support_cases.evaluate if suite == "support" else evaluate)(name, result)
     if not (data.get("generation_attempted") and data.get("generation_completed")
             and data.get("generation_model") and data.get("path") == "selection"):
         issues.append("unverified_call")
@@ -148,7 +163,8 @@ def run(folder, progress):
         if settings["commit"] != revision():
             raise RuntimeError("revision")
         cases = settings["cases"] * settings["repeat"]
-        prompts = questions(settings["brand"])
+        suite = settings.get("suite", "mixed")
+        prompts = support_cases.questions(**settings["terms"]) if suite == "support" else questions(settings["brand"])
         old = {row["index"]: row for row in entries(folder)}
         completed = sum(r["status"] not in ("ERROR", "SKIPPED") for r in old.values())
         state = dict(id=folder.name, started=time(), total=len(cases), completed=completed)
@@ -175,7 +191,11 @@ def run(folder, progress):
                     start = time()
                     result = send(prompt)
                     row["ms"] = round(1000 * (time()-start), 1)
-                    row["status"], row["reasons"] = assess(name, result, workspace)
+                    row["status"], row["reasons"] = assess(name, result, workspace, suite)
+                    if suite == "support" and not workspace:
+                        target = support_cases.TARGETS[name].ids
+                        ranked = result["ranked"]
+                        row["ranks"] = [ranked.index(k)+1 if k in ranked else 0 for k in target]
                     row["result"] = {key: result[key] for key in ("answer", "sources", "retrieval", "warnings")}
                 except (ValueError, OSError, KeyError, TypeError, RuntimeError, HTTPException):
                     row.update(status="ERROR", reasons=["request_failed"], ms=round(1000 * (time()-start), 1))
@@ -207,7 +227,7 @@ def safe_metrics(data):
     output = {k: data[k] for k in COUNTS + TIMINGS if isinstance(data.get(k), (int, float))}
     for key in ("generation_attempted", "generation_completed"):
         output[key] = bool(data.get(key))
-    for key in ("generation_model", "embedding_model", "path", "fallback", "abstention", "semantic_failure", "safety_reason"):
+    for key in ("expansion", "intent", "generation_model", "embedding_model", "path", "fallback", "abstention", "semantic_failure", "safety_reason"):
         if re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", str(data.get(key) or "")):
             output[key] = data[key]
     for key in ("invalidation", "invalid_vectors", "batch_failures", "pdf_warnings", "rejected"):
@@ -245,12 +265,16 @@ def report(folder, args):
     previous = comparison(args.compare) if args.compare else {}
     results = []
     for i, name in enumerate(settings["cases"] * settings["repeat"]):
+        if args.action == "results" and args.case and name not in args.case:
+            continue
         row = rows.get(i)
         if row is None:
             results.append(dict(id=name, status="SKIPPED"))
             continue
         view = dict(id=name, status=row["status"], ms=row["ms"], reasons=row["reasons"],
                     metrics=safe_metrics(row.get("result", {}).get("retrieval", {})))
+        if "ranks" in row:
+            view["ranks"] = row["ranks"]
         if name in previous:
             prior = previous[name]
             if prior["times"]:
@@ -265,13 +289,25 @@ def report(folder, args):
     timings = sorted(r["ms"] for r in results if r["status"] not in ("SKIPPED", "ERROR"))
     latency = (dict(mean=round(mean(timings), 1), p95=timings[(95*len(timings)-1)//100],
                     maximum=timings[-1]) if timings else {})
+    ranks = [r["ranks"] for r in results if "ranks" in r]
+    ranking = {}
+    if ranks:
+        top = [[n for n in row if 0 < n <= 5] for row in ranks]
+        ranking = dict(hit5=sum(bool(row) for row in top), cases=len(top),
+                       recall5=round(mean(len(hits)/len(targets) for hits, targets in zip(top, ranks)), 4),
+                       mrr5=round(mean(1/min(hits) if hits else 0 for hits in top), 4),
+                       all_in_pool=sum(all(row) for row in ranks))
+    mode = "review" if settings["workspace"] else "deterministic" if settings.get("deterministic") else "synthetic"
+    suite = settings.get("suite", "mixed")
     if args.json or args.private:
         print(json.dumps(dict(id=folder.name, commit=settings["commit"], python=settings["python"],
                               latency_ms=latency,
-                              mode="review" if settings["workspace"] else "synthetic",
+                              mode=mode, suite=suite, retrieval=ranking,
                               outcomes=counts, results=results)))
     else:
-        print(folder.name, settings["commit"][:12], dict(counts))
+        print(folder.name, settings["commit"][:12], mode, suite, dict(counts))
+        if ranking:
+            print("Retrieval", " ".join(f"{k}={v}" for k,v in ranking.items()))
         if latency:
             print("ms", " ".join(f"{k}={v}" for k, v in latency.items()))
         for r in results:
@@ -295,9 +331,12 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--workspace", type=int)
     mode.add_argument("--ollama", action="store_true")
+    mode.add_argument("--deterministic", action="store_true")
+    parser.add_argument("--suite", choices=("mixed", "support"), default="mixed")
     parser.add_argument("--repeat", type=int, default=1)
-    parser.add_argument("--case", action="append", choices=questions())
-    parser.add_argument("--brand", default="Oriole")
+    parser.add_argument("--case", action="append", choices=support_cases.questions())
+    for key in ("brand", "model", "receiver", "laptop", "meeting"):
+        parser.add_argument("--" + key)
     parser.add_argument("--detach", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--private", action="store_true")
@@ -306,13 +345,18 @@ def main(argv=None):
     if args.private and args.action != "results":
         parser.error("Use --private only with results")
     root = args.root.resolve()
-    if root.is_relative_to(ROOT) or not 1 <= args.repeat <= 100 or len(args.brand) > 80:
+    if root.is_relative_to(ROOT) or not 1 <= args.repeat <= 100:
         parser.error("Choose a private directory outside the checkout and valid settings.")
     if args.action == "start":
-        if args.id or not (args.workspace or args.ollama) or args.workspace and not 0 < args.workspace < 65536:
+        if args.id or not (args.workspace or args.ollama or args.deterministic) or args.workspace and not 0 < args.workspace < 65536:
             parser.error("Choose --ollama or --workspace PORT. Start allocates the run ID.")
-        if args.ollama and args.brand != "Oriole":
-            parser.error("Use --brand with the generic workspace probe.")
+        for key in ("brand", "model", "receiver", "laptop", "meeting"):
+            word = getattr(args, key)
+            if word and (not args.workspace or len(word) > 80 or not word.isprintable()
+                         or args.suite != "support" and key != "brand"):
+                parser.error("Use custom terminology only with a corresponding workspace suite.")
+        if args.suite == "mixed" and any(name not in questions() for name in args.case or []):
+            parser.error("Choose --suite support for additional questions.")
     elif not re.fullmatch(r"\d{8}T\d{6}-[0-9a-f]{8}", args.id or ""):
         parser.error("Supply the run ID.")
     folder = root / (args.id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S-") + secrets.token_hex(4))
