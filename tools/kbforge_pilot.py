@@ -21,14 +21,16 @@ if __package__ in (None, ""):
 
 from local_knowledge import Engine
 from local_knowledge.__main__ import Ollama
-from tools.kbforge_chat_acceptance import request, review_token
-from tools import support_cases
+from tools.kbforge_chat_acceptance import Form, request, review_token
+from tools import support_cases, article_cases, benchmark, index_client
 from tools.manual_cases import evaluate, manuals, questions
 
 OUTCOMES = {"PASS", "FAIL", "ABSTAIN", "REVIEW", "ERROR", "SKIPPED"}
 DEFAULT_ROOT = Path(os.getenv("LOCALAPPDATA", Path.home())) / "KBForgeChatPilot" / "runs"
-TIMINGS = ("total_ms", "retrieval_ms", "semantic_ms", "extraction_ms", "revalidation_ms", "generation_ms", "preparation_ms")
-COUNTS = ("reused_norm_checks", "scored_vectors", "generation_calls", "candidate_articles", "selected_articles", "selected_sections", "context_chars",
+TIMINGS = ("expansion_ms", "selection_ms", "total_ms", "retrieval_ms", "semantic_ms", "extraction_ms", "revalidation_ms", "generation_ms", "preparation_ms")
+COUNTS = ("eligible_articles", "product_boosts", "product_penalties", "product_exclusions", "primary_rank",
+          "reading_chars", "summary_hits", "summary_misses", "summary_candidates", "selection_calls", "expansion_calls",
+          "reused_norm_checks", "scored_vectors", "generation_calls", "candidate_articles", "selected_articles", "selected_sections", "context_chars",
           "prompt_eval_count", "eval_count", "query_variants", "deferred_vectors", "refused_chars",
           "restored_steps", "restored_trailing_steps", "documentary_claims", "rendered_claims",
           "validated_keys", "evidence_keys", "citations", "passages", "candidates", "filtered", "distinct_keys", "vectors_loaded", "vectors_saved",
@@ -84,8 +86,16 @@ def config(args):
     provider = support_cases.Deterministic() if args.deterministic else Ollama()
     terms = {key: getattr(args, key) for key in ("brand", "model", "receiver", "laptop", "meeting")
              if getattr(args, key)}
-    names = support_cases.questions() if args.suite == "support" else questions()
-    return dict(suite=args.suite, deterministic=args.deterministic, terms=terms, commit=revision(), python=sys.version.split()[0], workspace=args.workspace,
+    private = benchmark.load(args.benchmark, ROOT) if args.benchmark else {}
+    if private and not args.workspace:
+        raise ValueError()
+    names = private or (article_cases.prompts() if args.suite == "article" else
+                       support_cases.questions() if args.suite == "support" else questions())
+    if not set(args.case or []) <= set(names):
+        raise ValueError()
+    return dict(private_cases=private, trace=args.trace,
+                pipeline=args.pipeline or ("article" if args.suite=="article" else "legacy"),
+                style=args.style, expand=args.expand, suite=args.suite, deterministic=args.deterministic, terms=terms, commit=revision(), python=sys.version.split()[0], workspace=args.workspace,
                 brand=args.brand or "Oriole", cases=args.case or list(names), repeat=args.repeat,
                 model=None if args.workspace else provider.model,
                 embedding=None if args.workspace else provider.embedding,
@@ -96,14 +106,34 @@ def config(args):
 def operation(folder, settings):
     if settings["workspace"]:
         port = settings["workspace"]
-        token = review_token(port, 600)
+        private = settings.get("private_cases", {})
+        published = private and next(iter(private.values()))["scope"] == "published"
+        if private:
+            page = request(port,600)
+            form = Form()
+            form.feed(page)
+            if published:
+                if form.token or "Published documentation" not in page:
+                    raise RuntimeError("scope")
+            elif not form.token or "Internal review" not in page:
+                raise RuntimeError("scope")
+            token = form.token or ""
+        else:
+            token = review_token(port, 600)
 
         def send(question):
-            fields = dict(_token=token, mode="chat", language="en-US", question=question, history="[]")
-            return json.loads(request(port, 600, fields))
+            case = question if isinstance(question, dict) else dict(question=question)
+            fields = dict(_token=token, mode="chat", language=case.get("language","en-US"),
+                          question=case["question"], history=json.dumps(case.get("history", [])))
+            if settings.get("trace") and not published:
+                fields["_evaluation"] = os.environ["KBFORGE_EVALUATION_KEY"]
+            response = json.loads(request(port, 600, fields))
+            if "_evaluation" in fields and "trace" not in response:
+                raise RuntimeError("trace_disabled")
+            return response
     else:
         simulated = settings.get("deterministic")
-        provider = support_cases.Deterministic() if simulated else Ollama()
+        provider = (article_cases.Lossy() if settings.get("suite")=="article" else support_cases.Deterministic()) if simulated else Ollama()
         provider.synthesis = True
         if (provider.model, provider.embedding, provider.port, provider.context) != (
                 settings["model"], settings["embedding"], settings["port"], settings["context"]):
@@ -111,18 +141,22 @@ def operation(folder, settings):
         if not simulated:
             provider.local(provider.model)
             provider.local(provider.embedding)
-        engine = Engine(provider, folder / "synthetic.sqlite3")
+        engine = Engine(provider, folder / "synthetic.sqlite3", pipeline=settings.get("pipeline", "legacy"),
+                        style=settings.get("style", "structured"), expand=settings.get("expand",False))
         from tools.technical_cases import collection
-        docs = (support_cases.manuals() if settings.get("suite") == "support" else
+        docs = (article_cases.manuals() if settings.get("suite")=="article" else support_cases.manuals() if settings.get("suite") == "support" else
                 manuals() + [d for d in collection() if d["id"].startswith(("PANEL-", "INDEX-"))])
         ids = [d["id"] for d in docs if d["language"] == "en-US" and d["status"] in ("draft", "published") and d["sections"]]
 
         def send(question):
-            result = engine.ask("review", docs, "en-US", question, diagnostics=True)
+            trace = {} if settings.get("trace") else None
+            result = engine.ask("review", docs, "en-US", question, diagnostics=True, trace=trace)
+            if trace is not None:
+                result["trace"] = trace
             data = result["retrieval"]
             if simulated and data.get("generation_completed"):
                 data["generation_model"] = "deterministic"
-            result["ranked"] = [ids[n] for n in data["article_ranks"]]
+            result["ranked"] = [ids[n] for n in data.get("article_ranks", [])]
             return result
     return send
 
@@ -135,7 +169,9 @@ def assess(name, result, workspace, suite="mixed"):
         return "ABSTAIN", ["insufficient_evidence"]
     if workspace:
         return "REVIEW", ["human_review" if data.get("path") else "diagnostics_disabled"]
-    issues = (support_cases.evaluate if suite == "support" else evaluate)(name, result)
+    issues = (article_cases.evaluate if suite == "article" else support_cases.evaluate if suite == "support" else evaluate)(name, result)
+    if data.get("selection_calls") and not data.get("selection_completed"):
+        issues.append("unverified_selection")
     if not (data.get("generation_attempted") and data.get("generation_completed")
             and data.get("generation_model") and data.get("path") == "selection"):
         issues.append("unverified_call")
@@ -165,7 +201,8 @@ def run(folder, progress):
             raise RuntimeError("revision")
         cases = settings["cases"] * settings["repeat"]
         suite = settings.get("suite", "mixed")
-        prompts = support_cases.questions(**settings["terms"]) if suite == "support" else questions(settings["brand"])
+        private = settings.get("private_cases", {})
+        prompts = article_cases.prompts() if suite == "article" else support_cases.questions(**settings["terms"]) if suite == "support" else questions(settings["brand"])
         old = {row["index"]: row for row in entries(folder)}
         completed = sum(r["status"] not in ("ERROR", "SKIPPED") for r in old.values())
         state = dict(id=folder.name, started=time(), total=len(cases), completed=completed)
@@ -181,7 +218,7 @@ def run(folder, progress):
             for i, name in enumerate(cases):
                 if i in old and old[i]["status"] not in ("ERROR", "SKIPPED"):
                     continue
-                prompt = prompts[name]
+                prompt = private[name]["question"] if private else prompts[name]
                 row = dict(index=i, id=name, question=prompt)
                 start = time()
                 try:
@@ -190,14 +227,21 @@ def run(folder, progress):
                     checkpoint("waiting for workspace" if workspace else "running engine",
                                current=name, current_started=time())
                     start = time()
-                    result = send(prompt)
+                    result = send(private[name] if private else prompt)
                     row["ms"] = round(1000 * (time()-start), 1)
-                    row["status"], row["reasons"] = assess(name, result, workspace, suite)
-                    if suite == "support" and not workspace:
-                        target = support_cases.TARGETS[name].ids
+                    if private:
+                        row["status"], row["reasons"] = benchmark.evaluate(private[name], result)
+                        ranked = result.get("trace", {}).get("candidates", [])
+                        target = private[name].get("accepted", []) + private[name].get("alternatives", [])
+                        if ranked and target:
+                            row["ranks"] = [min((ranked.index(k)+1 for k in target if k in ranked), default=0)]
+                    else:
+                        row["status"], row["reasons"] = assess(name, result, workspace, suite)
+                    if suite in ("support","article") and not workspace:
+                        target = (article_cases if suite=="article" else support_cases).TARGETS[name].ids
                         ranked = result["ranked"]
                         row["ranks"] = [ranked.index(k)+1 if k in ranked else 0 for k in target]
-                    row["result"] = {key: result[key] for key in ("answer", "sources", "retrieval", "warnings")}
+                    row["result"] = {key: result[key] for key in ("answer", "sources", "retrieval", "warnings", "trace") if key in result}
                 except (ValueError, OSError, KeyError, TypeError, RuntimeError, HTTPException):
                     row.update(status="ERROR", reasons=["request_failed"], ms=round(1000 * (time()-start), 1))
                 save(folder / f"case-{i:06}.json", row)
@@ -226,9 +270,9 @@ def outcome(rows):
 
 def safe_metrics(data):
     output = {k: data[k] for k in COUNTS + TIMINGS if isinstance(data.get(k), (int, float))}
-    for key in ("generation_attempted", "generation_completed"):
+    for key in ("generation_attempted", "generation_completed", "partial_context", "selection_completed", "reading_omitted"):
         output[key] = bool(data.get(key))
-    for key in ("expansion", "intent", "generation_model", "embedding_model", "path", "fallback", "abstention", "semantic_failure", "safety_reason"):
+    for key in ("pipeline", "style", "selection_outcome", "expansion", "intent", "generation_model", "embedding_model", "path", "fallback", "abstention", "semantic_failure", "safety_reason"):
         if re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", str(data.get(key) or "")):
             output[key] = data[key]
     for key in ("invalidation", "invalid_vectors", "batch_failures", "pdf_warnings", "rejected"):
@@ -300,8 +344,25 @@ def report(folder, args):
                        all_in_pool=sum(all(row) for row in ranks))
     mode = "review" if settings["workspace"] else "deterministic" if settings.get("deterministic") else "synthetic"
     suite = settings.get("suite", "mixed")
+    answered = [r for r in results if r["status"] in ("PASS","REVIEW") and r["metrics"].get("citations")]
+    warm = [r for r in answered if r["metrics"].get("passage_calls") == 0]
+    stages = {}
+    for key in TIMINGS:
+        values = sorted(r["metrics"][key] for r in warm if key in r["metrics"])
+        if values:
+            stages[key] = dict(mean=round(mean(values),2), p95=values[(95*len(values)-1)//100])
+    cold = [r for r in answered if r["metrics"].get("passage_calls",0) > 0]
+    latency.update(warm_answers=len(warm), cold_answers=len(cold))
+    for label, group in (("abstain", [r for r in results if r["status"]=="ABSTAIN"]), ("warm",warm),
+                         ("cold",cold)):
+        if group:
+            latency[label+"_mean"] = round(mean(r["ms"] for r in group),2)
+    primary = [r for r in results if "ranks" in r and r["metrics"].get("primary_rank")]
+    if primary:
+        ranking.update(primary_hits=sum(r["metrics"]["primary_rank"] in r["ranks"] for r in primary),
+                       primary_cases=len(primary))
     if args.json or args.private:
-        print(json.dumps(dict(id=folder.name, commit=settings["commit"], python=settings["python"],
+        print(json.dumps(dict(id=folder.name, warm_stages_ms=stages, commit=settings["commit"], python=settings["python"],
                               latency_ms=latency,
                               mode=mode, suite=suite, retrieval=ranking,
                               outcomes=counts, results=results)))
@@ -326,16 +387,23 @@ def report(folder, args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("start", "resume", "status", "results"))
+    parser.add_argument("action", choices=("start", "resume", "status", "results", "index"))
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--id")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--workspace", type=int)
     mode.add_argument("--ollama", action="store_true")
     mode.add_argument("--deterministic", action="store_true")
-    parser.add_argument("--suite", choices=("mixed", "support"), default="mixed")
+    parser.add_argument("--suite", choices=("mixed", "support", "article"), default="mixed")
     parser.add_argument("--repeat", type=int, default=1)
-    parser.add_argument("--case", action="append", choices=support_cases.questions())
+    parser.add_argument("--case", action="append")
+    parser.add_argument("--pipeline", choices=("article","legacy"))
+    parser.add_argument("--style", choices=("structured","natural"), default="structured")
+    parser.add_argument("--expand", action="store_true")
+    parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--benchmark", type=Path)
+    parser.add_argument("--control", choices=("start","status","inspect","pause","cancel","resume","retry"), default="status")
+    parser.add_argument("--language", choices=("en-US","zh-CN"), default="en-US")
     for key in ("brand", "model", "receiver", "laptop", "meeting"):
         parser.add_argument("--" + key)
     parser.add_argument("--detach", action="store_true")
@@ -343,12 +411,21 @@ def main(argv=None):
     parser.add_argument("--private", action="store_true")
     parser.add_argument("--compare", type=Path)
     args = parser.parse_args(argv)
+    if args.action == "index":
+        try:
+            index_client.control(args.control, args.language)
+            return 0
+        except (OSError, KeyError, ValueError, HTTPException):
+            print('{"error":"index_unavailable"}')
+            return 2
     if args.private and args.action != "results":
         parser.error("Use --private only with results")
     root = args.root.resolve()
     if root.is_relative_to(ROOT) or not 1 <= args.repeat <= 100:
         parser.error("Choose a private directory outside the checkout and valid settings.")
     if args.action == "start":
+        if args.workspace and (args.pipeline or args.style != "structured" or args.expand):
+            parser.error("Configure the pipeline, expansion and style on the isolated service.")
         if args.id or not (args.workspace or args.ollama or args.deterministic) or args.workspace and not 0 < args.workspace < 65536:
             parser.error("Choose --ollama or --workspace PORT. Start allocates the run ID.")
         for key in ("brand", "model", "receiver", "laptop", "meeting"):
@@ -356,7 +433,7 @@ def main(argv=None):
             if word and (not args.workspace or len(word) > 80 or not word.isprintable()
                          or args.suite != "support" and key != "brand"):
                 parser.error("Use custom terminology only with a corresponding workspace suite.")
-        if args.suite == "mixed" and any(name not in questions() for name in args.case or []):
+        if not args.benchmark and args.suite == "mixed" and any(name not in questions() for name in args.case or []):
             parser.error("Choose --suite support for additional questions.")
     elif not re.fullmatch(r"\d{8}T\d{6}-[0-9a-f]{8}", args.id or ""):
         parser.error("Supply the run ID.")

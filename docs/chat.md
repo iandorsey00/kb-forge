@@ -1,5 +1,7 @@
 # KB Forge Chat pilot
 
+See the [opt-in article-first pilot](chat-article.md) for the new pipeline, local summary controls and private benchmark.
+
 For a pilot update, mobile commands, [technical scale checks](chat-reliability.md#technical-collection-acceptance) and regression checks see [Chat reliability and acceptance](chat-reliability.md).
 
 For the current Windows workflow see [technical assistance acceptance](chat-support.md). See the [grounded Chat pilot guide](chat-pilot.md) for updates, rollback, diagnostics, resumable tests and Windows CI.
