@@ -6,7 +6,7 @@ from threading import Lock
 from time import perf_counter
 
 from .cache import VectorCache, fingerprint
-from .diagnostics import count, current, elapsed, metrics, reject
+from .diagnostics import Cancelled, cancel, checkpoint, count, current, elapsed, metrics, reject
 from .evidence import grounded, rank, render, select, unique, unknown
 from .safety import ESCALATE, RECOVERY, STOP, WARNING, stops_for
 from .topics import query_terms, scoped
@@ -92,6 +92,7 @@ class Engine:
 
         def batch(keys):
             nonlocal failures
+            checkpoint()
             try:
                 result = self.embed([missing[k] for k in keys], "passage_calls")
             except ValueError:
@@ -140,6 +141,7 @@ class Engine:
         partition = fingerprint(scope, language)
         data = current.get()
         with self.lock:
+            checkpoint()
             if not rows:
                 self.cache.reconcile(partition, set())
                 return []
@@ -180,15 +182,17 @@ class Engine:
         dot = getattr(math, "sumprod", lambda a, b: sum(x*y for x, y in zip(a, b, strict=True)))
         return [dot(q, vectors[key]) if key in vectors else 0. for key in keys]
 
-    def ask(self, scope, documents, language, question, history=(), search=False, *, diagnostics=None, extractive=False):
+    def ask(self, scope, documents, language, question, history=(), search=False, *, diagnostics=None, extractive=False, cancelled=None):
         if diagnostics is None:
             diagnostics = os.getenv("KNOWLEDGE_DIAGNOSTICS") == "1"
+        stop = cancel.set(cancelled)
         token = current.set(metrics() if diagnostics else None)
         try:
             with query_terms():
                 return self._ask(scope, documents, language, question, history, search, extractive)
         finally:
             current.reset(token)
+            cancel.reset(stop)
 
     def _ask(self, scope, documents, language, question, history, search, extractive):
         started = perf_counter()
@@ -206,12 +210,15 @@ class Engine:
         similarities = [0.] * len(rows)
         try:
             similarities = self.semantic(scope, language, rows, texts, "\n".join([*history, question]), warnings)
+        except Cancelled:
+            raise
         except Exception as exc:
             if data is not None:
                 data.update(fallback="lexical", semantic_failure=type(exc).__name__)
             warnings.append("Embeddings unavailable. Using keyword search.")
         if data is not None:
             data["semantic_ms"] = elapsed(started)
+        checkpoint()
         indices = scoped(rows, question, history)
         reject("product", len(rows) - len(indices))
         if data is not None:
@@ -237,6 +244,7 @@ class Engine:
                 reason = "rejected_evidence" if ranked else "no_topic_match" if rows else "empty_scope"
                 answer, sources = unknown(language), []
             else:
+                checkpoint()
                 try:
                     count = len(candidates)
                     answer, sources = grounded(self.provider, candidates, topic, history, language, data, extractive)

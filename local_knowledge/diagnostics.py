@@ -2,6 +2,18 @@
 from contextvars import ContextVar
 from time import perf_counter
 
+cancel = ContextVar("knowledge_cancel", default=None)
+
+
+class Cancelled(Exception):
+    pass
+
+
+def checkpoint():
+    if (cancelled := cancel.get()) and cancelled():
+        raise Cancelled()
+
+
 current = ContextVar("knowledge_metrics", default=None)
 
 

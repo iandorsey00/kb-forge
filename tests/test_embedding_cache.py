@@ -166,3 +166,12 @@ class CacheRecoveryTest(unittest.TestCase):
             self.assertEqual(data["invalid_vectors"], {reason: 2})
             self.assertEqual(data["vectors_saved"], 2)
             self.assertEqual(self.stats()["cache_misses"], 0)
+
+    def test_cooperative_cancel_keeps_completed_batch(self):
+        from local_knowledge.diagnostics import Cancelled
+        engine = Engine(self.model, self.path)
+        with self.assertRaises(Cancelled):
+            engine.ask("review", self.docs, "en-US", "question",
+                       cancelled=lambda: len(self.model.passages) >= 24)
+        self.assertEqual(len(self.model.passages), 24)
+        self.assertEqual(self.stats()["cache_hits"], 24)

@@ -5,7 +5,10 @@ from http.client import HTTPConnection, HTTPException
 from ipaddress import ip_address
 import json
 import os
+import select
+import socket
 from pathlib import Path
+from string import Template
 from threading import BoundedSemaphore
 from time import perf_counter
 
@@ -23,38 +26,20 @@ def review_enabled(handler):
 
 def page(languages, label, token=""):
     options = "".join(f"<option>{escape(lang)}</option>" for lang in languages)
-    return f"""<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Chat · KB Forge</title><style>
-*{{box-sizing:border-box}}body{{margin:auto;max-width:50rem;padding:1rem;color:#172f40;
-background:#f3f6f8;font:1rem/1.55 system-ui}}nav,form,header{{display:flex;align-items:center;
-gap:.8rem;flex-wrap:wrap}}nav,header{{justify-content:space-between}}a{{color:#075d70}}
-section,form{{padding:1rem;background:white;border:1px solid #d6e1e5;border-radius:.8rem;margin:1rem 0}}
-p,summary,details{{overflow-wrap:anywhere;white-space:pre-wrap}}summary{{cursor:pointer}}
-button,select,textarea{{font:inherit;padding:.55rem;border-radius:.45rem;border:1px solid #899ca6}}
-button{{cursor:pointer;color:white;background:#075d70}}button:disabled{{opacity:.55}}
-textarea{{width:100%;resize:vertical}}strong{{color:#8b4200}}h1{{margin:.4rem 0}}
-</style><script defer src="/chat.js"></script>
-<nav><a href="/">← KB Forge</a><button id="clear">New chat</button></nav>
-<header><h1>Ask the documentation</h1><label>Language <select>{options}</select></label></header>
-<strong>{label}</strong><p>Check numbered sources before acting. This conversation stays in this tab.</p>
-<main aria-live="polite"></main><div role="status"></div>
-<form method="post" autocomplete="off"><input type="hidden" name="_token" value="{escape(token)}">
-<textarea required maxlength="1000" name="question" aria-label="Question" rows="3"
-placeholder="Ask a question or follow up…" autofocus></textarea>
-<button value="chat">Ask</button><button value="search">Find passages</button></form></html>"""
+    template = Template(SCRIPT.with_suffix(".html").read_text(encoding="utf-8"))
+    return template.substitute(options=options, scope=escape(label), token=escape(token))
 
 
-def query(scope, source, values):
+def query(scope, source, values, peer=None):
     if not SLOTS.acquire(blocking=False):
         raise ValueError("Chat busy")
     try:
-        return request_answer(scope, source, values)
+        return request_answer(scope, source, values, peer)
     finally:
         SLOTS.release()
 
 
-def request_answer(scope, source, values):
+def request_answer(scope, source, values, peer=None):
     from .chat_feed import published, review
     from .repository import LANGUAGE
 
@@ -69,7 +54,12 @@ def request_answer(scope, source, values):
     def snapshot(notices):
         if scope == "published":
             return list(published(source, language, notices))
-        return list(review(source, language, os.getenv("KBFORGE_CHAT_DRAFTS") == "1", notices))
+        documents = []
+        for doc in review(source, language, os.getenv("KBFORGE_CHAT_DRAFTS") == "1", notices):
+            if peer and select.select([peer], [], [], 0)[0] and not peer.recv(1, socket.MSG_PEEK):
+                raise ConnectionAbortedError()
+            documents.append(doc)
+        return documents
 
     credential = f"KNOWLEDGE_{scope.upper()}_KEY"
     key = os.environ[credential]
@@ -83,6 +73,14 @@ def request_answer(scope, source, values):
     try:
         client.request("POST", route, json.dumps(data, ensure_ascii=False).encode(),
                        {"Authorization": "Bearer " + key, "Content-Type": JSON})
+        if peer:
+            # Plain loopback workspace only. Close the internal request if
+            # the tab disconnected. Never consume bytes of a future request.
+            readable = select.select([peer, client.sock], [], [], client.timeout)[0]
+            if not readable:
+                raise TimeoutError()
+            if peer in readable and not peer.recv(1, socket.MSG_PEEK):
+                raise ConnectionAbortedError()
         response = client.getresponse()
         if response.status != 200:
             raise ValueError("Query failed")
@@ -120,9 +118,11 @@ def workspace(handler, method, path, values):
                 os.getenv("KBFORGE_CHAT_DRAFTS") == "1" else "Published editions only")
         return handler.send_content(page(handler.repo.config["languages"], label, handler.token))
     try:
-        result = query("review", handler.repo, values)
+        result = query("review", handler.repo, values, handler.connection)
         if not review_enabled(handler):
             return handler.send_content("{}", 403, JSON)
+    except ConnectionAbortedError:
+        return
     except (ValueError, OSError, HTTPException, LookupError, TypeError, RecursionError):
         return handler.send_content("{}", 503, JSON)
     handler.send_content(result, content_type=JSON)

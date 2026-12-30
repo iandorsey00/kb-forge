@@ -246,6 +246,65 @@ class BrowserTest(unittest.TestCase):
     def click(self, selector):
         self.js(f"document.querySelector({json.dumps(selector)}).click()")
 
+    def test_chat_progress_cancellation_sources_and_responsive_layout(self):
+        self.enterContext(patch.dict(os.environ, KBFORGE_CHAT_COLLECTION=str(self.repo.root),
+                                     KNOWLEDGE_REVIEW_KEY="browser-fixture", KBFORGE_CHAT_DRAFTS="1"))
+        self.workspace("/chat", "!!document.querySelector('form').onsubmit")
+        # Hold responses until explicitly released, including after abort.
+        self.js("""window.calls = [];
+            window.fetch = (url, opts) => new Promise(resolve => calls.push({resolve, opts}));
+            Object.defineProperty(navigator, "clipboard", {value:{writeText: async value => window.copied=value}});
+            window.tick = null;
+            window.setInterval = callback => {window.tick=callback; return 1};
+            window.now = 0;
+            Object.defineProperty(performance, "now", {value:() => window.now});""")
+        self.input("textarea", "What should I check?")
+        self.click('[value="chat"]')
+        self.assertTrue(self.js("document.querySelector('form').getAttribute('aria-busy')==='true'"))
+        self.assertIn("first request", self.js("document.querySelector('#note').textContent"))
+        self.js("window.now=63000; window.tick(); document.querySelector('form').requestSubmit()")
+        self.assertEqual(self.js("document.querySelector('#elapsed').textContent"), "63 s")
+        self.assertEqual(self.js("calls.length"), 1)
+        self.click("#cancel")
+        self.assertTrue(self.js("calls[0].opts.signal.aborted"))
+        self.click("#retry")
+        self.js("calls[0].resolve({ok:true,json:async()=>({answer:'STALE',sources:[],warnings:[]})})")
+        self.js("calls[1].resolve({ok:false})")
+        self.wait(lambda: self.js("!document.querySelector('#retry').hidden"), "retry action")
+        self.assertEqual(self.js("document.querySelector('textarea').value"), "What should I check?")
+        self.click("#retry")
+        self.js("""const evidence = {title:"<img src=x onerror=alert(1)>", heading:"检查", language:"zh-CN",
+                    status:"draft", id:"A".repeat(180), revision:3, excerpt:"<script>unsafe()</script>原文",
+                    url:"javascript:alert(1)"};
+            calls[2].resolve({ok:true,json:async()=>({answer:"1. Check [1]\\n2. Confirm [1]",
+              sources:[evidence,evidence], warnings:[...Array.from({length:15},(_,i)=>i+" PDF coverage is partial."),
+              "Embeddings unavailable."],retrieval:{path:"selection"}})})""")
+        self.wait(lambda: self.js("document.querySelectorAll('.ref').length===2"), "cited answer")
+        self.assertEqual(self.js("document.querySelectorAll('.sources details').length"), 1)
+        self.assertFalse(self.js("document.body.innerText.includes('STALE')||!!document.querySelector('article img')"))
+        self.assertTrue(self.js("document.querySelector('.coverage summary').textContent.includes('15')"))
+        self.assertTrue(self.js("document.querySelector('.notice').innerText.includes('Embeddings')"))
+        self.assertIn("Unapproved draft", self.js("document.querySelector('.badge').textContent"))
+        self.click(".ref")
+        self.assertTrue(self.js("document.querySelector('.sources details').open"))
+        self.assertFalse(self.js("!!document.querySelector('details a')"))
+        self.assertIn("原文", self.js("document.querySelector('blockquote').textContent"))
+        self.click(".actions button")
+        self.assertNotIn("[1]", self.js("window.copied"))
+        self.click(".actions button:last-child")
+        self.assertIn("Revision 3", self.js("window.copied"))
+        for width in (1280, 768, 320):
+            self.cdp("Emulation.setDeviceMetricsOverride", width=width, height=680, deviceScaleFactor=1, mobile=False)
+            self.assertTrue(self.js("""[document.documentElement, document.querySelector('main')].every(
+                el=>el.scrollWidth<=el.clientWidth+1) && document.querySelector('textarea').getBoundingClientRect().bottom<=innerHeight"""))
+        self.js("document.querySelector('select').value='zh-CN';document.querySelector('select').onchange()")
+        self.assertEqual(self.js("document.documentElement.lang"), "zh-CN")
+        self.input("textarea", "检查电源")
+        self.js("document.querySelector('textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true}))")
+        self.assertEqual(self.js("calls.length"), 4)
+        self.js("window.dispatchEvent(new Event('pagehide'))")
+        self.assertTrue(self.js("calls[3].opts.signal.aborted && !document.querySelector('section')"))
+
     def test_original_pdf_viewer_zoom_pan_and_download(self):
         from kbforge.pdf import pdf_available
         from test_source_catalog import vector_pdf

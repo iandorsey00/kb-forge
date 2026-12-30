@@ -6,10 +6,12 @@ import json
 import os
 import re
 import secrets
+import select
+import socket
 import sys
 
 from . import Engine
-from .diagnostics import current
+from .diagnostics import Cancelled, current
 
 
 class Ollama:
@@ -127,6 +129,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def disconnected(self):
+        return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
+
     def do_POST(self):
         token = self.headers.get("Authorization", "").encode()
         scope = next((key for key, secret in self.server.keys.items()
@@ -140,7 +145,10 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             result = self.server.engine.ask(scope, data["documents"], data["language"],
                                             data["question"], data.get("history", []),
-                                            search=self.path == "/v1/search", extractive=data.get("extractive") is True)
+                                            search=self.path == "/v1/search", extractive=data.get("extractive") is True,
+                                            cancelled=self.disconnected)
+        except Cancelled:
+            return
         except (LookupError, ValueError, TypeError, AttributeError, RecursionError):
             return self.reply(400, {})
         self.reply(200, result)
