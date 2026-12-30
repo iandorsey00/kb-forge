@@ -158,5 +158,4 @@ def narrow(row, question):
         return None
     if len(pieces) == 1 and pieces[0] == text:
         return row
-    return dict(row, excerpt="\n".join(pieces),
-                _ordered=bool(re.search(r"(?m)^\s*1[.)、]\s", text)))
+    return dict(row, excerpt="\n".join(pieces))

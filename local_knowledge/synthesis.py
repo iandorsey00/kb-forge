@@ -61,6 +61,8 @@ def compose(pairs, rewrites, question, language, data, partial):
     """Only server-owned structure, never model-supplied references or status."""
     zh = language.startswith("zh")
     sources, lines = [], []
+    if data is not None:
+        data.update(verified_claims=0, documentary_claims=0, rendered_claims=0)
     seen = set()
     qualified = False
     def is_step(row, part):
@@ -81,16 +83,20 @@ def compose(pairs, rewrites, question, language, data, partial):
     for row, original in pairs:
         names = products(row)
         key = (names, " ".join(original.split()).casefold())
-        if key in seen:
+        if key in seen and row.get("_kind") != "procedure":
             continue
         seen.add(key)
         proposed = rewrites.get((row["id"], row["url"], original))
+        if data is not None:
+            data["rendered_claims"] += 1
         if supported(proposed, original):
             text = proposed
             if data is not None:
-                data["verified_claims"] = data.get("verified_claims", 0) + 1
+                data["verified_claims"] += 1
         else:
             text = original
+            if data is not None:
+                data["documentary_claims"] += 1
             if proposed is not None:
                 reject("unverified_rewrite")
         if row not in sources:

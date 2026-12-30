@@ -96,3 +96,17 @@ SQLite vector dimensions are checked on every read. The engine reuses a successf
 Persistent embedding refusals are tracked by scope, language, content, status and model identity. Three isolated rejections trigger a 60-second backoff, doubling to at most one hour. Changed inputs or models can retry immediately. Transient service failures do not create new refusal records. A deferred entry still counts as missing and remains available lexically. Inspect `deferred_vectors`, `refused_chars`, `vectors_unresolved`, `passage_calls`, `batch_failures` and `fallback`. A model refusing one input no longer forces an embedding call on every question during backoff.
 
 Review snapshots pipeline up to four PDF hashes while preserving document order. Both passes enumerate eligibility and read file contents. Conversion failures can be reused for the current minute, keyed by input digest, path, scope and OCR language. A changed digest invalidates the result. Coverage warnings remain visible. Do not infer that an incomplete page proves the absence of a feature.
+
+## Checking incomplete procedure recovery
+
+Use the isolated pilot variables above. Run the mixed-manual pair first, then run the entire mixed suite. Both use fictional documentation and the installed local models. Substitute the printed run ID for RUN_ID.
+
+~~~powershell
+& $py $run start --suite mixed --ollama --case T02 --case M02 --repeat 3
+& $py $run results --id RUN_ID --json
+& $py $run start --suite mixed --ollama --repeat 3
+~~~
+
+Expect six passes for the pair and 24 for the complete suite. For both wireless answers, verify installation, opening the display sharing screen and entering the displayed pairing code in that order. The original evaluator checks each step. Use `results --id RUN_ID --case T02 --private` to inspect the answer and citations locally.
+
+The compact JSON metrics distinguish unique model selections (`validated_keys`) from omitted procedure statements restored by the application (`restored_steps`). The subset after the last selected key appears in `restored_trailing_steps`. Counts include attached prerequisites and conditional escalation. In synthesis, `verified_claims` counts accepted wording and `documentary_claims` counts source wording used for omissions or rejected rewrites. Their sum is `rendered_claims`. See `rejected.unverified_rewrite` for failed wording checks. The `incomplete_procedure` and `ambiguous_procedure` rejection counts refer to candidate lists, including distractors. A restart separates lists. A missing number within a list or multiple plausible lists under a shared heading can prevent recovery. No recovery is attempted from an unknown outcome or fabricated key alone.

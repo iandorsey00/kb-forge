@@ -10,7 +10,7 @@ from .diagnostics import elapsed, reject
 from .safety import DIRECTIVE, STOP, WARNING, safety_shutdown, sentences
 from .topics import focus_for, terms
 from .procedures import narrow, technical_context
-from .synthesis import ACTION, compose
+from .synthesis import compose
 from .units import evidence_unit, INTERNAL, TESTED
 from .procedures import requested
 
@@ -442,7 +442,7 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
             or any(not isinstance(k, str) or k not in options for k in ids)):
         raise ValueError("Invalid evidence")
     if diagnostics is not None:
-        diagnostics["validated_keys"] = len(set(ids))
+        diagnostics.update(validated_keys=len(set(ids)), restored_steps=0, restored_trailing_steps=0)
     if outcome == "conflict":
         return resolve_conflict(options, groups, question, language, diagnostics)
     if outcome == "unknown" or not ids:
@@ -451,13 +451,26 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
     # Restore only complete units that passed the procedure/table gate.
     # An omitted intermediate step or last conditional is not optional.
     restored = []
+    selected = set(ids)
     for row, quote in relevant:
-        if row.get("_claims"):
-            if not any(r is row for r, _ in restored):
-                restored.extend((row, part) for part in row["_claims"])
-        else:
+        if not row.get("_claims"):
             restored.append((row, quote))
+            continue
+        if any(r is row for r, _ in restored):
+            continue
+        # Only reconstitute units from keys actually offered to the model.
+        unit = [(k, part) for k, (r, part) in options.items() if r is row]
+        if [part for _, part in unit] != row["_claims"]:
+            reject("incomplete_procedure")
+            continue
+        restored.extend((row, part) for _, part in unit)
+        if diagnostics is not None and row.get("_kind") == "procedure":
+            last = max(i for i, (k, _) in enumerate(unit) if k in selected)
+            diagnostics["restored_steps"] += sum(k not in selected for k, _ in unit)
+            diagnostics["restored_trailing_steps"] += len(unit) - last - 1
     relevant = restored
+    if not relevant:
+        return unknown(language), []
     # Once the planner selected a specification table, preserve other
     # explicitly requested measurements from that same table.
     tables = [r for r, quote in relevant if "|" in quote and MEASURE.search(quote)]
@@ -467,16 +480,6 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
             requested = focus_for(row, terms(question))
             if requested & terms(measurement["label"] + " " + measurement["unit"]):
                 relevant.append((row, quote))
-    # Restore preceding actions in a selected, already filtered numbered
-    # procedure. Never expand to the original passage or an unrelated sibling.
-    for row, part in list(relevant):
-        if not row.get("_ordered") or not ACTION.match(part):
-            continue
-        for candidate in options.values():
-            if candidate == (row, part):
-                break
-            if candidate[0] == row and ACTION.match(candidate[1]) and candidate not in relevant:
-                relevant.insert(relevant.index((row, part)), candidate)
     # A parent contributes only the prerequisite, never the entire
     # passage. Include isolated ordered checks but no unrelated siblings.
     for parent in rows:
@@ -496,6 +499,8 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
         return unknown(language), []
     partial = invalid > 0 or outcome == "partial" or missing_item(question, relevant)
     if extractive or "wording" not in plan:
+        if diagnostics is not None:
+            diagnostics.update(rendered_claims=len(relevant), documentary_claims=len(relevant))
         return render(relevant, language, partial)
     wording = plan["wording"]
     rewrites = {}
@@ -512,8 +517,9 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
         order.setdefault(row["id"], len(order))
     def position(pair):
         row, part = pair
-        group = row.get("_claims", [])
-        offset = group.index(part) if part in group else row["excerpt"].find(part)
+        # Complete units already follow source order. Keep repeated actions
+        # at their distinct positions using the stable sort.
+        offset = 0 if row.get("_claims") else row["excerpt"].find(part)
         return order[row["id"]], row.get("_order", 0), offset
     relevant.sort(key=position)
     return compose(relevant, rewrites, question, language, diagnostics, partial)

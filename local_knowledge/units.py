@@ -3,7 +3,7 @@ import re
 
 from .diagnostics import reject
 from .procedures import (AUDIO, CONSOLE, MEETING, NETWORK, POWER_FAILURE, SHARING,
-                         TOUCH, WIRELESS, allowed_operation, fragments, OPERATIONS, requested)
+                         TOUCH, WIRELESS, allowed_operation, fragments, OPERATIONS, relevant, requested)
 from .query import SPECIAL
 from .safety import DIRECTIVE, WARNING, STOP, safety_shutdown
 from .topics import MODEL, terms
@@ -118,6 +118,56 @@ def anchored(heading, task, question):
     return not task and len(leaf & terms(question)) >= 2 and bool(re.search(r"\bhow\b|如何|怎样", question, re.I))
 
 
+OPTIONAL = re.compile(r"^(?:optional(?:ly)?\b|if desired\b|可选|如有需要)", re.I)
+ALTERNATIVE = re.compile(r"^(?:alternatively\b|or\b|another method\b|另一种|或者)", re.I)
+SINGLE = re.compile(r"\bstep\s+(\d{1,4})\b|第\s*(\d{1,4})\s*步", re.I)
+EXPLAIN = re.compile(r"\b(?:purpose of|function of|what is the role of|used for)\b|用途|作用", re.I)
+LEAD = re.compile(r"before |only |if |仅|若|如果", re.I)
+
+
+def mixed_sequence(row, steps, task, question):
+    """A restart ends the preceding list. A shared heading alone cannot
+    establish which list to use. Require an independent action match.
+    """
+    text = row["excerpt"]
+    starts = []
+    for step in steps:
+        if step[1] != "1":
+            continue
+        # Assign a lead to exactly one list, even when its predecessor
+        # ends with an escalation. Never copy the predecessor's last action.
+        start = step.start()
+        while start:
+            previous = text.rfind("\n", 0, start-1) + 1
+            line = text[previous:start].strip()
+            if ESCALATION.match(line) or not (WARNING.match(line) or LEAD.match(line)):
+                break
+            start = previous
+        starts.append(start)
+    matches = []
+    for start, end in zip(starts, starts[1:] + [len(text)]):
+        block = text[start:end]
+        parts = numbered(row, block, list(NUMBER.finditer(block)), task, question, end < len(text))
+        if not parts:
+            continue
+        actions = [part for part in parts if not (WARNING.match(part) or ESCALATION.match(part))]
+        # Generic installation verbs also occur in unrelated setup lists.
+        if task == "cast" and not any(SHARING.search(part) or WIRELESS.search(part)
+                                      or re.search(r"\bpair(?:ing)?\b|配对", part, re.I)
+                                      for part in actions):
+            continue
+        if not any(relevant(question, row, part) and
+                   (terms(part) & terms(question) or task in ("cast", "wired", "power", "audio"))
+                   for part in actions):
+            continue
+        if parts not in matches:
+            matches.append(parts)
+    if len(matches) == 1:
+        return matches[0]
+    reject("ambiguous_procedure" if matches else "no_matching_procedure")
+    return []
+
+
 def sequence(row, task, question):
     """Take contiguous numbered actions from the matching task, not its neighbors."""
     text = row["excerpt"]
@@ -137,27 +187,49 @@ def sequence(row, task, question):
                      and allowed_operation(question, part) for part in parts):
                 return parts
         return None
-    if steps[0][1] != "1" and not any(s[1] == "1" for s in steps):
-        return []
-    if sum(s[1] == "1" for s in steps) > 1 or steps[0][1] != "1":
-        # A mixed page is not a single coherent list. Fall back to
-        # independent relevance checks instead of assuming task membership.
-        return None
     if not allowed_operation(question, row["heading"]):
+        return []
+    if EXPLAIN.search(question) and not SINGLE.search(question):
+        # A list of imperatives cannot establish the purpose of a component.
+        return []
+    if steps[0][1] != "1" or any(step[1] == "1" for step in steps[1:]):
+        return mixed_sequence(row, steps, task, question)
+    return numbered(row, text, steps, task, question)
+
+
+def numbered(row, text, steps, task, question, before_restart=False):
+    """Validate one list before projecting an explicitly requested step."""
+    single = SINGLE.search(question)
+    target = int(single[1] or single[2]) if single else None
+    if target is not None and not 1 <= target <= len(steps):
+        return []
+    # A port such as HDMI2 must not conflict with a display code.
+    models = {code.casefold() for code in MODEL.findall(question)}
+    if not models:
+        models.update(code.casefold() for code in MODEL.findall(" ".join(row.get("products") or [row["title"]])))
+    families = {re.split(r"\d", code)[0] for code in models}
+
+    def different_model(part):
+        return any(code not in models and re.split(r"\d", code)[0] in families
+                   for code in MODEL.findall(part.casefold()))
+
+    if different_model(row["heading"]):
         return []
     lead = text[:steps[0].start()].strip()
     result = []
     if lead.endswith((":", "：")) and not re.search(r"steps|procedure|步骤", lead, re.I):
         return []
     for part in fragments(lead):
-        if WARNING.search(part) or re.match(r"before |only |if |仅|若|如果", part, re.I):
-            if DIRECTIVE.search(part) or not allowed_operation(question, part):
+        if WARNING.search(part) or LEAD.match(part):
+            if different_model(part) or DIRECTIVE.search(part) or not allowed_operation(question, part):
                 return []
             result.append(part)
     for index, step in enumerate(steps):
         if int(step[1]) != index+1:
-            if step[1] == "1":
+            # Imported page numbers can appear alone just before a restart.
+            if before_restart and index == len(steps)-1 and not text[step.end():].strip():
                 break
+            reject("incomplete_procedure")
             return []
         end = steps[index+1].start() if index+1 < len(steps) else len(text)
         content = text[step.end():end]
@@ -165,8 +237,15 @@ def sequence(row, task, question):
             return []
         pieces = list(fragments(content))
         if not pieces:
+            reject("incomplete_procedure")
             return []
         action = pieces[0]
+        if ALTERNATIVE.match(action) and not target:
+            break
+        if OPTIONAL.match(action) and target != index + 1 and not OPTIONAL.search(question):
+            continue
+        if different_model(action) or CONSOLE.search(action) and not CONSOLE.search(question):
+            return []
         if re.search(r"\b(?:browser|bookmarks?|cloud storage|file manager|media player)\b|浏览器|文件管理", action, re.I):
             if not terms(action) & terms(question) - terms(row["heading"]):
                 return []
@@ -184,12 +263,16 @@ def sequence(row, task, question):
                 return []
         if task != "extended" and MEETING.search(action) and not MEETING.search(question):
             return []
+        if target and target != index + 1 and not WARNING.match(action):
+            continue
         result.append(action)
         for tail in pieces[1:]:
-            if ESCALATION.match(tail) or WARNING.match(tail):
-                if not allowed_operation(question, tail) or INTERNAL.search(tail) or DIRECTIVE.search(tail):
-                    return []
-                result.append(tail)
+            if not (ESCALATION.match(tail) or WARNING.match(tail)):
+                break
+            if (not allowed_operation(question, tail) or INTERNAL.search(tail)
+                    or DIRECTIVE.search(tail) or different_model(tail)):
+                return []
+            result.append(tail)
     return result
 
 
@@ -215,5 +298,5 @@ def evidence_unit(row, plan):
     if parts is not None:
         if not parts:
             return False
-        return dict(row, excerpt="\n".join(parts), _claims=parts, _ordered=True, _kind="procedure")
+        return dict(row, excerpt="\n".join(parts), _claims=parts, _kind="procedure")
     return None
