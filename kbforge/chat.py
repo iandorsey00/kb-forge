@@ -6,6 +6,7 @@ from ipaddress import ip_address
 import json
 import os
 import select
+import secrets
 import socket
 from pathlib import Path
 from string import Template
@@ -27,7 +28,8 @@ def review_enabled(handler):
 def page(languages, label, token=""):
     options = "".join(f"<option>{escape(lang)}</option>" for lang in languages)
     template = Template(SCRIPT.with_suffix(".html").read_text(encoding="utf-8"))
-    return template.substitute(options=options, scope=escape(label), token=escape(token))
+    return template.substitute(options=options, scope=escape(label), token=escape(token),
+                               progress="1" if token and os.getenv("KBFORGE_CHAT_PROGRESS") == "1" else "0")
 
 
 def query(scope, source, values, peer=None):
@@ -66,6 +68,13 @@ def request_answer(scope, source, values, peer=None):
     request_start = perf_counter()
     data = dict(documents=snapshot(warnings), language=language, question=values["question"],
                 history=history, extractive=values.get("style") == "extractive")
+    if scope == "review" and values.get("_evaluation") and os.getenv("KBFORGE_EVALUATION_KEY"):
+        secret = os.environ["KBFORGE_EVALUATION_KEY"]
+        if len(secret) < 32 or not secrets.compare_digest(secret.encode(), values["_evaluation"].encode()):
+            raise ValueError("Invalid evaluation credential")
+        data["trace"] = True
+    if scope == "review" and os.getenv("KBFORGE_CHAT_PROGRESS") == "1":
+        data["ticket"] = values.get("ticket", "")
     extraction = perf_counter() - request_start
     route = "/v1/search" if values["mode"] == "search" else "/v1/chat"
     client = HTTPConnection("127.0.0.1", int(os.getenv("KNOWLEDGE_PORT", "8777")),
@@ -89,6 +98,10 @@ def request_answer(scope, source, values, peer=None):
         start = perf_counter()
         if os.getenv(credential) != key or snapshot([]) != data["documents"]:
             raise ValueError("Source changed")
+        if data.get("trace") and os.getenv("KBFORGE_EVALUATION_KEY") != secret:
+            raise ValueError("Evaluation authorization changed")
+        if not data.get("trace"):
+            result.pop("trace", None)
         stats = result.get("retrieval", {})
         if "path" in stats:
             if scope == "review":
@@ -118,6 +131,17 @@ def workspace(handler, method, path, values):
                 os.getenv("KBFORGE_CHAT_DRAFTS") == "1" else "Published editions only")
         return handler.send_content(page(handler.repo.config["languages"], label, handler.token))
     try:
+        if values.get("mode") == "progress" and os.getenv("KBFORGE_CHAT_PROGRESS") == "1":
+            client = HTTPConnection("127.0.0.1", int(os.getenv("KNOWLEDGE_PORT", "8777")), timeout=2)
+            try:
+                client.request("POST", "/v1/progress", json.dumps(dict(ticket=values["ticket"])),
+                               {"Authorization": "Bearer " + os.environ["KNOWLEDGE_REVIEW_KEY"]})
+                reply = client.getresponse()
+                if reply.status == 200:
+                    return handler.send_content(reply.read(128), content_type=JSON)
+                return handler.send_content("{}", 404, JSON)
+            finally:
+                client.close()
         result = query("review", handler.repo, values, handler.connection)
         if not review_enabled(handler):
             return handler.send_content("{}", 403, JSON)

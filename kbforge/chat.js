@@ -11,6 +11,8 @@ const english = {
     trouble: "What should I check if…", needs: "What do I need to…",
     hint: "Ctrl / ⌘ + Enter to ask · Check the sources before acting.",
     placeholder: "Ask a question or follow up…",
+    search:"Searching documentation", select:"Finding relevant articles", read:"Reading the selected documentation",
+    write:"Preparing the answer", verify:"Checking citations",
     initial: "The first request may take several minutes while documents and PDFs are indexed.",
     normal: "Changed documents may need indexing.",
     stopped: "Stopped waiting. Local processing may still finish.",
@@ -28,6 +30,8 @@ const chinese = {
     hint:"按 Ctrl / ⌘ + Enter 提问 · 操作前请核对来源。",
     placeholder:"提问或继续追问…", Question:"问题", Language:"语言", Ask:"提问", "Find passages":"查找段落",
     "Waiting for a local answer":"正在等待本地回答", "Searching documentation":"正在搜索文档",
+    search:"正在搜索文档", select:"正在查找相关文章", read:"正在阅读所选文档",
+    write:"正在准备回答", verify:"正在检查引用",
     initial:"首次请求可能需要几分钟来索引文档和 PDF。", normal:"已更改的文档可能需要重新索引。",
     Cancel:"取消", Retry:"重试", stopped:"已停止等待。本地处理可能仍在进行。", failed:"对话不可用。请重试或浏览文档。",
     "Matching passages":"匹配段落", Answer:"回答", "Copy answer":"复制回答", "Copy with citations":"连同引用复制",
@@ -179,6 +183,7 @@ function render(turn, result, mode) {
 function finish(message) {
     if (!pending) return;
     clearInterval(pending.timer);
+    clearTimeout(pending.poll);
     pending = null;
     field.readOnly = false;
     form.querySelectorAll("button").forEach(b => b.disabled = false);
@@ -248,6 +253,27 @@ form.onsubmit = async event => {
     const tick = () => $("#elapsed").textContent = Math.floor((performance.now()-start)/1000) + " s";
     tick();
     request.timer = setInterval(tick, 1000);
+    if (form.dataset.progress === "1" && previousMode === "chat") {
+        const ticket = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                                 b => b.toString(16).padStart(2,"0")).join("");
+        data.set("ticket",ticket);
+        const poll = async () => {
+            try {
+                const body = new URLSearchParams({_token:data.get("_token"),mode:"progress",ticket});
+                const response = await fetch("/chat", {method:"POST", body, headers:{"X-KB-Chat":"1"},
+                    signal:request.controller.signal, cache:"no-store"});
+                if (!response.ok) return;
+                const {stage} = await response.json();
+                if (pending !== request) return;
+                if (["search","select","read","write","verify"].includes(stage) && request.stage !== stage) {
+                    statusLine.textContent = t(stage);
+                    request.stage = stage;
+                }
+                request.poll = setTimeout(poll, 700);
+            } catch { /* Keep elapsed time visible if progress is unavailable. */ }
+        };
+        request.poll = setTimeout(poll, 700);
+    }
     main.scrollTop = main.scrollHeight;
     try {
         const response = await fetch("/chat", {method:"POST",body:data,headers:{"X-KB-Chat":"1"},

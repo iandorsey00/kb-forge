@@ -115,7 +115,7 @@ form{padding:.5rem}.tools button{padding:.45rem .65rem}
 <div><strong role="status"></strong> <span id="elapsed"></span><small id="note"></small></div>
 <button id="cancel" data-label="Cancel">Cancel</button><button id="retry" data-label="Retry" hidden>Retry</button>
 </div>
-<form method="post" autocomplete="off">
+<form method="post" autocomplete="off" data-progress="$progress">
 <input type="hidden" name="_token" value="$token">
 <textarea required maxlength="1000" name="question" aria-label="Question" rows="2"></textarea>
 <div class="tools"><select aria-label="Language">$options</select>

@@ -45,6 +45,7 @@ def append_pdf(doc, scope, path, url, warnings, pending=None):
     ocr = os.getenv("KBFORGE_CHAT_OCR", "")
     try:
         digest = pending.result() if pending else pdf_digest(path)
+        doc["attachment_digest"] = digest.hex()
         minute = int(monotonic() // 60)
         result = pdf_attempt(scope, path, digest, ocr, minute)
         if result is None and ocr:

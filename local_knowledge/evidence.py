@@ -6,7 +6,7 @@ import re
 from time import perf_counter
 
 from .claims import fact, normalize
-from .diagnostics import elapsed, reject
+from .diagnostics import elapsed, reject, stage
 from .safety import DIRECTIVE, STOP, WARNING, safety_shutdown, sentences
 from .topics import focus_for, terms
 from .procedures import narrow, technical_context
@@ -394,8 +394,13 @@ def missing_item(question, pairs):
     return any(terms(item) and not terms(item) & covered for item in items)
 
 
-def grounded(provider, rows, question, history, language, diagnostics=None, extractive=False, focus=None):
+def grounded(provider, rows, question, history, language, diagnostics=None, extractive=False, focus=None, *, reading=None, style="structured", trace=None):
     options = choices(rows, focus or question)
+    if reading:
+        for row in rows:
+            if row.get("_bundle") and not any(r is row for r, _ in options.values()):
+                reject("procedure_budget")
+                return unknown(language), []
     if not options:
         return unknown(language), []
     groups = documentary_facts(options, question)
@@ -413,17 +418,25 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
     if instrument:
         diagnostics["generation_attempted"] = True
     try:
-        raw = provider.generate(dict(previous_questions=history, question=question,
-                                     language=language, evidence=evidence, extractive=extractive, structured=True))
+        payload = dict(previous_questions=history, question=question, language=language,
+                       evidence=evidence, extractive=extractive, structured=True)
+        if reading:
+            payload.update(articles=reading, style=style)
+        raw = provider.generate(payload)
         if instrument:
             diagnostics["generation_completed"] = True
     finally:
         if diagnostics is not None:
             diagnostics["generation_ms"] = elapsed(started)
+    stage("verify")
     plan = json.loads(raw)
     if not isinstance(plan, dict) or set(plan) not in ({"outcome", "claims"}, {"outcome", "claims", "wording"}):
         raise ValueError("Invalid selection")
     outcome, ids = plan["outcome"], plan["claims"]
+    if trace is not None and isinstance(ids, list):
+        trace["proposals"] = [dict(key=c["key"], text=c["text"][:600]) for c in ids[:40]
+                              if isinstance(c, dict) and c.get("key") in options and isinstance(c.get("text"), str)]
+        trace["evidence"] = evidence
     invalid = 0
     if isinstance(ids, list) and any(isinstance(c, dict) for c in ids):
         # Paired claims can fail independently. Keep the original string-ID
@@ -448,6 +461,9 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
     if outcome == "unknown" or not ids:
         return unknown(language), []
     relevant = [options[k] for k in dict.fromkeys(ids)]
+    bundles = {r["_bundle"] for r, _ in relevant if r.get("_bundle")}
+    if bundles:
+        relevant = [(r, part) for k,(r, part) in options.items() if k in ids or r.get("_bundle") in bundles]
     # Restore only complete units that passed the procedure/table gate.
     # An omitted intermediate step or last conditional is not optional.
     restored = []
@@ -465,7 +481,10 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
             continue
         restored.extend((row, part) for _, part in unit)
         if diagnostics is not None and row.get("_kind") == "procedure":
-            last = max(i for i, (k, _) in enumerate(unit) if k in selected)
+            last = max((i for i, (k, _) in enumerate(unit) if k in selected), default=-1)
+            if last < 0 and any(options[k][0].get("_bundle") == row.get("_bundle") and
+                                options[k][0]["_order"] > row["_order"] for k in ids):
+                last = len(unit)-1
             diagnostics["restored_steps"] += sum(k not in selected for k, _ in unit)
             diagnostics["restored_trailing_steps"] += len(unit) - last - 1
     relevant = restored

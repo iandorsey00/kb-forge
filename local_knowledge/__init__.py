@@ -4,8 +4,10 @@ from hashlib import sha256
 import os
 import re
 from threading import Lock
+from contextlib import nullcontext
 from time import perf_counter
 
+from . import article, catalog
 from .cache import VectorCache, fingerprint
 from .diagnostics import Cancelled, cancel, checkpoint, count, current, elapsed, metrics, reject
 from .evidence import grounded, render, select, unique, unknown
@@ -97,7 +99,13 @@ class EmbeddingUnavailable(ValueError):
 
 
 class Engine:
-    def __init__(self, provider, cache_path=None):
+    def __init__(self, provider, cache_path=None, *, pipeline=None, style=None, expand=None, summaries=None):
+        self.pipeline = pipeline or os.getenv("KNOWLEDGE_PIPELINE", "legacy")
+        self.style = style or os.getenv("KNOWLEDGE_STYLE", "structured")
+        self.expand = os.getenv("KNOWLEDGE_EXPAND") == "1" if expand is None else expand
+        self.catalog = summaries
+        if self.pipeline not in ("legacy", "article") or self.style not in ("structured", "natural"):
+            raise ValueError("Unknown pipeline or style")
         self.provider = provider
         if cache_path and not callable(getattr(provider, "embedding_identity", None)):
             raise ValueError("Persistent caching requires a provider with embedding_identity().")
@@ -245,19 +253,19 @@ class Engine:
         candidates = [vectors.get(keys[i]) for i in indices]
         return [[dot(v, vector) if vector is not None else 0. for vector in candidates] for v in queries]
 
-    def ask(self, scope, documents, language, question, history=(), search=False, *, diagnostics=None, extractive=False, cancelled=None):
+    def ask(self, scope, documents, language, question, history=(), search=False, *, diagnostics=None, extractive=False, cancelled=None, trace=None):
         if diagnostics is None:
             diagnostics = os.getenv("KNOWLEDGE_DIAGNOSTICS") == "1"
         stop = cancel.set(cancelled)
         token = current.set(metrics() if diagnostics else None)
         try:
-            with query_terms():
-                return self._ask(scope, documents, language, question, history, search, extractive)
+            with query_terms(), self.catalog.interactive() if self.catalog else nullcontext():
+                return self._ask(scope, documents, language, question, history, search, extractive, trace if scope == "review" else None)
         finally:
             current.reset(token)
             cancel.reset(stop)
 
-    def _ask(self, scope, documents, language, question, history, search, extractive):
+    def _ask(self, scope, documents, language, question, history, search, extractive, trace):
         started = perf_counter()
         data = current.get()
         if not isinstance(history, (tuple, list)) or not isinstance(question, str):
@@ -265,6 +273,8 @@ class Engine:
         if not question.strip() or len(question) > 1000 or len(history) > 4 or any(
                 not isinstance(turn, str) or len(turn) > 1000 for turn in history):
             raise ValueError("Invalid conversation")
+        if self.pipeline == "article":
+            documents = list(documents)
         rows = list(chunks(documents, scope, language))
         article_index = {}
         for i, row in enumerate(rows):
@@ -272,16 +282,32 @@ class Engine:
             row["_ordinal"] = article_index.setdefault(row["id"], len(article_index))
         texts = list(map(describe, rows))
         warnings = []
-        plan = understand(rows, question, history, language)
+        first = self.pipeline == "article" and not search
+        public_metrics = data is not None
+        if first:
+            if data is None:
+                data = metrics()
+            data.update(pipeline="article", selection_calls=0, expansion_calls=0, selection_ms=0)
+            plan = catalog.query(self.provider, rows, question, history, language, self.expand, data)
+        else:
+            plan = understand(rows, question, history, language)
         if data is not None:
-            data.update(query_variants=len(plan.variants), expansion="deterministic" if plan.expansion else "none",
+            data.update(query_variants=len(plan.variants), expansion=data.get("expansion", "deterministic" if plan.expansion else "none"),
                         intent=plan.task or "general", preparation_ms=elapsed(started))
         # Synchronize the whole authorized partition, but compute dot
         # products only for models eligible for this particular question.
-        indices = scoped(rows, plan.focus, history, plan.family)
+        if first:
+            indices, boosts = catalog.applicability(rows, plan.focus, data)
+        else:
+            indices = scoped(rows, plan.focus, history, plan.family)
+        semantic_start = perf_counter()
         similarities = [[0.] * len(indices)]
         try:
-            similarities = self.semantic(scope, language, rows, texts, plan.variants, warnings, indices)
+            queries = plan.variants
+            if first:
+                queries = tuple("Instruct: Given a technical support question, retrieve relevant documentation "
+                                "that answers the question.\nQuery: " + q for q in queries)
+            similarities = self.semantic(scope, language, rows, texts, queries, warnings, indices)
         except Cancelled:
             raise
         except Exception as exc:
@@ -289,17 +315,38 @@ class Engine:
                 data.update(fallback="lexical", semantic_failure=type(exc).__name__)
             warnings.append("Embeddings unavailable. Using keyword search.")
         if data is not None:
-            data["semantic_ms"] = elapsed(started)
+            data["semantic_ms"] = elapsed(semantic_start)
         checkpoint()
         product_filtered = len(rows) - len(indices)
         reject("product", product_filtered)
         if data is not None:
             data["passages"] = len(rows)
         rows = [rows[i] for i in indices]
+        if first:
+            try:
+                answer, sources = article.answer(self, documents, scope, language, question, history,
+                    plan, rows, similarities, boosts, data, extractive, trace)
+            except Cancelled:
+                raise
+            except (TypeError, LookupError, ValueError, OSError, RuntimeError, RecursionError):
+                data["abstention"] = "invalid_response"
+                answer, sources = unknown(language), []
+                warnings.append("No verifiable answer. Check the matching passages.")
+            data.update(total_ms=elapsed(started), citations=len(sources),
+                        generation_calls=int(data["generation_attempted"]))
+            data["retrieval_ms"] = round(max(0, data["total_ms"] - data["generation_ms"]
+                                               - data["selection_ms"] - data["expansion_ms"]), 2)
+            retrieval = dict(candidates=len(rows), scores=[])
+            if public_metrics:
+                retrieval.update(data)
+            return dict(answer=answer, sources=[{k:v for k,v in row.items() if k != "products" and not k.startswith("_")}
+                                                for row in sources], warnings=warnings, retrieval=retrieval)
         topic = plan.focus
         ranked, pool = retrieve(rows, plan, history, similarities, search, data)
         retrieval = dict(candidates=len(ranked), scores=[round(s, 3) for _, s in ranked[:8]])
         path, reason, count = "abstain", None, 0
+        if trace is not None:
+            trace["candidates"] = list(dict.fromkeys(rows[i]["id"] for i,_ in ranked))[:30]
         if search:
             sources = unique(rows[i] for i, _ in ranked)
             if plan.task:

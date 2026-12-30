@@ -75,7 +75,7 @@ def compose(pairs, rewrites, question, language, data, partial):
     number = 0
     scope = None
     previous = None
-    procedures = {r["_order"] for r, _ in pairs if r.get("_kind") == "procedure"}
+    procedures = {r.get("_bundle", r["_order"]) for r, _ in pairs if r.get("_kind") == "procedure"}
     draft_counts = {}
     for r, _ in pairs:
         if r["status"] == "draft":
@@ -107,10 +107,14 @@ def compose(pairs, rewrites, question, language, data, partial):
             if names:
                 lines.append("、".join(names) if zh else " / ".join(names))
                 mentioned = question.casefold()
+                if row.get("_requested_codes"):
+                    from .catalog import codes
+                    if row["_requested_codes"] & codes(" ".join(names)):
+                        mentioned += " " + names[0].casefold()
                 qualified |= not any(n.casefold() in mentioned or any(
                     code.casefold() in mentioned for code in MODEL.findall(n)) for n in names)
         prefix = ""
-        group = row.get("_order", row["url"])
+        group = row.get("_bundle", row.get("_order", row["url"]))
         if previous != group and group in procedures and len(procedures) > 1:
             number = 0
             if row["heading"]:

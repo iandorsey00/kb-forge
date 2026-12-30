@@ -39,3 +39,12 @@ def count(field, reason, number=1):
     if (data := current.get()) is not None and number:
         counts = data[field]
         counts[reason] = counts.get(reason, 0) + number
+
+
+# Scoped to a live authenticated review request. Only fixed stage names.
+progress = ContextVar("knowledge_progress", default=None)
+
+
+def stage(name):
+    if report := progress.get():
+        report(name)
