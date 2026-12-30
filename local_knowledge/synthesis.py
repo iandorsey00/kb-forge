@@ -98,7 +98,10 @@ def compose(pairs, rewrites, question, language, data, partial):
             number += 1
             prefix = f"{number}. " + prefix
         lines.append(f"{prefix}{text} [{sources.index(row)+1}]")
-    if partial:
+    if partial and not zh and re.search(r"\bequipment\b", question, re.I) and not any(
+            re.search(r"\b(?:equipment|adapter|dongle|transmitter|hardware)\b", q, re.I) for _, q in pairs):
+        lines.append("The documentation does not establish whether additional equipment is required.")
+    elif partial:
         lines.append("其余事项无法从文档中确认。" if zh else
                      "The documentation does not establish the remaining details.")
     if qualified:

@@ -71,6 +71,7 @@ def manuals():
 def evaluate(name, result):
     """Independent answer key for the mixed manuals, not the verbatim suite."""
     import re
+    from local_knowledge.synthesis import supported
     source, required = EXPECTED[name]
     answer, sources = result["answer"], result["sources"]
     errors = []
@@ -92,10 +93,15 @@ def evaluate(name, result):
             errors.append("unsupported")
         for line in answer.splitlines():
             if line in ("Oriole D8", "Which model are you using?",
+                        "The documentation does not establish whether additional equipment is required.",
                         "The documentation does not establish the remaining details."):
                 continue
             if not line.endswith(" [1]") or line.count("[") != 1:
                 errors.append("citation")
+                break
+            claim = re.sub(r"^\d+\. ", "", line.removesuffix(" [1]")).removeprefix("TOUCH (unapproved draft) ")
+            if not any(supported(claim, part) for part in sources[0]["excerpt"].splitlines()):
+                errors.append("unsupported_claim")
                 break
         if name in ("T02", "M02", "T03", "T07"):
             if [int(i) for i in re.findall(r"^(\d+)\. ", answer, re.M)] != list(range(1, len(required)+1)):

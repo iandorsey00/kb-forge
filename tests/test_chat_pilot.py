@@ -45,6 +45,7 @@ class PilotTest(unittest.TestCase):
             code, report = self.cli("resume", "--id", rid)
         self.assertEqual(code, 0, report)
         self.assertEqual(report["outcomes"], {"PASS": 8})
+        self.assertEqual(report["latency_ms"]["p95"], report["latency_ms"]["maximum"])
         self.assertEqual(self.requests, list(questions().values()))
         self.assertEqual(self.cli("status", "--id", rid)[1]["completed"], 8)
         self.assertNotRegex(json.dumps(report), "Oriole|CastLeaf|token|question|private folder")

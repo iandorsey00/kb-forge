@@ -36,6 +36,25 @@ class SynthesisTest(unittest.TestCase):
                 self.docs = [d for d in self.docs if d["id"] != EXPECTED[name][0]]
                 self.assertFalse(self.ask(q)["sources"])
 
+    def test_mixed_manual_at_scale(self):
+        from tools.technical_cases import collection
+        self.docs.extend(doc for doc in collection() if doc["id"].startswith(("PANEL-", "INDEX-")))
+        for name, question in questions().items():
+            with self.subTest(name=name):
+                result = self.ask(question)
+                self.assertGreater(result["retrieval"]["passages"], 1650)
+                self.assertEqual(evaluate(name, result), [], result["answer"])
+
+    def test_no_conflation_of_models_or_direction(self):
+        self.docs = [article("SCREEN", "Wisp A5", ("HDMI input", "Connect the laptop to the HDMI input."),
+                             ("Touch", "Connect the USB upstream port for touch control."))]
+        answer = self.ask(questions()["T03"])["answer"]
+        self.assertIn("HDMI input", answer)
+        self.assertIn("USB upstream", answer)
+        result = self.ask("How do I connect HDMI and touch on my Wisp A6?")
+        self.assertFalse(result["sources"])
+        self.assertEqual(result["retrieval"]["abstention"], "unmatched_model")
+
     def test_polish_and_original_evidence(self):
         result = self.ask(questions()["T07"])
         self.assertIn("Choose the internal", result["answer"])
@@ -91,3 +110,25 @@ class SynthesisTest(unittest.TestCase):
         answer = self.ask(questions()["T04"])["answer"]
         self.assertIn("coordinates", answer)
         self.assertNotRegex(answer, "administrator|Shut down|3\\.")
+
+    def test_multiple_inline_pdf_tasks_and_omitted_prerequisite(self):
+        self.docs = [article("M", "Portable projector", ("PDF page 4",
+                     "System update:\nDo not restart the display during installation.\n"
+                     "Wireless screen sharing:\n1. Install the sender app on the computer.\n"
+                     "2. Enter the PIN on the display.\n"
+                     "Factory menu:\nOpen the service menu and erase settings."))]
+        self.engine.provider.generate = lambda data: json.dumps(dict(
+            outcome="answer", claims=[list(data["evidence"])[-1]], wording=["Enter the PIN on the display."]))
+        answer = self.ask(questions()["T02"])["answer"]
+        self.assertIn("1. Install the sender app", answer)
+        self.assertIn("2. Enter the PIN", answer)
+        self.assertNotRegex(answer, "service|erase|restart")
+
+    def test_network_requirements_do_not_authorize_adjacent_disruption(self):
+        self.docs = [article("W", "Projector", ("Wireless sharing / Network requirements",
+            "Both devices must use the same subnet. The network settings must be reset to factory defaults. "
+            "For wireless sharing, the display must be turned off to enter service mode. "
+            "The network must allow automatic power-on. Disconnect the power before configuring the subnet."))]
+        result = self.ask(questions()["T05"])
+        self.assertIn("same subnet", result["answer"])
+        self.assertNotRegex(str(result["sources"]), "factory|service|power|reset")

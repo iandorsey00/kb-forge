@@ -98,8 +98,11 @@ def scoped(rows, question, history):
     target = requested(question)
     # A shared family alias must not override a more specific model.
     explicit = {m.casefold() for m in MODEL.findall(question)}
-    if explicit and any(labels & explicit for labels in identities.values()):
-        target = explicit
+    families = {re.split(r"\d", code)[0] for labels in identities.values() for code in labels
+                if MODEL.fullmatch(code)}
+    models = {code for code in explicit if re.split(r"\d", code)[0] in families}
+    if models:
+        target = models
     if not target and history and re.search(r"\b(it|its|that|still|about)\b|它|仍", question, re.I):
         target = requested(history[-1])
     return [i for i, row in enumerate(rows)

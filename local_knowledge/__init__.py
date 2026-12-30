@@ -41,6 +41,28 @@ def passages(text):
         yield "\n".join(group)
 
 
+def blocks(heading, text):
+    """Short inline subheadings in imported text delimit procedures.
+    Keep conditional leads and warnings attached to their instructions.
+    """
+    group = []
+    label = heading
+    for line in text.splitlines():
+        name = line.strip()
+        if (name.endswith((":", "：")) and len(name) < 90 and len(name) > 2
+                and not WARNING.search(name) and not re.search(
+                    r"\b(?:if|when|unless|only|before|after|except|must|required|until|do not)\b|若|如果|仅|除非|必须",
+                    name, re.I)):
+            if group:
+                yield label, "\n".join(group).strip()
+            group = []
+            label = " / ".join(filter(None, (heading, name[:-1])))
+        else:
+            group.append(line)
+    if group:
+        yield label, "\n".join(group).strip()
+
+
 def chunks(documents, scope, language):
     for doc in documents:
         if doc["status"] != "published" and not (scope == "review" and doc["status"] == "draft"):
@@ -48,12 +70,13 @@ def chunks(documents, scope, language):
         if doc["language"] != language:
             continue
         for section in doc["sections"]:
-            text = section["text"].strip()
-            for excerpt in passages(text):
-                yield dict(id=doc["id"], title=doc["title"], language=language,
-                           revision=doc["revision"], status=doc["status"],
-                           heading=section["heading"], url=section["url"],
-                           excerpt=excerpt, products=doc.get("products") or [])
+            for heading, text in blocks(section["heading"], section["text"]):
+                for excerpt in passages(text):
+                    products = doc.get("products")
+                    yield dict(id=doc["id"], title=doc["title"], language=language,
+                               revision=doc["revision"], status=doc["status"],
+                               heading=heading, url=section["url"], excerpt=excerpt,
+                               products=[p for p in products if isinstance(p, str)] if isinstance(products, list) else [])
 
 
 def unit(vector):
@@ -65,6 +88,10 @@ def unit(vector):
 
 def describe(row):
     return " ".join(row[k] for k in ("id", "title", "heading", "excerpt"))
+
+
+class EmbeddingUnavailable(ValueError):
+    """A model or service failure independent of batch content."""
 
 
 class Engine:
@@ -95,6 +122,9 @@ class Engine:
             checkpoint()
             try:
                 result = self.embed([missing[k] for k in keys], "passage_calls")
+            except EmbeddingUnavailable as exc:
+                count("batch_failures", "model_unavailable" if str(exc) == "model_unavailable" else "provider_http")
+                raise
             except ValueError:
                 count("batch_failures", "input_rejected")
                 failures += 1
@@ -149,7 +179,7 @@ class Engine:
             model = identity()
             if not isinstance(model, str) or not model:
                 raise ValueError("Unknown embedding model")
-            namespace = type(self.provider).__module__
+            namespace = getattr(self.provider, "cache_namespace", type(self.provider).__module__)
             keys = [fingerprint(namespace, model, row["status"], text)
                     for row, text in zip(rows, texts, strict=True)]
             active = set(keys)
@@ -220,7 +250,8 @@ class Engine:
             data["semantic_ms"] = elapsed(started)
         checkpoint()
         indices = scoped(rows, question, history)
-        reject("product", len(rows) - len(indices))
+        product_filtered = len(rows) - len(indices)
+        reject("product", product_filtered)
         if data is not None:
             data["passages"] = len(rows)
         rows = [rows[i] for i in indices]
@@ -243,6 +274,9 @@ class Engine:
             elif not (candidates := select(rows, ranked, topic)):
                 reason = "rejected_evidence" if ranked else "no_topic_match" if rows else "empty_scope"
                 answer, sources = unknown(language), []
+                if product_filtered and not rows:
+                    reason = "unmatched_model"
+                    answer += " 请确认型号。" if language.startswith("zh") else " Please confirm the model number."
             else:
                 checkpoint()
                 try:
@@ -266,6 +300,6 @@ class Engine:
             data.update(total_ms=elapsed(started), path=path, abstention=reason, filtered=count,
                         retrieval_ms=round(max(0, elapsed(started) - data["generation_ms"]), 2))
             retrieval.update(data)
-        return dict(answer=answer, sources=[{k: v for k, v in row.items() if k not in ("products", "_order")}
+        return dict(answer=answer, sources=[{k: v for k, v in row.items() if k != "products" and not k.startswith("_")}
                                             for row in sources], warnings=warnings,
                     retrieval=retrieval)

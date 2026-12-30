@@ -10,7 +10,7 @@ from .diagnostics import elapsed, reject
 from .safety import DIRECTIVE, STOP, WARNING, safety_shutdown, sentences
 from .topics import focus_for, terms
 from .procedures import narrow, technical_context
-from .synthesis import compose
+from .synthesis import ACTION, compose
 
 MEASURE = re.compile(r"(?P<label>[^\d|:：\n]+?)\s*(?:[|:：]|\bis\b|=)\s*(?P<number>\d+(?:\.\d+)?)\s*(?P<unit>[%a-zA-Z°μΩ]+)\b", re.I)
 
@@ -121,7 +121,8 @@ def eligible(part, row, current, question):
         return False
     if technical_context(question) and leaf & focus and not WARNING.match(part):
         return True
-    if not words & focus and not (leaf and leaf <= current and "\n" not in row["excerpt"]) and row["status"] not in focus:
+    if (not words & focus and not (leaf and leaf <= current and "\n" not in row["excerpt"])
+            and row["status"] not in focus):
         return False
     operation = OPERATION.search(row["heading"] + " " + part)
     if operation and not terms(operation[0]) & current and not fact(part) and not leaf & focus:
@@ -377,7 +378,7 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
     if any(len(values) > 1 for values in groups.values()):
         return resolve_conflict(options, groups, question, language, diagnostics)
     evidence = {key: dict(title=r["title"], heading=r["heading"], status=r["status"],
-                          id=r["id"], excerpt=part) for key, (r, part) in options.items()}
+                          id=r["id"], products=r.get("products", []), excerpt=part) for key, (r, part) in options.items()}
     started = perf_counter()
     instrument = diagnostics is not None and not getattr(provider, "reports_calls", False)
     if instrument:
@@ -411,6 +412,16 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
             requested = focus_for(row, terms(question))
             if requested & terms(measurement["label"] + " " + measurement["unit"]):
                 relevant.append((row, quote))
+    # Restore preceding actions in a selected, already filtered numbered
+    # procedure. Never expand to the original passage or an unrelated sibling.
+    for row, part in list(relevant):
+        if not row.get("_ordered") or not ACTION.match(part):
+            continue
+        for candidate in options.values():
+            if candidate == (row, part):
+                break
+            if candidate[0] == row and ACTION.match(candidate[1]) and candidate not in relevant:
+                relevant.insert(relevant.index((row, part)), candidate)
     # A parent contributes only the prerequisite, never the entire
     # passage. Include isolated ordered checks but no unrelated siblings.
     for parent in rows:

@@ -175,3 +175,22 @@ class CacheRecoveryTest(unittest.TestCase):
                        cancelled=lambda: len(self.model.passages) >= 24)
         self.assertEqual(len(self.model.passages), 24)
         self.assertEqual(self.stats()["cache_hits"], 24)
+
+    def test_across_fresh_python_processes(self):
+        import subprocess
+        import sys
+        script = """
+import sys
+sys.path.insert(0, "tests")
+from test_embedding_cache import CountingModel, Engine, edition
+engine = Engine(CountingModel(), sys.argv[1])
+stats = engine.ask('review', [edition('Sun')], 'en-US', sys.argv[2],
+                   search=True, diagnostics=True)['retrieval']
+print(stats['vectors_loaded'], stats['passage_calls'], stats['query_calls'])
+"""
+        def process(question):
+            return subprocess.check_output(
+                [sys.executable, "-c", script, str(self.path), question],
+                cwd=Path(__file__).resolve().parents[1], text=True, timeout=30).strip()
+        self.assertEqual(process("sun"), "0 1 1")
+        self.assertEqual(process("lamp"), "1 0 1")

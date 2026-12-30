@@ -28,7 +28,7 @@ OUTCOMES = {"PASS", "FAIL", "ABSTAIN", "REVIEW", "ERROR", "SKIPPED"}
 DEFAULT_ROOT = Path(os.getenv("LOCALAPPDATA", Path.home())) / "KBForgeChatPilot" / "runs"
 TIMINGS = ("total_ms", "retrieval_ms", "semantic_ms", "extraction_ms", "revalidation_ms", "generation_ms")
 COUNTS = ("passages", "candidates", "filtered", "distinct_keys", "vectors_loaded", "vectors_saved",
-          "vectors_unresolved", "context", "cache_hits", "cache_misses", "query_calls", "passage_calls")
+          "vectors_unresolved", "embedding_requests", "verified_claims", "context", "cache_hits", "cache_misses", "query_calls", "passage_calls")
 
 
 def revision():
@@ -103,7 +103,8 @@ def operation(folder, settings):
         provider.local(provider.model)
         provider.local(provider.embedding)
         engine = Engine(provider, folder / "synthetic.sqlite3")
-        docs = manuals()
+        from tools.technical_cases import collection
+        docs = manuals() + [d for d in collection() if d["id"].startswith(("PANEL-", "INDEX-"))]
 
         def send(question):
             return engine.ask("review", docs, "en-US", question, diagnostics=True)
@@ -206,7 +207,7 @@ def safe_metrics(data):
     output = {k: data[k] for k in COUNTS + TIMINGS if isinstance(data.get(k), (int, float))}
     for key in ("generation_attempted", "generation_completed"):
         output[key] = bool(data.get(key))
-    for key in ("generation_model", "embedding_model", "path", "fallback", "abstention"):
+    for key in ("generation_model", "embedding_model", "path", "fallback", "abstention", "semantic_failure", "safety_reason"):
         if re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", str(data.get(key) or "")):
             output[key] = data[key]
     for key in ("invalidation", "invalid_vectors", "batch_failures", "pdf_warnings", "rejected"):
@@ -261,12 +262,18 @@ def report(folder, args):
             view.update(question=row["question"], result=row.get("result"))
         results.append(view)
     counts = Counter(r["status"] for r in results)
+    timings = sorted(r["ms"] for r in results if r["status"] not in ("SKIPPED", "ERROR"))
+    latency = (dict(mean=round(mean(timings), 1), p95=timings[(95*len(timings)-1)//100],
+                    maximum=timings[-1]) if timings else {})
     if args.json or args.private:
         print(json.dumps(dict(id=folder.name, commit=settings["commit"], python=settings["python"],
+                              latency_ms=latency,
                               mode="review" if settings["workspace"] else "synthetic",
                               outcomes=counts, results=results)))
     else:
         print(folder.name, settings["commit"][:12], dict(counts))
+        if latency:
+            print("ms", " ".join(f"{k}={v}" for k, v in latency.items()))
         for r in results:
             d = r.get("metrics", {})
             delta = f" delta {r['delta_ms']:+}ms" if "delta_ms" in r else ""
@@ -343,7 +350,7 @@ def main(argv=None):
         return report(folder, args)
     except (RuntimeError, OSError, ValueError, TypeError, KeyError) as exc:
         reason = str(exc) if str(exc) in ("busy", "revision") else "run_unavailable"
-        print(json.dumps({"error":reason}) if args.json else reason)
+        print(json.dumps({"error":reason}) if args.json or args.private else reason)
         return 2
 
 

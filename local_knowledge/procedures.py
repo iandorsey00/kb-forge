@@ -10,15 +10,18 @@ from .topics import terms
 # object (e.g. "network") or an ancestor heading never authorizes the action.
 OPERATIONS = tuple(re.compile(pattern, re.I) for pattern in (
     r"\b(?:factory|service|engineer(?:ing)?)\s+(?:mode|menu|settings|code)\b|工厂菜单|工程模式",
-    r"\b(?:factory reset|reset to (?:factory )?defaults|restore factory|erase|wipe|format (?:the )?(?:disk|drive))\b|恢复出厂|清除数据",
+    r"\b(?:factory[- ]reset|reset(?:ting)? (?:\w+ ){0,3}(?:defaults|settings|device|unit|system)|"
+    r"restore (?:\w+ ){0,2}factory|factory defaults|erase|wipe|format (?:the )?(?:disk|drive))\b|恢复出厂|清除数据",
     r"\b(?:administrat(?:or|ive)|admin|root access|privileged)\b|管理员",
     r"\b(?:firmware|bios|flash the|system update)\b|固件|系统更新",
-    r"\b(?:shut(?:\s+\w+){0,3}\s*down|power[- ]off|turn (?:\w+ ){0,3}off|power cycle|unplug|reboot)\b|关机|断电",
+    r"\b(?:auto(?:matic)?[- ]power[- ]on|wake[- ]on[- ]lan|schedule(?:d)? power)\b|自动开机",
+    r"\b(?:shut(?:\s+\w+){0,3}\s*down|power(?:ed)?[- ]off|turn(?:ed)? (?:\w+ ){0,3}off|"
+    r"power cycle|unplug|reboot|disconnect (?:the )?(?:mains|power)|cut (?:the )?power)\b|关机|断电",
 ))
 CAPTION = re.compile(r"^(?:page \d+(?: of \d+)?|(?:auto[- ]?generated )?(?:image description|"
                      r"screenshot|alt text|figure \d+|image may contain|picture of)\b|第\d+页|截图|图片描述)", re.I)
 STEP = re.compile(r"^(?:(?:step|步骤)\s*)?\d+(?:\.\d+)*[.)、:：](?!\d)\s*", re.I)
-BOUNDARY = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n+|(?<=;)\s+")
+BOUNDARY = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n+")
 WIRELESS = re.compile(r"\b(?:wireless(?:ly)?|wi-?fi|cast(?:ing)?|mirroring)\b|无线|投屏", re.I)
 SHARING = re.compile(r"\b(?:shar(?:e|es|ing)|cast(?:ing)?|mirror(?:ing)?|presentation)\b|共享|投屏|镜像", re.I)
 NETWORK = re.compile(r"\b(?:network\w*|subnet|ssid|vlan|multicast|firewall|wi-?fi|lan|isolation)\b|网络|子网|局域网", re.I)
@@ -30,7 +33,7 @@ DEFINITION = re.compile(r"\b(?:purpose|function|what (?:is|does)|used for|explai
 AUDIO = re.compile(r"\b(?:audio|sound|speaker\w*|mute\w*|volume)\b|声音|音量|扬声器|静音", re.I)
 POWER_FAILURE = re.compile(r"\b(?:no power|(?:not|won't|doesn't|cannot|can't) (?:power|turn|switch|start|boot)|"
                            r"power failure|fails? to (?:start|power|turn|boot))\b|无法开机|不开机", re.I)
-TASK = re.compile(r"\b(?:install|pair|pairing|adapter|app|software|"
+TASK = re.compile(r"\b(?:install|pair|pairing|adapter|app|software|pin|passcode|"
                   r"receiver|transmitter|mirror|cast|share|sharing|present|dongle|project)\b|安装|配对|投屏", re.I)
 CONDITION = re.compile(r"^(?:if |unless |only |before |when |如果|仅当|若|除非)", re.I)
 
@@ -82,8 +85,10 @@ def relevant(question, row, text):
         if "hdmi" in question.casefold():
             if re.search(r"hdmi (?:out|output)\b", local, re.I) and "output" not in question.casefold():
                 return False
-            return ("hdmi" in local.casefold() and TOUCH.search(local) and
-                    re.search(r"hdmi|usb|upstream|touch|触控|触摸", text, re.I))
+            return bool(("hdmi" in local.casefold() and TOUCH.search(local) and
+                         re.search(r"hdmi|usb|upstream|touch|触控|触摸", text, re.I)) or
+                        re.search(r"hdmi input|hdmi 输入", text, re.I) or
+                        (TOUCH.search(local) and re.search(r"upstream|上行", text, re.I)))
         if DEFINITION.search(question):
             return (TOUCH.search(local) and re.search(r"usb|data|cable|数据|线", local, re.I)
                     and not re.match(r"^(?:check|replace|unplug|restart|try|inspect|connect|plug|install)\b", text, re.I)
@@ -126,6 +131,8 @@ def followup(question, history):
 def narrow(row, question):
     """Build a source-derived view. Never pass an unfiltered parent back to rendering."""
     text = row["excerpt"]
+    # Emergency stops are handled independently before selection. Quarantine
+    # mixed safety passages unless an explicit new task boundary separates them.
     if STOP.search(text) or safety_shutdown(text):
         return None
     if DIRECTIVE.search(row["heading"] + " " + row["title"]):
@@ -151,4 +158,5 @@ def narrow(row, question):
         return None
     if len(pieces) == 1 and pieces[0] == text:
         return row
-    return dict(row, excerpt="\n".join(pieces))
+    return dict(row, excerpt="\n".join(pieces),
+                _ordered=bool(re.search(r"(?m)^\s*1[.)、]\s", text)))
