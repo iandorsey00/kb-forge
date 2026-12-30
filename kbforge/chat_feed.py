@@ -1,4 +1,7 @@
 """Build a request-scoped snapshot from an already authorized KB Forge source."""
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from time import monotonic
 from functools import lru_cache
 from hashlib import file_digest, sha256
 import json
@@ -13,24 +16,43 @@ from .repository import Repository
 from .site_api import ArticleText, CATALOG_PATH, document_path
 
 
+def pdf_digest(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").digest()
+
+
 @lru_cache(maxsize=128)
 def pdf_pages(scope, path, digest, language):
     result = extract_pdf(path, path.name, cancelled=lambda: False, ocr_language=language)
+    # A path may change during a long external conversion. Never store
+    # extracted text against a different input digest.
+    if pdf_digest(path) != digest:
+        raise OSError("Original changed during extraction")
     return result.pages, result.coverage
 
 
-def append_pdf(doc, scope, path, url, warnings):
+@lru_cache(maxsize=128)
+def pdf_attempt(scope, path, digest, language, minute):
+    # Retry failed conversions next minute or immediately after input
+    # changes. Successful extractions live in the digest-keyed cache.
+    try:
+        return pdf_pages(scope, path, digest, language)
+    except ValueError:
+        return None
+
+
+def append_pdf(doc, scope, path, url, warnings, pending=None):
     ocr = os.getenv("KBFORGE_CHAT_OCR", "")
     try:
-        with path.open("rb") as stream:
-            digest = file_digest(stream, "sha256").digest()
-        try:
-            pages, coverage = pdf_pages(scope, path, digest, ocr)
-        except ValueError:
-            if not ocr:
-                raise
-            pages, coverage = pdf_pages(scope, path, digest, "")
+        digest = pending.result() if pending else pdf_digest(path)
+        minute = int(monotonic() // 60)
+        result = pdf_attempt(scope, path, digest, ocr, minute)
+        if result is None and ocr:
+            result = pdf_attempt(scope, path, digest, "", minute)
             warnings.append(f"{doc['id']} OCR unavailable.")
+        if result is None:
+            raise ValueError("PDF unavailable")
+        pages, coverage = result
         for page, text, scanned in pages:
             label = f"PDF page {page}" + (" (OCR)" if scanned else "")
             doc["sections"].append(dict(text=text, heading=label, url=f"{url}#page={page}"))
@@ -57,6 +79,25 @@ def rendered(root, path, body, options):
 
 
 def review(repo, language, drafts, warnings):
+    """Read and authorize every file on both passes. Only hashes run concurrently."""
+    pending = deque()
+    def finish(item):
+        doc, attachment, url, future = item
+        if attachment:
+            append_pdf(doc, "review", attachment, url, warnings, future)
+        return doc
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for doc, attachment, url in review_editions(repo, language, drafts, warnings):
+            future = pool.submit(pdf_digest, attachment) if attachment else None
+            pending.append((doc, attachment, url, future))
+            if len(pending) >= 8:
+                yield finish(pending.popleft())
+        while pending:
+            yield finish(pending.popleft())
+
+
+def review_editions(repo, language, drafts, warnings):
     allowed = ("published", "draft") if drafts else ("published",)
     for path, meta, body, error in repo.scan():
         if (error or path.stem != language or meta.get("status") not in allowed
@@ -74,11 +115,10 @@ def review(repo, language, drafts, warnings):
             continue
         try:
             attachment = original_pdf(repo, path, meta)
-            if attachment:
-                append_pdf(doc, "review", attachment, article_url(path, "pdf"), warnings)
         except (ValueError, OSError):
+            attachment = None
             warnings.append(f"{path.parent.name} original PDF unavailable.")
-        yield doc
+        yield doc, attachment, article_url(path, "pdf") if attachment else None
 
 
 def catalog(site):
