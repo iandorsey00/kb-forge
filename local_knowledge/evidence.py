@@ -9,6 +9,8 @@ from .claims import fact, normalize
 from .diagnostics import elapsed, reject
 from .safety import DIRECTIVE, STOP, WARNING, safety_shutdown, sentences
 from .topics import focus_for, terms
+from .procedures import narrow, technical_context
+from .synthesis import compose
 
 MEASURE = re.compile(r"(?P<label>[^\d|:：\n]+?)\s*(?:[|:：]|\bis\b|=)\s*(?P<number>\d+(?:\.\d+)?)\s*(?P<unit>[%a-zA-Z°μΩ]+)\b", re.I)
 
@@ -117,7 +119,9 @@ def eligible(part, row, current, question):
     leaf = terms(row["heading"].split(" / ")[-1])
     if not (words | leaf | {row["status"]}) & focus:
         return False
-    if not words & focus and not (leaf and leaf <= current) and row["status"] not in focus:
+    if technical_context(question) and leaf & focus and not WARNING.match(part):
+        return True
+    if not words & focus and not (leaf and leaf <= current and "\n" not in row["excerpt"]) and row["status"] not in focus:
         return False
     operation = OPERATION.search(row["heading"] + " " + part)
     if operation and not terms(operation[0]) & current and not fact(part) and not leaf & focus:
@@ -127,21 +131,25 @@ def eligible(part, row, current, question):
 
 def select(rows, ranked, question):
     current = terms(question)
+    articles = {rows[i]["id"] for i, _ in ranked}
+    rows = [narrow(r, question) if r["id"] in articles else None for r in rows]
     candidates = []
     seen = {}
     coverage = set()
-    titles = Counter(w for r in rows for w in terms(r["title"]) & current)
+    titles = Counter(w for r in rows if r for w in terms(r["title"]) & current)
     generic = {w for w, n in titles.items() if n * 2 > len(rows)}
     pairs = phrases(question)
-    for title in {r["title"] for r in rows}:
+    for title in {r["title"] for r in rows if r}:
         generic.update(a for a, b in phrases(title) & pairs if b in generic)
     for index, _ in ranked:
         row = rows[index]
+        if not row:
+            continue
         text = row["excerpt"]
         if STOP.search(text) or DIRECTIVE.search(text) or safety_shutdown(text):
             reject("restricted")
             continue
-        key = " ".join(text.casefold().split()).rstrip(".。")
+        key = (tuple(row.get("products", ())), " ".join(text.casefold().split()).rstrip(".。"))
         if key in seen:
             reject("duplicate")
             if (row["status"] == "published" and seen[key][0]["status"] == "draft"
@@ -186,7 +194,7 @@ def prerequisites(rows, selected):
     articles = {r["id"] for r in selected}
     families = defaultdict(list)
     for row in rows:
-        if row["id"] in articles:
+        if row and row["id"] in articles:
             families[row["id"]].append(row)
     for article in families.values():
         for parent in article:
@@ -254,12 +262,12 @@ def statements(row, current, question):
         return []
     # Keep instructions atomic. A stand-alone cross-reference or another
     # question on the page cannot make a procedure responsive.
-    if PROCEDURE.search(text):
+    if PROCEDURE.search(text) and "\n" not in text:
         if any(REFERENCE.match(line) or line.endswith(("?", "？")) for line in sentences(text)):
             return []
         parts = [text]
     else:
-        parts = sentences(text)
+        parts = text.splitlines()
     return [part for part in parts if eligible(part, row, current, question)]
 
 
@@ -272,16 +280,16 @@ def choices(rows, question):
             if len(result) >= 40:
                 break
             result[str(len(result)+1)] = (row, part)
-    # Prefer a descriptive assertion to a long procedure when both cover
-    # exactly the same topic and the user did not ask for that procedure.
-    facts = set()
+    # A mention inside an installation procedure adds nothing when
+    # the requested property already has a direct descriptive witness.
+    direct = set()
     for row, part in result.values():
-        if not WARNING.search(part):
-            facts.update(terms(part) & focus_for(row, current))
+        if not WARNING.search(row["excerpt"]):
+            direct.update(terms(part) & focus_for(row, current))
     for key, (row, part) in list(result.items()):
-        if WARNING.search(part) and "\n" in part and facts:
-            hits = terms(part + " " + row["heading"]) & focus_for(row, current)
-            if hits <= facts:
+        if WARNING.search(row["excerpt"]) and "\n" in row["excerpt"] and direct:
+            hits = terms(row["excerpt"] + " " + row["heading"]) & focus_for(row, current)
+            if hits <= direct:
                 del result[key]
     return result
 
@@ -361,7 +369,7 @@ def missing_item(question, pairs):
     return any(terms(item) and not terms(item) & covered for item in items)
 
 
-def grounded(provider, rows, question, history, language, diagnostics=None):
+def grounded(provider, rows, question, history, language, diagnostics=None, extractive=False):
     options = choices(rows, question)
     if not options:
         return unknown(language), []
@@ -376,14 +384,14 @@ def grounded(provider, rows, question, history, language, diagnostics=None):
         diagnostics["generation_attempted"] = True
     try:
         raw = provider.generate(dict(previous_questions=history, question=question,
-                                     language=language, evidence=evidence))
+                                     language=language, evidence=evidence, extractive=extractive))
         if instrument:
             diagnostics["generation_completed"] = True
     finally:
         if diagnostics is not None:
             diagnostics["generation_ms"] = elapsed(started)
     plan = json.loads(raw)
-    if not isinstance(plan, dict) or set(plan) != {"outcome", "claims"}:
+    if not isinstance(plan, dict) or set(plan) not in ({"outcome", "claims"}, {"outcome", "claims", "wording"}):
         raise ValueError("Invalid selection")
     outcome, ids = plan["outcome"], plan["claims"]
     if (outcome not in ("answer", "partial", "unknown", "conflict") or not isinstance(ids, list)
@@ -403,14 +411,38 @@ def grounded(provider, rows, question, history, language, diagnostics=None):
             requested = focus_for(row, terms(question))
             if requested & terms(measurement["label"] + " " + measurement["unit"]):
                 relevant.append((row, quote))
-    # Prerequisites and the steps beneath them are an ordered unit.
+    # A parent contributes only the prerequisite, never the entire
+    # passage. Include isolated ordered checks but no unrelated siblings.
     for parent in rows:
         if not WARNING.search(parent["excerpt"]) or not parent["heading"]:
             continue
         family = [r for r in rows if r["id"] == parent["id"] and (
             r == parent or r["heading"].startswith(parent["heading"] + " / "))]
         if any(r in family for r, _ in relevant):
-            relevant = [(r, r["excerpt"]) for r in family] + [(r, q) for r, q in relevant if r not in family]
+            ordered = []
+            for row in family:
+                for part in row["excerpt"].splitlines():
+                    if (WARNING.match(part) or (row, part) in relevant or
+                            (row != parent and len(row["excerpt"].splitlines()) == 1)):
+                        ordered.append((row, part))
+            relevant = ordered + [(r, q) for r, q in relevant if r not in family]
     if any(re.search(r"\[\d+\]", quote) for _, quote in relevant):
         return unknown(language), []
-    return render(relevant, language, outcome == "partial" or missing_item(question, relevant))
+    partial = outcome == "partial" or missing_item(question, relevant)
+    if extractive or "wording" not in plan:
+        return render(relevant, language, partial)
+    wording = plan["wording"]
+    rewrites = {}
+    if isinstance(wording, list) and len(wording) == len(ids):
+        for k, text in zip(ids, wording):
+            row, quote = options[k]
+            rewrites[(row["id"], row["url"], quote)] = text
+    else:
+        reject("malformed_rewrites")
+    # Preserve original ordering within each cited procedure regardless
+    # of model ordering. Keep the model's order between independent sources.
+    order = {}
+    for row, quote in relevant:
+        order.setdefault(row["id"], len(order))
+    relevant.sort(key=lambda p: (order[p[0]["id"]], p[0].get("_order", 0), p[0]["excerpt"].find(p[1])))
+    return compose(relevant, rewrites, question, language, diagnostics, partial)

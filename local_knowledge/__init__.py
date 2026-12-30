@@ -10,6 +10,7 @@ from .diagnostics import count, current, elapsed, metrics, reject
 from .evidence import grounded, rank, render, select, unique, unknown
 from .safety import ESCALATE, RECOVERY, STOP, WARNING, stops_for
 from .topics import query_terms, scoped
+from .procedures import followup
 
 
 def passages(text):
@@ -179,17 +180,17 @@ class Engine:
         dot = getattr(math, "sumprod", lambda a, b: sum(x*y for x, y in zip(a, b, strict=True)))
         return [dot(q, vectors[key]) if key in vectors else 0. for key in keys]
 
-    def ask(self, scope, documents, language, question, history=(), search=False, *, diagnostics=None):
+    def ask(self, scope, documents, language, question, history=(), search=False, *, diagnostics=None, extractive=False):
         if diagnostics is None:
             diagnostics = os.getenv("KNOWLEDGE_DIAGNOSTICS") == "1"
         token = current.set(metrics() if diagnostics else None)
         try:
             with query_terms():
-                return self._ask(scope, documents, language, question, history, search)
+                return self._ask(scope, documents, language, question, history, search, extractive)
         finally:
             current.reset(token)
 
-    def _ask(self, scope, documents, language, question, history, search):
+    def _ask(self, scope, documents, language, question, history, search, extractive):
         started = perf_counter()
         data = current.get()
         if not isinstance(history, (tuple, list)) or not isinstance(question, str):
@@ -198,6 +199,8 @@ class Engine:
                 not isinstance(turn, str) or len(turn) > 1000 for turn in history):
             raise ValueError("Invalid conversation")
         rows = list(chunks(documents, scope, language))
+        for i, row in enumerate(rows):
+            row["_order"] = i
         texts = list(map(describe, rows))
         warnings = []
         similarities = [0.] * len(rows)
@@ -215,7 +218,8 @@ class Engine:
             data["passages"] = len(rows)
         rows = [rows[i] for i in indices]
         similarities = [similarities[i] for i in indices]
-        ranked = rank(rows, question, history, similarities, search)
+        topic = followup(question, history)
+        ranked = rank(rows, topic, history, similarities, search)
         retrieval = dict(candidates=len(ranked), scores=[round(s, 3) for _, s in ranked[:8]])
         path, reason, count = "abstain", None, 0
         if search:
@@ -229,13 +233,13 @@ class Engine:
                 if data is not None:
                     data["safety_reason"] = "applicable_conditional_stop"
                 answer, sources = render(stopping, language)
-            elif not (candidates := select(rows, ranked, question)):
-                reason = "no_relevant_evidence"
+            elif not (candidates := select(rows, ranked, topic)):
+                reason = "rejected_evidence" if ranked else "no_topic_match" if rows else "empty_scope"
                 answer, sources = unknown(language), []
             else:
                 try:
                     count = len(candidates)
-                    answer, sources = grounded(self.provider, candidates, question, history, language, data)
+                    answer, sources = grounded(self.provider, candidates, topic, history, language, data, extractive)
                     if data and data.get("conflict") == "documentary":
                         path = "conflict"
                     elif sources:
@@ -254,6 +258,6 @@ class Engine:
             data.update(total_ms=elapsed(started), path=path, abstention=reason, filtered=count,
                         retrieval_ms=round(max(0, elapsed(started) - data["generation_ms"]), 2))
             retrieval.update(data)
-        return dict(answer=answer, sources=[{k: v for k, v in row.items() if k != "products"}
+        return dict(answer=answer, sources=[{k: v for k, v in row.items() if k not in ("products", "_order")}
                                             for row in sources], warnings=warnings,
                     retrieval=retrieval)

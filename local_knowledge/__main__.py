@@ -18,6 +18,7 @@ class Ollama:
     def __init__(self):
         self.port = int(os.getenv("OLLAMA_LOCAL_PORT", "11434"))
         self.timeout = int(os.getenv("KNOWLEDGE_TIMEOUT", "120"))
+        self.synthesis = os.getenv("KNOWLEDGE_SYNTHESIS", "1") == "1"
         self.context = int(os.getenv("KNOWLEDGE_CONTEXT", "8192"))
         self.model = os.getenv("KNOWLEDGE_MODEL", "qwen3.5:9b")
         self.embedding = os.getenv("KNOWLEDGE_EMBED", "qwen3-embedding:0.6b")
@@ -82,6 +83,18 @@ completed steps and stopping conditions. Prefer a concise descriptive fact over 
         schema = dict(type="object", additionalProperties=False, required=["outcome", "claims"],
                       properties=dict(outcome=dict(type="string", enum=["answer", "partial", "unknown", "conflict"]),
                                       claims=dict(type="array", items=dict(type="string", enum=list(data["evidence"])))))
+        if self.synthesis and not data.get("extractive"):
+            system = system.replace("Each selected excerpt will be displayed verbatim. Never write an answer or invent sources.",
+                                    "Never invent a source. Write one short sentence per selected ID.")
+            system += """
+Return wording, an array of the same length and order as claims. Each entry is a concise
+natural-language restatement of that one excerpt, in its language. Preserve subject, action,
+object, qualifiers, direction, negation, modality, versions, values and units exactly. Use
+plain imperatives for steps. No citations, markup, headings or numbering in wording.
+Order the direct answer first, then every necessary step. Keep model alternatives separate.
+Never include nearby administrative, reset or shutdown steps for a different task."""
+            schema["required"].append("wording")
+            schema["properties"]["wording"] = dict(type="array", items=dict(type="string"))
         messages = [dict(role="system", content=system),
                     dict(role="user", content=json.dumps(data, ensure_ascii=False))]
         model = self.local(self.model)
@@ -127,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             result = self.server.engine.ask(scope, data["documents"], data["language"],
                                             data["question"], data.get("history", []),
-                                            search=self.path == "/v1/search")
+                                            search=self.path == "/v1/search", extractive=data.get("extractive") is True)
         except (LookupError, ValueError, TypeError, AttributeError, RecursionError):
             return self.reply(400, {})
         self.reply(200, result)

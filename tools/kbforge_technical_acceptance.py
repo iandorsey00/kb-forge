@@ -76,6 +76,7 @@ def main(argv=None):
             try:
                 if args.ollama and engine is None:
                     provider = Ollama()
+                    provider.synthesis = False  # Preserve the original verbatim acceptance contract.
                     provider.local(provider.model)
                     provider.local(provider.embedding)
                     engine = Engine(provider, Path(directory) / "technical.sqlite3")

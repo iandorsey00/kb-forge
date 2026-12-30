@@ -113,7 +113,7 @@ def stops_for(rows, question, history):
     pairs = {}
     for row in rows:
         text = row["excerpt"]
-        if not (STOP.search(text) or SHUTDOWN.search(text)) or DIRECTIVE.search(text):
+        if not (STOP.search(text) or SHUTDOWN.search(text)):
             continue
         parts = sentences(text)
         for i, sentence in enumerate(parts):
@@ -140,7 +140,7 @@ def stops_for(rows, question, history):
                 if not (ESCALATE.search(step) or RECOVERY.search(step)):
                     break
                 quote += " " + step
-            if re.search(r"\[\d+\]", quote) or quote.endswith((",", "，", ":", "：", "...", "…")):
+            if DIRECTIVE.search(quote) or re.search(r"\[\d+\]", quote) or quote.endswith((",", "，", ":", "：", "...", "…")):
                 continue
             if quote not in pairs or row["status"] == "published":
                 pairs[quote] = (row, quote)

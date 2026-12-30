@@ -1,0 +1,106 @@
+"""Verify individual rewrites, then assemble a cited answer from authorized spans."""
+import re
+
+from .diagnostics import reject
+from .safety import WARNING
+from .topics import MODEL, NUMBERED
+
+# Rewrites are intentionally constrained. Retain token order, quantities,
+# polarity, proper names, versions and qualifiers. No bag-of-words entailment.
+ACTION = re.compile(r"^(?:Please )?(?:install|select|choose|enter|open|connect|plug|check|verify|set|run|"
+                    r"launch|press|use|enable|disable|start|pair|click|tap|confirm|switch|"
+                    r"安装|打开|输入|选择|连接|检查|请)", re.I)
+LOCKED = re.compile(r"\b(?:if|unless|while|when|before|after|except|never|only|without|not|"
+                    r"must|should|until|may|cannot|no|requires?|required|optional)\b|如果|仅|不|未|必须", re.I)
+VERBS = {"choose": "select", "verify": "check", "type": "enter", "launch": "open"}
+
+
+def canonical(text):
+    text = " ".join(text.split()).rstrip(".。")
+    text = text.removeprefix("Please ").removeprefix("请")
+    first, sep, rest = text.partition(" ")
+    if ACTION.match(text) and first.lower() in (*VERBS, *VERBS.values(), "install", "open", "connect", "use"):
+        first = VERBS.get(first.lower(), first.lower())
+    return first + sep + rest
+
+
+def supported(proposed, original):
+    if not isinstance(proposed, str) or not proposed or len(proposed) > 480:
+        return False
+    if re.search(r"[\[\]<>\r\n]", proposed):
+        return False
+    if proposed == original:
+        return True
+    if WARNING.search(original) or LOCKED.search(original) or LOCKED.search(proposed):
+        return False
+    # Active descriptions of a purpose can keep the subject and the
+    # infinitive without the manual's introductory wording.
+    purpose = re.fullmatch(r"The purpose of (.+?) is to (.+)\.", original)
+    if purpose and proposed == f"Use {purpose[1]} to {purpose[2]}.":
+        return True
+    if canonical(proposed) == canonical(original):
+        return True
+    # Preserve every character of the label, value, unit and variant.
+    if original.count("|") == 1:
+        label, value = map(str.strip, original.split("|"))
+        return proposed in (f"{label} is {value}.", f"{label}为{value}。")
+    # Remove a descriptive lead-in only for an explicit instruction.
+    if original.startswith("In order to ") and ", " in original:
+        goal, step = original[len("In order to "):].split(", ", 1)
+        return ACTION.match(step) and proposed == f"{step[0].upper()}{step[1:]} to {goal}"
+    return False
+
+
+def products(row):
+    names = [s for s in row.get("products", []) if isinstance(s, str) and s]
+    labels = names or NUMBERED.findall(row["title"]) or MODEL.findall(row["title"])
+    return tuple(dict.fromkeys(labels))
+
+
+def compose(pairs, rewrites, question, language, data, partial):
+    """Only server-owned structure, never model-supplied references or status."""
+    zh = language.startswith("zh")
+    sources, lines = [], []
+    seen = set()
+    qualified = False
+    steps = sum(bool(ACTION.match(q)) for _, q in pairs)
+    number = 0
+    scope = None
+    for row, original in pairs:
+        names = products(row)
+        key = (names, " ".join(original.split()).casefold())
+        if key in seen:
+            continue
+        seen.add(key)
+        proposed = rewrites.get((row["id"], row["url"], original))
+        if supported(proposed, original):
+            text = proposed
+            if data is not None:
+                data["verified_claims"] = data.get("verified_claims", 0) + 1
+        else:
+            text = original
+            if proposed is not None:
+                reject("unverified_rewrite")
+        if row not in sources:
+            sources.append(row)
+        if scope != names:
+            number = 0
+            scope = names
+            if names:
+                lines.append("、".join(names) if zh else " / ".join(names))
+                mentioned = question.casefold()
+                qualified |= not any(n.casefold() in mentioned or any(
+                    code.casefold() in mentioned for code in MODEL.findall(n)) for n in names)
+        prefix = ""
+        if row["status"] == "draft":
+            prefix = row["id"] + ("（未批准的草稿） " if zh else " (unapproved draft) ")
+        if steps > 1 and ACTION.match(original):
+            number += 1
+            prefix = f"{number}. " + prefix
+        lines.append(f"{prefix}{text} [{sources.index(row)+1}]")
+    if partial:
+        lines.append("其余事项无法从文档中确认。" if zh else
+                     "The documentation does not establish the remaining details.")
+    if qualified:
+        lines.append("您使用的是哪种型号？" if zh else "Which model are you using?")
+    return "\n".join(lines), sources

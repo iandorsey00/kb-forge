@@ -75,7 +75,7 @@ def request_answer(scope, source, values):
     key = os.environ[credential]
     request_start = perf_counter()
     data = dict(documents=snapshot(warnings), language=language, question=values["question"],
-                history=history)
+                history=history, extractive=values.get("style") == "extractive")
     extraction = perf_counter() - request_start
     route = "/v1/search" if values["mode"] == "search" else "/v1/chat"
     client = HTTPConnection("127.0.0.1", int(os.getenv("KNOWLEDGE_PORT", "8777")),

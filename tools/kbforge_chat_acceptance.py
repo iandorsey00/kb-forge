@@ -131,7 +131,7 @@ def evaluate(case, result):
 def run(case, port, timeout, token):
     start = perf_counter()
     fields = dict(question=case["question"], history=json.dumps(case.get("history", [])),
-                  language=case.get("language", "en-US"), mode="chat", _token=token)
+                  language=case.get("language", "en-US"), mode="chat", style="extractive", _token=token)
     data = json.loads(request(port, timeout, fields))
     elapsed = perf_counter() - start
     if not isinstance(data["sources"], list) or not isinstance(data["warnings"], list) or not isinstance(data["answer"], str):
