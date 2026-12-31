@@ -1,5 +1,7 @@
 # KB Forge Chat pilot
 
+See [Ask this article](chat-reader.md) for the off-by-default Step 101 review workspace and independent source comparison.
+
 See the [opt-in article-first pilot](chat-article.md) for the new pipeline, local summary controls and private benchmark.
 
 For a pilot update, mobile commands, [technical scale checks](chat-reliability.md#technical-collection-acceptance) and regression checks see [Chat reliability and acceptance](chat-reliability.md).
