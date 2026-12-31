@@ -1,0 +1,195 @@
+"""Structural support for scope questions and review conditions in a single edition.
+
+Return original spans, in document order. Neither a matching title nor a writer
+selection is sufficient to establish applicability or an authorization chain.
+"""
+import re
+from typing import NamedTuple
+
+from . import applicability as products
+from .synthesis import ACTION
+from .topics import terms
+
+
+SCOPE_QUESTION = re.compile(
+    r"\b(?:which|what)\s+(?:\w+\s+)?(?:products?|models?|variants?|devices?|units?|families)\b"
+    r"|\b(?:applicability|compatible with|compatibility of|appl(?:y|ies) to which)\b"
+    r"|(?:哪些|哪种|哪款|什么)(?:设备|产品|型号|机型)|适用范围|兼容性", re.I)
+SCOPE_WORDS = terms("which products models variants devices units families can use this procedure "
+                    "applies apply applicable applicability compatible compatibility supports instructions")
+POSITIVE = re.compile(
+    r"\b(?:applies (?:only )?to|(?:is |are )?compatible with|supports)\b|"
+    r"\b(?:supported|applicable|compatible) (?:models?|devices?|products?)\s*[:：]|"
+    r"适用于|兼容|支持|适用(?:产品|机型|型号)[:：]", re.I)
+PASSIVE = re.compile(r"(.+?)\s+(?:is|are) (?:supported|compatible|covered)$", re.I)
+SCOPE_HEADING = re.compile(r"(?:supported|compatible|applicable) (?:products|models|devices)"
+                           r"|compatibility|applicability|适用(?:产品|机型|型号|范围)|兼容性", re.I)
+EXAMPLE = re.compile(r"\b(?:test(?:s|ed|ing)?|example|trial|compar\w*|unlike)\b|测试|示例|比较|对比", re.I)
+
+
+def scope_subject(question):
+    # Remove question words before forming Chinese bigrams across the subject.
+    subject = re.sub(r"适用于?|兼容性?|支持|哪些|哪种|哪款|什么|设备|产品|型号|机型|"
+                     r"可以|使用|范围|此|这个|该|的|能", " ", question)
+    return terms(subject) - SCOPE_WORDS
+
+
+class Scope(NamedTuple):
+    positive: bool
+    negative: bool
+    mismatch: bool
+
+
+def applicability_text(span, edition):
+    """Bind explicit scope predicates to their objects, never to incidental codes."""
+    named = products.labels(edition)
+    declared = products.codes(" ".join(named))
+    context = terms(edition["title"] + " " + span["heading"]) | SCOPE_WORDS
+    positive = negative = mismatch = False
+    for part in re.split(r"[.!?。！？;；\n]", span["text"]):
+        # Keep "except B" in the display text without counting B as supported.
+        excluded = products.EXCEPT.search(part) or products.DENIED.search(part)
+        if excluded:
+            negative = True
+            part = part[:excluded.start()]
+        part = part.strip().casefold()
+        if not part or EXAMPLE.search(part):
+            continue
+        if match := POSITIVE.search(part):
+            if terms(part[:match.start()]) - context:
+                continue  # applicability of a different subject, e.g. an accessory
+            target = part[match.end():].strip()
+        elif match := PASSIVE.fullmatch(part):
+            target = match[1]
+        elif span["path"] and SCOPE_HEADING.fullmatch(span["path"][-1]) and part in named:
+            target = part
+        else:
+            continue
+        target = re.sub(r"^(?:the |models? |only |仅)", "", target)
+        label = any(target.startswith(n) and products.mentions(n, target) for n in named)
+        codes = products.requested(target, declared)
+        if not label and not codes:
+            continue
+        # A bare code may stand for the declared product. A different family
+        # with the very same code does not inherit that authorization.
+        bare = products.CODE.match(target)
+        if named and not label and not (bare and products.codes(bare[0]) & declared):
+            mismatch = True
+        if declared and codes - declared:
+            mismatch = True
+        positive = True
+    return Scope(positive, negative, mismatch)
+
+
+def scope_answer(question, edition, evidence, selected, facts):
+    """Return only scope clauses associated with the selected text or its subject."""
+    subject = scope_subject(question)
+    context = terms(" ".join([edition["title"], *edition["products"]]))
+    spans = list(evidence.values())
+    anchors = set()
+    for s in spans:
+        if not facts[s["key"]].positive:
+            continue
+        if subject - (context | terms(s["heading"] + " " + s["text"])):
+            continue
+        # A procedure selection can point back to its governing qualification.
+        # Do not rescue a completely unrelated selection in the same article.
+        for other in selected.values():
+            if s["anchor"] != other["anchor"] and s["anchor"] not in other["anchors"]:
+                continue
+            fact = facts[other["key"]]
+            step = other.get("lists") or ACTION.match(other["text"])
+            if fact.positive or fact.negative or (step and subject & terms(other["text"])):
+                anchors.add(s["anchor"])
+    if not anchors:
+        stated = any(f.positive for f in facts.values())
+        return [], "insufficient_subject_support" if stated else "missing_applicability"
+    if len(anchors) != 1:
+        return [], "ambiguous_dependency"
+    group = []
+    for s in spans:
+        fact = facts[s["key"]]
+        if s["anchor"] in anchors:
+            if fact.positive or fact.negative:
+                group.append(s)
+        elif fact.negative:
+            # Only an explicitly linked or subordinate restriction belongs
+            # with the scope. Never silently drop a separate exclusion.
+            linked = any(s["anchor"] in parent["refs"] for parent in spans if parent["anchor"] in anchors)
+            if fact.positive or not (linked or anchors.intersection(s["anchors"])):
+                return [], "ambiguous_dependency"
+            group.append(s)
+    return group, ""
+
+
+DECISION = re.compile(r"\b(?:repair|replacement|warranty|claim|rma|refund)\b|维修|更换|换货|保修|索赔", re.I)
+REVIEW = re.compile(r"\b(?:checks?|review|validation|approval|authorization|eligibility|criteria)\b|检查|审核|批准|授权", re.I)
+AUTHORITY = re.compile(r"\b(?:authori[sz]ed|reviewer|approval|human review)\b|授权|审核员|批准", re.I)
+CONDITION = re.compile(r"\b(?:if|when|unless|after|before|until|only)\b|如果|若|之后|之前|仅", re.I)
+
+
+def review_chain(question, edition, evidence, selected):
+    """Follow adjacent conditional references, never jump to another procedure."""
+    spans = list(evidence.values())
+    decision = {s.casefold() for s in DECISION.findall(question)}
+    controls = [s for s in spans if AUTHORITY.search(s["text"]) and
+                decision & {d.casefold() for d in DECISION.findall(s["text"])}]
+    if len(controls) != 1:
+        return [], "ambiguous_dependency" if controls else "incomplete_dependency"
+
+    def joined(a, b):
+        if b["anchor"] in a["refs"] or a["anchor"] in b["refs"]:
+            return True
+        if a["anchor"] != b["anchor"]:
+            return False
+        if a.get("lists") and b.get("lists") and a["lists"][0][0] == b["lists"][0][0]:
+            return True
+        # Bind a condition to the thing previously checked. Generic verbs,
+        # "if" or a shared article heading alone cannot connect two operations.
+        return bool(CONDITION.search(b["text"]) and
+                    (terms(a["text"]) & terms(b["text"])) - terms("only when send take then"))
+
+    first = last = spans.index(controls[0])
+    while first and joined(spans[first-1], spans[first]):
+        first -= 1
+    while last+1 < len(spans) and joined(spans[last], spans[last+1]):
+        last += 1
+    group = spans[first:last+1]
+    if any(s not in group for s in selected.values()):
+        return [], "incomplete_dependency"
+    # A consequence word shared by two unrelated subjects is not enough.
+    topic = terms(question) - terms("checks precede validation review approval eligibility "
+                                    "criteria prerequisites authorization " + " ".join(decision))
+    context = " ".join([edition["title"], *edition["products"],
+                        *(s["heading"] + " " + s["text"] for s in group)])
+    if edition["language"].startswith("zh"):
+        topic = terms(re.sub(r"更换|维修|审核|检查|需要|哪些|之前|保修|条件|什么|申请|批准|进行", " ", question))
+    if topic and not topic & terms(context):
+        return [], "insufficient_subject_support"
+    if re.search(r"\b(?:checks?|criteria|before|precede|prerequisites?)\b|检查|之前|条件", question, re.I):
+        if (first == last or CONDITION.match(group[0]["text"]) or
+                not any(CONDITION.search(s["text"]) for s in group)):
+            return [], "incomplete_dependency"
+    return group, ""
+
+
+def procedure_subject(question, heading):
+    """A whole procedure can be named once, above the numbered list."""
+    topic = terms(re.sub("如何|怎么|步骤|请问", " ", question)) - terms("steps procedure instructions")
+    return topic and topic <= terms(heading)
+
+
+def heading_answer(span, focus, question):
+    """Only use an inherited heading for a value, relationship or named list."""
+    heading = span["heading"]
+    if not heading:
+        return False
+    if span.get("lists"):
+        return procedure_subject(question, heading)
+    subject = focus - terms("value setting set")
+    if not subject or not subject <= terms(heading):
+        return False
+    return (span["kind"] == "table" or
+            re.fullmatch(r"(?:on|off|enabled|disabled|auto|manual|开启|关闭|自动|手动|"
+                         r"[±+-]?\d+(?:\.\d+)?\s*[\w°%/]+)[.。]?", span["text"], re.I) or
+            re.match(r"it\b|它|用于|负责|传输|发送|接收", span["text"], re.I))

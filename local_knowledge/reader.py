@@ -4,7 +4,7 @@ import json
 import re
 from time import perf_counter
 
-from . import preflight
+from . import preflight, relevance
 from .diagnostics import Cancelled, elapsed
 from .safety import DIRECTIVE
 from .summaries import SECRET
@@ -64,7 +64,13 @@ def documented_function(span, focus):
     if span["kind"] not in ("paragraph", "pdf", "table"):
         return False
     for sentence in re.split(r"(?<=[.!?。！？])\s*", span["text"]):
+        # An explicit pronoun may inherit its subject from the heading path.
+        # A setting, color or installation imperative is still not a function.
         if not focus.intersection(terms(sentence)):
+            if (focus and focus <= terms(span["heading"]) and re.match(
+                    r"(?:it (?:is used to|is designed to|[a-z]{3,}s)\s|(?:它|该部件)?(?:用于|负责|传输|发送|接收))",
+                    sentence, re.I) and not re.search(r"\b(?:both|together|combined)\b|同时|共同|组合", sentence, re.I)):
+                return True
             continue
         if re.search(r"\b(?:both|together|combination|pair of)\b|同时|共同|组合", sentence, re.I):
             continue
@@ -307,6 +313,9 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
            [s["heading"] + " " + s["text"] for s in chosen]):
         return finish("unknown", "untrusted_input")
     evidence = {f"s{i}": dict(s, key=f"s{i}") for i, s in enumerate(chosen, 1)}
+    qualifications = {k: relevance.applicability_text(s, edition) for k, s in evidence.items()}
+    if any(f.mismatch for f in qualifications.values()):
+        return finish("ambiguous", "incompatible_scope")
     audit["spans"] = list(evidence.values())
     stats["evidence_keys"] = len(evidence)
     data = dict(question=question, history=history, language=language, title=edition["title"],
@@ -361,6 +370,42 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
         audit["verified_keys"] = list(rewrites)
     if outcome not in ("answer", "procedure"):
         return finish(outcome)
+
+    def present(group, sequence, rewrites):
+        if any("external_reference" in s["issues"] or "illustration" in s["issues"] for s in group):
+            return finish("incomplete", "incomplete_dependency")
+        if not direct:
+            audit["restored_keys"] = []
+            exact = {c["key"] for c in response["claims"] if isinstance(c, dict)
+                     and set(c) == {"key", "text"} and isinstance(c["key"], str)
+                     and c["key"] in selected and c["text"] == selected[c["key"]]["text"]}
+        for span in group:
+            key = span["key"]
+            if not direct and key not in exact and (sequence or key not in rewrites):
+                audit["restored_keys"].append(key)
+                stats["recovered"] += 1
+                stats["restored_steps"] += int(span["kind"] == "item")
+            cite(dict(edition, **span), span["text"], None if sequence else rewrites.get(key))
+            if span.get("lists"):
+                trail = span["lists"]
+                _, n, ordered = trail[-1]
+                claims[-1]["prefix"] = "  " * (len(trail)-1) + (f"{n}. " if ordered else "• ")
+        return finish("procedure" if sequence else "explanation" if any(
+            c["kind"] == "generated" for c in claims) else "documentary")
+
+    # Evaluate scope and controlling conditions before judging a sentence in
+    # isolation. Only the original wording of those groups can be displayed.
+    if relevance.SCOPE_QUESTION.search(question):
+        group, issue = relevance.scope_answer(question, edition, evidence, selected, qualifications)
+        if issue:
+            return finish("ambiguous" if issue == "ambiguous_dependency" else "unknown", issue)
+        return present(group, False, {})
+    if relevance.DECISION.search(question) and relevance.REVIEW.search(question):
+        group, issue = relevance.review_chain(question, edition, evidence, selected)
+        if issue:
+            return finish("incomplete", issue)
+        return present(group, any(s.get("lists") for s in group), {})
+
     focus = terms(question) or terms(" ".join(history[-1:]))
     if history and re.search(r"\b(?:it|that|those|next|them)\b|接着|然后|它", question, re.I):
         focus |= terms(history[-1])
@@ -370,16 +415,18 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
     relevant_lists = {s["lists"][0][0] for s in lists if focus & terms(s["text"])}
 
     def related(s):
-        return bool(focus & terms(s["text"] + " " + s["heading"]) or
-                    s.get("lists") and s["lists"][0][0] in relevant_lists)
+        return bool(focus & terms(s["text"]) or
+                    s.get("lists") and s["lists"][0][0] in relevant_lists or
+                    relevance.heading_answer(s, focus, question))
 
     if not any(related(s) for s in selected.values()) and not (
-            (actions or zh) and focus & terms(edition["title"] + " " + section)):
-        return finish("unknown")
+            actions and lists and any(s.get("lists") and not s["path"] for s in selected.values())
+            and relevance.procedure_subject(question, edition["title"])):
+        return finish("unknown", "insufficient_subject_support")
     if FUNCTION.search(question):
         candidates = {k: s for k, s in evidence.items() if documented_function(s, focus)}
         if not candidates:
-            return finish("unknown")
+            return finish("unknown", "insufficient_attribute_support")
         if not candidates.keys() & selected.keys():
             if len(candidates) != 1:
                 return finish("ambiguous")
@@ -392,7 +439,7 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
                           question, re.I)
     if attribute and (wanted := terms(attribute[1].lower().removesuffix("s"))) and not any(
             wanted & terms(s["heading"] + " " + s["text"]) for s in selected.values()):
-        return finish("unknown")
+        return finish("unknown", "insufficient_attribute_support")
     sequence = outcome == "procedure" or bool(
         lists and (actions or any(s.get("lists") for s in selected.values())))
     # Keep dependent units intact. Only a self-contained paragraph can stand alone.
@@ -426,8 +473,6 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
         group = [s for s in group if s["key"] in selected or DEPENDENCY.search(s["text"])]
     if sequence or any(s["refs"] for s in group) or any(s["kind"] == "pdf" for s in group):
         group = list(evidence.values())
-    if any("external_reference" in s["issues"] or "illustration" in s["issues"] for s in group):
-        return finish("incomplete")
     if len(group) > 1 and not sequence and not actions and not any(
             s["kind"] != "paragraph" or DEPENDENCY.search(s["text"]) or "[" in s["text"] for s in group):
         group = [s for s in group if s["key"] in selected and related(s)]
@@ -435,21 +480,4 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
         return finish("unknown")
     if not sequence and any(s.get("lists") for s in group):
         return finish("ambiguous")
-    if not direct:
-        audit["restored_keys"] = []
-        exact = {c["key"] for c in response["claims"] if isinstance(c, dict)
-                 and set(c) == {"key", "text"} and isinstance(c["key"], str)
-                 and c["key"] in selected and c["text"] == selected[c["key"]]["text"]}
-    for span in group:
-        key = span["key"]
-        if not direct and key not in exact and (sequence or key not in rewrites):
-            audit["restored_keys"].append(key)
-            stats["recovered"] += 1
-            stats["restored_steps"] += int(span["kind"] == "item")
-        cite(dict(edition, **span), span["text"], None if sequence else rewrites.get(key))
-        if span.get("lists"):
-            trail = span["lists"]
-            _, n, ordered = trail[-1]
-            claims[-1]["prefix"] = "  " * (len(trail)-1) + (f"{n}. " if ordered else "• ")
-    return finish("procedure" if sequence else "explanation" if any(
-        c["kind"] == "generated" for c in claims) else "documentary")
+    return present(group, sequence, rewrites)
