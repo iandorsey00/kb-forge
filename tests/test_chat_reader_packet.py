@@ -35,8 +35,8 @@ class ReaderPacketTest(TestCase):
         self.document = dict(article("K", "Encoder · 编码器", ("Sensor", TEXT)),
                              products=[], spans=[span], url="/manual/K")
 
-    def ask(self, **options):
-        return read(self.provider, [self.document], self.document, "What does the encoder do?", **options)
+    def ask(self, question="What does the encoder do?", **options):
+        return read(self.provider, [self.document], self.document, question, **options)
 
     def submit(self, response, **options):
         with patch.object(self.provider, "call", side_effect=[{}, response]) as calls:
@@ -134,6 +134,30 @@ class ReaderPacketTest(TestCase):
         with patch.object(self.provider, "call", return_value={"remote_model": "blocked"}) as calls:
             metrics = self.ask()["retrieval"]
         self.assertEqual((calls.call_count, metrics["generation_calls"], metrics["request_bytes"]), (1, 0, 0))
+
+    def test_legitimate_limitations_remain_unanswered(self):
+        for outcome in ("unknown", "ambiguous", "conflict"):
+            with self.subTest(outcome=outcome):
+                result = self.submit(envelope(json.dumps(dict(outcome=outcome, claims=[]))))
+                metrics = result["retrieval"]
+                self.assertEqual((result["classification"], metrics["returned_outcome"]), (outcome, outcome))
+                self.assertFalse(result["claims"] or result["sources"] or metrics["outcome_claim_conflict"])
+                self.assertFalse(metrics["rejected"] or metrics["recovered"] or metrics.get("response_issue"))
+
+    def test_procedure_reference_selects_the_sequence_without_a_rewrite(self):
+        steps = ["Unplug the encoder.", "Fit the calibration plug.", "Check the lamp."]
+        self.document["sections"][0]["text"] = "\n".join(steps)
+        span, = self.document["spans"]
+        self.document["spans"] = [
+            dict(span, kind="item", text=step, location=f"sensor:{i}", lists=[(1, i, True)])
+            for i, step in enumerate(steps, 1)]
+        proposal = dict(outcome="procedure", claims=[dict(key="s2", text="")])
+        result = self.submit(envelope(json.dumps(proposal)), question="Which actions calibrate the encoder?")
+        metrics = result["retrieval"]
+        self.assertEqual(result["classification"], "procedure")
+        self.assertEqual([c["text"] for c in result["claims"]], steps)
+        self.assertEqual((metrics["selections"], metrics["populated_claims"], metrics["verified_claims"]), (1, 0, 0))
+        self.assertEqual(metrics["restored_steps"], len(steps))
 
     def test_complete_response_with_unparseable_json(self):
         for text in ("", "{", '{"outcome":"unknown","outcome":"answer","claims":[]}', '"\\ud800"'):
