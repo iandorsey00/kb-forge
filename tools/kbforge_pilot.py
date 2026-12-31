@@ -15,6 +15,7 @@ import secrets
 from statistics import mean, median
 import subprocess
 import sys
+import unicodedata
 from time import monotonic, sleep, time
 from uuid import uuid4
 
@@ -33,6 +34,7 @@ OUTCOMES = {"PASS", "FAIL", "ABSTAIN", "REVIEW", "ERROR", "SKIPPED", "CANCELED"}
 DEFAULT_ROOT = Path(os.getenv("LOCALAPPDATA", Path.home())) / "KBForgeChatPilot" / "runs"
 TIMINGS = ("original_ms", "validation_ms", "process_cpu_ms", "reauthorization_ms", "coverage_ms", "recovery_ms", "expansion_ms", "selection_ms", "total_ms", "retrieval_ms", "semantic_ms", "extraction_ms", "revalidation_ms", "generation_ms", "preparation_ms")
 COUNTS = ("service_version", "available", "omitted", "selections", "exact", "reader_version", "output_budget", "summary_calls", "reconciliations", "proposed", "accepted", "recovered", "request_bytes", "observed_calls",
+          "schema_version", "packet_bytes", "populated_claims", "invalid_structure", "invalid_reference", "unsupported_rewrite", "selected_evidence",
           "original_selection_count", "complementary_considered", "complementary_accepted",
           "complementary_restored", "proposal_count", "parsed_claims", "invalid_claims",
           "selection_prompt_eval_count", "selection_eval_count", "eligible_articles", "product_boosts", "product_penalties", "product_exclusions", "primary_rank",
@@ -52,12 +54,12 @@ def revision():
         return "unknown"
 
 
-def save(path, value):
+def write_utf8(path, text):
     """Use same-volume replace so an SSH interruption cannot truncate a result."""
     temp = path.with_name(uuid4().hex + ".tmp")
     try:
         with temp.open("x", encoding="utf-8") as stream:
-            json.dump(value, stream, ensure_ascii=False)
+            stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
         for attempt in range(6):
@@ -70,6 +72,10 @@ def save(path, value):
                 sleep(.05)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def save(path, value):
+    write_utf8(path, json.dumps(value, ensure_ascii=False))
 
 
 @contextmanager
@@ -105,7 +111,8 @@ def config(args):
                        support_cases.questions() if args.suite == "support" else questions())
     if not set(args.case or []) <= set(names):
         raise ValueError()
-    return dict(private_cases=private, view=args.view, timeout=args.timeout, trace=args.trace, continue_on_case_error=args.continue_on_case_error,
+    return dict(private_cases=private, view=args.view, timeout=args.timeout, trace=args.trace,
+                capture_proposals=args.capture_proposals, continue_on_case_error=args.continue_on_case_error,
                 pipeline=args.pipeline or ("article" if args.suite=="article" else "legacy"),
                 style=args.style, expand=args.expand, suite=args.suite, deterministic=args.deterministic, terms=terms, commit=revision(), python=sys.version.split()[0], workspace=args.workspace,
                 brand=args.brand or "Oriole", cases=args.case or list(names), repeat=args.repeat,
@@ -120,7 +127,11 @@ def operation(folder, settings):
         if settings["workspace"]:
             return reader_trial.workspace(settings["workspace"], settings["timeout"], settings["view"])
         provider = reader_trial.Imprecise() if settings["deterministic"] else Ollama()
-        return reader_trial.direct(folder, provider, settings["view"])
+        if not settings["deterministic"] and settings["view"] == "assist":
+            lock = folder / "writer.json"
+            provider = reader_trial.PinnedWriter(provider, json.loads(lock.read_bytes()) if lock.exists() else None)
+        return reader_trial.direct(folder, provider, settings["view"],
+                                   capture_proposals=settings.get("capture_proposals", False))
 
     if settings["workspace"]:
         port = settings["workspace"]
@@ -206,6 +217,34 @@ def entries(folder):
 
 TERMINAL = {"complete", "failed", "interrupted", "canceled"}
 UNFINISHED = {"ERROR", "CANCELED", "SKIPPED"}
+RESPONSE_ERRORS = {"malformed_json", "empty_text", "invalid_structure", "malformed_claim",
+                   "invalid_reference", "outcome_claim_conflict", "empty_claims"}
+INTEGRITY_ERRORS = {"contract", "edition", "authored_metadata", "access", "original", "original_coverage",
+                    "non_reader_call", "writer_calls", "wrong_view", "assistance", "authorization",
+                    "citation_scope", "safety_scope"}
+READER_CODES = {
+    "returned_outcome": {"answer", "procedure", "unknown", "conflict", "ambiguous", "invalid"},
+    "completion_reason": {"stop", "length", "load", "unload", "other", "unspecified", "simulated"},
+    "response_issue": RESPONSE_ERRORS | {"truncated", "incomplete_response", "provider_failure", "model_mismatch"},
+    "relevance": {"accepted", "rejected", "not_evaluated"},
+    "relevance_reason": {"insufficient_subject_support", "insufficient_attribute_support", "missing_applicability",
+                         "incompatible_scope", "incomplete_dependency", "conflicting_evidence", "ambiguous_scope",
+                         "ambiguous_dependency", "untrusted_input", "context_limit", "preflight_withheld"},
+    "fallback": {"documentary_recovery"}
+}
+
+
+def recoverable(row, settings):
+    if not settings.get("continue_on_case_error") or settings["workspace"]:
+        return False
+    data = row.get("result", {}).get("retrieval", {})
+    if not data.get("response_completed"):
+        return False
+    if settings.get("suite") == "reader":
+        return (settings["view"] == "assist" and row["reasons"] == ["invalid_generation"]
+                and data.get("generation_calls") == 1 and data.get("response_issue") in RESPONSE_ERRORS)
+    return data.get("response_issue") in {"empty_text", "empty_array", "empty_object", "empty_claims",
+                                         "malformed_json", "invalid_structure", "invalid_reference"}
 
 
 def clock(seconds):
@@ -221,7 +260,10 @@ def status(folder):
     if state["stage"] not in TERMINAL | {"ready"}:
         try:
             with exclusive(folder):
-                state["stage"] = "interrupted"
+                # The worker can finish between the first read and the lock.
+                state = json.loads((folder / "state.json").read_bytes())
+                if state["stage"] not in TERMINAL | {"ready"}:
+                    state.update(stage="interrupted", exit_code=2)
         except RuntimeError:
             pass
     now = time()
@@ -236,10 +278,13 @@ def status(folder):
 
 
 def compact(value):
-    return (f"{value['id']} {value['stage']} {value.get('current','')} "
-            f"completed={value['completed']}/{value['total']} {value.get('counts', {})} "
+    counts = value.get("counts", {})
+    if value.get("suite") == "reader":
+        counts = {**dict.fromkeys(("PASS", "FAIL", "ERROR", "SKIPPED", "REVIEW"), 0), **counts}
+    return (f"{value['id']} {value.get('suite','')} {value['stage']} {value.get('current','')} "
+            f"completed={value['completed']}/{value['total']} {counts} "
             f"elapsed={value['elapsed']} idle={value['idle']} heartbeat={value['heartbeat_age']} "
-            f"ETA={value['remaining']} {value.get('failure', '')}")
+            f"ETA={value['remaining']} exit={value.get('exit_code','-')} {value.get('failure', '')}")
 
 
 class StopRun(Exception):
@@ -308,7 +353,9 @@ def run(folder, progress, attempt):
                   support_cases.questions(**settings["terms"]) if suite == "support" else questions(settings["brand"]))
         old = {row["index"]: row for row in entries(folder)}
         finished = {i: r["status"] for i, r in old.items() if r["status"] not in UNFINISHED}
-        state = dict(id=folder.name, started=time(), total=len(cases), completed=len(finished),
+        statuses = {i: row["status"] for i, row in old.items()}
+        state = dict(id=folder.name, suite=suite, started=time(), total=len(cases), completed=len(finished),
+                     evaluation_complete=False,
                      prior=len(finished), attempted=len(old), attempt=attempt, acknowledged=True)
         workspace = settings["workspace"]
         archive = folder / f"attempt-{attempt}"
@@ -316,14 +363,13 @@ def run(folder, progress, attempt):
         cancel = archive / "cancel"
 
         def checkpoint(stage, **fields):
-            counts = Counter(finished.values())
-            if stage == "canceled":
-                counts["CANCELED"] += 1
-            elif fields.get("failure"):
-                counts["ERROR"] += 1
+            counts = Counter(statuses.values())
+            if suite == "reader" and len(statuses) < len(cases):
+                counts["SKIPPED"] += len(cases) - len(statuses)
             state.update(stage=stage, progress_at=time(), heartbeat_at=time(), counts=counts, **fields)
-            save(folder / "state.json", state)
             save(archive / "state.json", state)
+            # Publish terminal status only after all attempt files are durable.
+            save(folder / "state.json", state)
 
         def heartbeat():
             state.update(heartbeat_at=time())
@@ -335,9 +381,10 @@ def run(folder, progress, attempt):
         temperatures = set()
         snapshots = {}
         if suite == "reader":
-            for i in finished:
-                result = old[i]["result"]
-                snapshots[result["edition"]["language"]] = result["trace"]["snapshot"]
+            for row in old.values():
+                if "trial" in row:
+                    result = row["result"]
+                    snapshots[result["edition"]["language"]] = result["trace"]["snapshot"]
 
         def invoke():
             nonlocal send
@@ -366,6 +413,11 @@ def run(folder, progress, attempt):
                         if snapshots.setdefault(lang, snapshot) != snapshot:
                             raise RuntimeError("changed_snapshot")
                         row["status"], row["reasons"] = benchmark.reader(case, result, settings["view"], bool(private))
+                        if INTEGRITY_ERRORS.intersection(row["reasons"]):
+                            raise RuntimeError("integrity")
+                        digest = result["trace"].get("writer_digest")
+                        if digest and not workspace and not (folder / "writer.json").exists():
+                            save(folder / "writer.json", digest)
                         row["trial"] = sha256(json.dumps([payload, result["trace"]["snapshot"]],
                                                             sort_keys=True).encode()).hexdigest()
                         row["temperature"] = "repeat" if lang in temperatures else "first"
@@ -391,20 +443,17 @@ def run(folder, progress, attempt):
                     row.update(status="CANCELED", reasons=["cancel_requested"], ms=round(1000 * (monotonic()-start), 1))
                 except (ValueError, OSError, KeyError, TypeError, RuntimeError, HTTPException) as exc:
                     reason = ("timeout" if isinstance(exc, TimeoutError) else
-                              str(exc) if re.fullmatch(r"HTTP [0-9]{3}|contract|scope|evaluation_key|secret_echo|changed_snapshot", str(exc))
+                              str(exc) if re.fullmatch(r"HTTP [0-9]{3}|contract|scope|evaluation_key|secret_echo|changed_snapshot|model_mismatch|edition|stale", str(exc))
                               else "request_failed")
-                    row.update(status="ERROR", reasons=[reason], ms=round(1000 * (monotonic()-start), 1))
+                    row.update(status="ERROR", reasons=row.get("reasons") or [reason], ms=round(1000 * (monotonic()-start), 1))
                 save(archive / f"case-{i:06}.json", row)
                 save(folder / f"case-{i:06}.json", row)
+                statuses[i] = row["status"]
                 if row["status"] == "CANCELED":
                     checkpoint("canceled", finished=time(), exit_code=2)
                     return 2
                 if row["status"] == "ERROR":
-                    metrics = row.get("result", {}).get("retrieval", {})
-                    if not (settings.get("continue_on_case_error") and not workspace
-                            and metrics.get("response_completed") and metrics.get("response_issue") in
-                            {"empty_text", "empty_array", "empty_object", "empty_claims",
-                             "malformed_json", "invalid_structure", "invalid_reference"}):
+                    if not recoverable(row, settings):
                         checkpoint("failed" if suite == "reader" else "interrupted",
                                    failure=row["reasons"][0], finished=time(), exit_code=2)
                         return 2
@@ -414,7 +463,8 @@ def run(folder, progress, attempt):
                 if progress:
                     print(f"{folder.name} {state['attempted']}/{len(cases)} {name} {row['status']} {row['ms']} ms", flush=True)
             code = outcome(entries(folder))
-            checkpoint("failed" if code in (1, 2) else "complete", finished=time(), exit_code=code)
+            checkpoint("failed" if code in (1, 2) else "complete", finished=time(), exit_code=code,
+                       evaluation_complete=True)
             return code
         except BaseException:
             checkpoint("interrupted", finished=time(), exit_code=2, failure="worker_interrupted")
@@ -432,6 +482,25 @@ def outcome(rows):
 
 def safe_metrics(data):
     output = {k: data[k] for k in COUNTS + TIMINGS if isinstance(data.get(k), (int, float))}
+    if data.get("path") == "reader":
+        # Preserve only known reason categories. Never relay arbitrary model strings.
+        output.update(path="reader", pipeline="reader")
+        for k, allowed in READER_CODES.items():
+            if isinstance(data.get(k), str) and data[k] in allowed:
+                output[k] = data[k]
+        for k in ("generation_attempted", "generation_completed", "response_completed", "context_limited",
+                  "outcome_claim_conflict"):
+            if k in data:
+                output[k] = bool(data[k])
+        for k, pattern in (("prompt_version", r"edition-\d+"), ("generation_model", r"[\w.-]+(?::[\w.-]+)?")):
+            if isinstance(data.get(k), str) and re.fullmatch(pattern, data[k]):
+                output[k] = data[k]
+        approved = RESPONSE_ERRORS | {"unsupported_rewrite", "unsupported", "malformed", "key"}
+        output["rejection_reasons"] = {k: v for k, v in data.get("rejection_reasons", {}).items()
+                                        if k in approved and isinstance(v, int)}
+        if isinstance(data.get("rejected"), int):
+            output["rejected"] = data["rejected"]
+        return output
     for key in ("requested_categories", "primary_categories", "uncovered_categories", "complementary_categories"):
         if key in data:
             output[key] = [v for v in data[key] if v in ("hardware", "software", "prerequisite",
@@ -469,23 +538,26 @@ def reader_latency(results):
         metrics = row["metrics"]
         kind = row.get("classification")
         if status in {"FAIL", "ERROR", "CANCELED"}:
-            group = "failure"
+            group = (kind if kind in ("invalid_generation", "provider_failure") else
+                     "unnecessary_abstention" if "unnecessary_abstention" in row["reasons"] else "failure")
         elif kind in ("source", "safety_stop"):
             group = kind
         elif kind in ("unknown", "ambiguous", "conflict", "incomplete"):
             group = "withheld"
-        elif metrics.get("recovered"):
-            group = "recovered"
-        elif metrics.get("verified_claims"):
-            group = "generated"
         else:
-            group = "documentary"
-        key = row.get("temperature", "unknown") + "_" + group
-        sample = groups.setdefault(key, {})
-        sample.setdefault("elapsed_ms", []).append(row["ms"])
-        for k in TIMINGS + ("prompt_eval_count", "eval_count", "request_bytes"):
-            if k in metrics:
-                sample.setdefault(k, []).append(metrics[k])
+            group = "generated" if metrics.get("verified_claims") else kind
+        labels = [group]
+        if status in ("PASS", "REVIEW") and kind in ("procedure", "documentary", "explanation"):
+            labels.append("writer" if metrics.get("generation_calls") else "no_writer")
+            if metrics.get("recovered"):
+                labels.append("recovered")
+        for label in labels:
+            key = row.get("temperature", "unknown") + "_" + label
+            sample = groups.setdefault(key, {})
+            sample.setdefault("elapsed_ms", []).append(row["ms"])
+            for k in TIMINGS + ("prompt_eval_count", "eval_count", "request_bytes"):
+                if k in metrics and (metrics.get("generation_calls") or k not in ("generation_ms", "request_bytes")):
+                    sample.setdefault(k, []).append(metrics[k])
     return {group: {k: distribution(v) for k, v in s.items()} for group, s in groups.items()}
 
 
@@ -512,6 +584,12 @@ def comparison(path):
         if answer:
             item["answers"].append(answer)
     return previous
+
+
+def safe_display(text):
+    """Escape terminal controls and direction overrides, preserving real Unicode."""
+    return "".join(json.dumps(c)[1:-1] if unicodedata.category(c) in {"Cc", "Cf", "Cs"} else c
+                   for c in text)
 
 
 def report(folder, args):
@@ -582,12 +660,33 @@ def report(folder, args):
     if suite == "reader":
         stages = {}
         latency = reader_latency(results)
-        extra = dict(view=settings["view"], semantic="REVIEW", stage=status(folder)["stage"])
+        state = status(folder)
+        extra = dict(view=settings["view"], semantic="REVIEW", stage=state["stage"],
+                     evaluation_complete=state.get("evaluation_complete"), exit_code=state.get("exit_code"))
+    details = dict(**extra, id=folder.name, warm_stages_ms=stages, commit=settings["commit"], python=settings["python"],
+                   latency_ms=latency, attempted=attempted, completed=completed,
+                   mode=mode, suite=suite, retrieval=ranking, outcomes=counts, results=results)
+    if args.utf8_report:
+        if args.json or args.private:
+            name = "private.json" if args.private else "summary.json"
+            write_utf8(folder / name, safe_display(json.dumps(details, ensure_ascii=False)) + "\n")
+        else:
+            name = "summary.txt"
+            lines = [compact(status(folder)), f"{settings['commit'][:12]} {mode} {extra.get('view', '')} {dict(counts)}"]
+            if suite == "reader":
+                counters = Counter()
+                for r in results:
+                    d = r.get("metrics", {})
+                    for key in ("generation_calls", "invalid_reference", "outcome_claim_conflict",
+                                "unsupported_rewrite", "exact", "verified_claims", "recovered", "reconciliations"):
+                        counters[key] += d.get(key, 0)
+                lines.append(" ".join(f"{k}={v}" for k, v in counters.items()))
+            write_utf8(folder / name, "\n".join(safe_display(line) for line in lines) + "\n")
+        # A private file never echoes private material to the terminal.
+        print(json.dumps({"id": folder.name, "saved": name}))
+        return outcome(results)
     if args.json or args.private:
-        print(json.dumps(dict(**extra, id=folder.name, warm_stages_ms=stages, commit=settings["commit"], python=settings["python"],
-                              latency_ms=latency, attempted=attempted, completed=completed,
-                              mode=mode, suite=suite, retrieval=ranking,
-                              outcomes=counts, results=results)))
+        print(json.dumps(details))
     else:
         print(folder.name, settings["commit"][:12], mode, suite, dict(counts), f"attempted={attempted} completed={completed}")
         if ranking:
@@ -635,6 +734,10 @@ def main(argv=None):
     parser.add_argument("--expand", action="store_true")
     parser.add_argument("--continue-on-case-error", action="store_true",
                         help="Continue direct benchmarks after rejected model responses")
+    parser.add_argument("--capture-proposals", action="store_true",
+                        help="Save parsed proposals in direct fictional reader assist runs only")
+    parser.add_argument("--utf8-report", action="store_true",
+                        help="Write results in the run folder as summary.txt, summary.json or private.json")
     parser.add_argument("--trace", action="store_true")
     parser.add_argument("--benchmark", type=Path)
     parser.add_argument("--control", choices=("start","status","inspect","pause","cancel","resume","retry"), default="status")
@@ -647,6 +750,11 @@ def main(argv=None):
     parser.add_argument("--private", action="store_true")
     parser.add_argument("--compare", type=Path)
     args = parser.parse_args(argv)
+    if args.capture_proposals and (args.action != "start" or args.suite != "reader" or args.view != "assist"
+                                   or args.workspace or args.benchmark):
+        parser.error("--capture-proposals requires a direct fictional reader assist run.")
+    if args.utf8_report and args.action != "results":
+        parser.error("Use --utf8-report with saved results only.")
     if args.watch and (args.action != "status" or args.json):
         parser.error("--watch is for text status output only")
     if args.action == "resume" and (args.workspace or args.ollama or args.deterministic

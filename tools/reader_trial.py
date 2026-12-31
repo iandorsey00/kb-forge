@@ -80,7 +80,41 @@ def workspace(port, timeout, view):
     return send
 
 
-def direct(folder, provider, view):
+class PinnedWriter:
+    """Check the installed tag only around a real fictional writer request."""
+
+    def __init__(self, provider, digest):
+        self.provider = provider
+        self.model, self.context = provider.model, provider.context
+        self.digest = digest
+        self.changed = False
+
+    def check(self):
+        try:
+            identity = self.provider.identity(self.model)
+        except (ValueError, LookupError, TypeError) as exc:
+            raise OSError("Model identity unavailable") from exc
+        current = sha256(identity.encode()).hexdigest()
+        if self.digest is None:
+            self.digest = current
+        if self.digest != current:
+            self.changed = True
+            raise OSError("Model changed")
+
+    def read_packet(self, packet, stats):
+        try:
+            self.check()
+        except Exception:
+            # No generation POST was attempted if the tag precheck failed.
+            stats.update(generation_calls=0, request_bytes=0)
+            raise
+        try:
+            return self.provider.read_packet(packet, stats)
+        finally:
+            self.check()
+
+
+def direct(folder, provider, view, *, capture_proposals=False):
     from kbforge.chat_feed import review
     from kbforge.publishing import branded_article, article_url
     from kbforge.repository import load_article
@@ -120,12 +154,18 @@ def direct(folder, provider, view):
         extraction_ms = (perf_counter()-extracting)*1000
         before = getattr(provider, "calls", 0)
         result = read(provider, docs, document, case["question"], case["history"],
-                      view=view, section=case["section"], trace=True, cancelled=cancel.get() or (lambda: False))
+                      view=view, section=case["section"], trace=True, capture_proposals=capture_proposals,
+                      cancelled=cancel.get() or (lambda: False))
         check = perf_counter()
         if fingerprint(lang) != snapshot:
             raise ValueError("stale")
         revalidation = (perf_counter()-check)*1000
         trace = result.setdefault("trace", {})
+        if isinstance(provider, PinnedWriter):
+            if provider.changed:
+                raise RuntimeError("model_mismatch")
+            if provider.digest:
+                trace["writer_digest"] = provider.digest
         trace.update(original_html=html,
                      snapshot=snapshot,
                      feed=document["sections"])
