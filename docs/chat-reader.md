@@ -2,6 +2,7 @@
 
 **Internal experiment, disabled by default.** The unit of evaluation is a technician's next decision with one deliberately chosen edition. Ordinary Chat keeps the legacy default. The article pipeline remains an experimental control. Nothing in this change selects a new primary document, edits an article, approves work or deploys a model.
 
+- [Step 101G reader changes and Step 101H Windows verification](chat-reader-101h.md)
 - [Technician workflow and browser evidence](chat-reader-ui.md)
 - [Safety, applicability and baseline reproductions](chat-safety.md)
 - [Single-line pilot commands, report schema and independent evaluation](chat-reader-pilot.md)
@@ -57,6 +58,8 @@ The workspace sends UTF-8 JSON to `127.0.0.1:$KNOWLEDGE_PORT/v1/reader` with the
 ### Reading and recovery
 
 Full short editions are available without matching heading names. A unique section includes descendants, introductory and parent material, identified qualifications, neighboring prose and internal references. Missing dependencies, damaged text, uncertain tables, OCR and context overflow can withhold the entire sequence. The request size uses serialized UTF-8 bytes including schema and messages as a conservative upper estimate for byte-fallback tokenization, with 512 tokens of template allowance and 768 reserved for output. This can reject text that would fit. It is not an exact tokenizer. Ollama token counts are recorded when supplied. A length stop is invalid.
+
+The reader now uses the outcome-first experimental B prompt (`edition-2`). A model limitation with claims is rejected. An applicability question can combine a named subject in an article title or heading with explicit product qualifications. A review question can follow neighboring checks through their shared conditional references or a local link to a controlling human decision. These paths quote the documentary group in order. Missing or incompatible scope and disconnected checks can withhold the answer.
 
 Simple sequences can use zero inference. Otherwise one structured proposal selects keys and can explain the evidence. The service checks each rewrite using the existing narrow, order-preserving support rules. It accepts a limited set of transformations, records exact copies separately, rejects invented changes and can restore intact evidence in document order. An accepted key alone never authenticates new prose. Invalid output and provider failure remain distinct. A valid transaction can still be unhelpful.
 
