@@ -79,6 +79,16 @@ class EmergencyTest(TestCase):
             self.assertFalse(check(docs, self.pin, q, [danger, "What now?", clear])[0])
         self.assertEqual(check(docs, self.pin, q, [danger, "The smoke has cleared.", danger])[0], "safety_stop")
 
+    def test_only_the_hazard_itself_can_be_cleared(self):
+        for q in ("My K7 emits smoke, the display stopped.", "I saw smoke and it never stopped.",
+                  "K7 is smoking, it is not resolved.", "冒烟时电机已经停止。"):
+            with self.subTest(q):
+                self.assertEqual(check([self.pin], self.pin, q), ("safety_stop", []))
+                self.assertEqual(check([self.pin], self.pin, "May I restart?", [q]), ("safety_stop", []))
+        for q in ("Smoke has now stopped.", "The smoke is gone.", "冒烟已经停止。"):
+            with self.subTest(q):
+                self.assertFalse(check([self.pin], self.pin, q)[0])
+
     def test_language_and_authorization(self):
         zh = dict(self.pin, language="zh-CN")
         danger = card("Z", "青鸟 K7", "如果设备冒烟，请立即停止使用。联系维修。", language="zh-CN", status="draft")

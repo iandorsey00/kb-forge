@@ -166,6 +166,16 @@ NEGATIVE = re.compile(r"\b(?:not|never|without|no|isn't|doesn't|don't|didn't|can
                       r"|(?:没(?:有)?|不再|未(?:见|发现|出现)?|无|不是)(?:任何|出现|看到)?$", re.I)
 
 
+def cleared(after):
+    """The reported symptom must be the subject of the resolution.
+
+    A stopped machine or a statement that the symptom never stopped is
+    insufficient to clear an active report.
+    """
+    link = re.match(r"\s*(?:[,，]?\s*(?:it\s+|现)?(?:has\s+|is\s+|was\s+)?(?:now\s+)?)", after, re.I)
+    return CLEARED.match(after, link.end())
+
+
 def observations(question):
     # Split contrasting reports even without "but" (e.g. two devices).
     for clause in CLAUSE.split(question):
@@ -186,11 +196,9 @@ def reports(question, history):
             before, after = part[:match.start()], part[match.end():]
             if re.match(r"\s+(?:detector|sensor|alarm|extinguisher|test)\b", after, re.I):
                 continue
-            unresolved = re.search(
-                r"\b(?:not|hasn't|isn't) (?:stopped|resolved|gone|ended|cleared)\b", after, re.I)
-            if NEGATIVE.search(before) or (CLEARED.search(after[:36]) and not unresolved):
+            if NEGATIVE.search(before) or cleared(after):
                 continue
-            if PAST.search(part) and not re.search(r"\b(?:now|still|since|again)\b|现在|仍|又", part, re.I):
+            if PAST.search(part) and not re.search(r"\b(?:now|still|since|again|never stopped|hasn't stopped)\b|现在|仍|又", part, re.I):
                 continue
             result.append(part)
             break

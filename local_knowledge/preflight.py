@@ -62,7 +62,7 @@ def pending(rows, question, history):
                 continue
             resolved = set()
             for m in safety.HAZARD.finditer(clause):
-                if (safety.NEGATIVE.search(clause[:m.start()]) or safety.CLEARED.search(clause[m.end():])
+                if (safety.NEGATIVE.search(clause[:m.start()]) or safety.cleared(clause[m.end():])
                         or safety.PAST.search(clause)):
                     resolved.update(terms(m[0]))
             if resolved:
@@ -116,7 +116,7 @@ def emergency(rows, question, history, pinned=None):
     return instructions if active or instructions else None
 
 
-def check(documents, pinned, scope, language, question, history=(), *, detail=None, revised=False):
+def check(documents, pinned, scope, language, question, history=(), *, detail=None, revised=False, audit=None):
     """Check one resolved document against the complete authorized snapshot."""
     from . import chunks
 
@@ -154,7 +154,7 @@ def check(documents, pinned, scope, language, question, history=(), *, detail=No
     # advice but are never returned to a writer or used as ordinary citations.
     group = applicability.product_key(own[0])
     facts = defaultdict(set)
-    inspected = set()
+    inspected = defaultdict(set)
     for row in rows:
         if row["id"] not in strengths or applicability.product_key(row) != group:
             continue
@@ -163,7 +163,10 @@ def check(documents, pinned, scope, language, question, history=(), *, detail=No
                 prop = (claims.context(row), claim.subject, claim.property)
                 facts[prop].add(claim.value)
                 if row["id"] == key:
-                    inspected.add(prop)
-    if any(len(facts[k]) > 1 for k in inspected):
+                    inspected[prop].add(row["heading"])
+    conflicting = {heading for k in inspected if len(facts[k]) > 1 for heading in inspected[k]}
+    if conflicting:
+        if audit is not None:
+            audit["triggers"] = [s["key"] for s in audit["outline"] if s["heading"] in conflicting]
         return decision("fact_conflict", "conflict")
     return decision("clear", "")
