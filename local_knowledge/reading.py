@@ -17,6 +17,8 @@ from .topics import UNIT_NAMES, terms
 CONTROL = re.compile(r"\b(?:before|preparation|prerequisites?|requirements|safety|warnings?|resolution|"
                      r"validation|verification|escalation|limitations|precautions?)\b|前提|准备|之前|前$|警告|验证|"
                      r"核对|解决|限制|注意事项|结束", re.I)
+PREREQUISITE = re.compile(r"(?:before\b|only (?:after|if)\b|must\b|先|开始前|必须|禁止)"
+                           r"|[^.!?。！？]*\b(?:must\b[^.!?]*\bbefore|until)\b", re.I)
 PROHIBITION = re.compile(r"\b(?:do not|must not|never|only after|only if)\b|禁止|切勿|不得|仅当", re.I)
 NUMBERING = re.compile(r"^\s*(?:\d{1,3}[.)、．]\s*|第.{1,3}步)")
 DIAGNOSIS = re.compile(r"\b(?:fix|troubleshoot|diagnos\w*|not working|no longer|fails? to)\b|排查|无法|故障", re.I)
@@ -59,8 +61,7 @@ class Reading:
             if preflight.commitment(text) or preflight.commitment(s["heading"]):
                 self.issues.append(dict(key=s["key"], reason="document_commitment", severity="blocking"))
             if (not path or CONTROL.search(path[-1]) or WARNING.search(text)
-                    or not numbered(s) and re.match(
-                        r"before\b|only (?:after|if)\b|must\b|先|开始前|必须|禁止", text, re.I)
+                    or not numbered(s) and PREREQUISITE.match(text)
                     or applicability.EXCEPT.search(text) and applicability.codes(text)):
                 self.controls.add(anchor)
             for ref in s["refs"]:
@@ -175,7 +176,7 @@ class Reading:
         self.audit.update(closure=[s["key"] for s in group], triggers=list(blocked),
                           dependencies=sorted(set(blocked.values())))
         stats.update(eligible_spans=len(group), blocking_issues=len(blocked),
-                     nonblocking_issues=len(self.issues)-len(blocked),
+                     nonblocking_issues=sum(i["key"] not in blocked and i["severity"] != "note" for i in self.issues),
                      resolved_references=len(self.audit["resolution"]))
         return group, error
 
@@ -210,8 +211,6 @@ def applicable_answer(plan, evidence, selected, focus, function, sequence):
     Return (group, sequence, limitation). Empty groups withhold the answer.
     A partial answer quotes the supported material under a specific limitation.
     """
-    from .reader import documented_function
-
     group = plan.answer_group(evidence, selected)
     if not group:
         return [], False, "ambiguous_section"
@@ -247,8 +246,7 @@ def applicable_answer(plan, evidence, selected, focus, function, sequence):
         # Prefer an explicit multiword subject to a common head noun such as "lead".
         subject = re.search(r"\b(?:what does|purpose of|function of) (?:the )?(.+?)(?: do\b| in |\?|$)", q, re.I)
         obj = terms(subject[1]) if subject else set()
-        candidates = [s for s in group if documented_function(s, topic)
-                      and obj <= terms(s["heading"] + " " + s["text"])]
+        candidates = [s for s in group if relevance.documented_function(s, topic, component=obj)]
         applicable = [s for s in candidates if s in choice]
         if not applicable and len(candidates) == 1:
             applicable = candidates
@@ -262,17 +260,30 @@ def applicable_answer(plan, evidence, selected, focus, function, sequence):
         return [], False, "missing_property"
 
     if actions:
+        # A literal prohibition and its opposite command cannot form a safe
+        # sequence. Retain conditional alternatives as written.
+        for action in actions:
+            command = NUMBERING.sub("", action["text"]).rstrip(".。").casefold()
+            if command and any(s["text"].casefold()[stop.end():].strip().rstrip(".。") == command
+                               for s in group if s != action
+                               for stop in PROHIBITION.finditer(s["text"])):
+                return [], False, "conflict"
+        # A warning brings its controls into the closure. It cannot attach
+        # a second independent operating sequence to this answer.
+        paths = {s["anchor"] for s in actions if s["path"] and not CONTROL.search(s["path"][-1])}
+        if len(paths) > 1 and any(not plan.links[a] for a in paths):
+            return [], False, "ambiguous_section"
         first = actions[0]
         if (first.get("lists") and first["lists"][0][1] != 1 or
                 not first.get("lists") and re.match(r"^(?:[2-9]|\d{2,})[.)、．]", first["text"])):
             return [], False, "dependency"
     # Don't attach independent paths in an otherwise unstructured article.
     if not procedure and not linked and not any(s["kind"] in {"table", "pdf"} for s in group):
-        from .reader import DEPENDENCY
-        if not any(DEPENDENCY.search(s["text"]) or "[" in s["text"] or CONTROL.search(s["heading"])
+        if not any(relevance.DEPENDENCY.search(s["text"]) or "[" in s["text"] or CONTROL.search(s["heading"])
                    for s in group) and not re.search(r"\bhow\b|如何|怎么|怎样", q, re.I):
             group = choice
-    if "requires_installed" in plan.omit.values():
+    if any(after in group and plan.omit.get(before["key"]) == "requires_installed"
+           for before, after in zip(plan.spans, plan.spans[1:])):
         return group, procedure, "partial_setup"
     if DIAGNOSIS.search(q) and not (linked or actions or any(CONTROL.search(s["heading"]) for s in group)):
         return group, False, "checks_only"
@@ -280,6 +291,9 @@ def applicable_answer(plan, evidence, selected, focus, function, sequence):
 
 
 MESSAGES = {
+    "ambiguous_section": ("Select one applicable section or inspect the original.", "请选择一个适用章节或查看原文。"),
+    "unknown_section": ("The requested section could not be identified. Check the original.", "无法确定所选章节，请查看原文。"),
+    "unrelated": ("The selection does not address this question. Check the original.", "所选内容未回答此问题，请查看原文。"),
     "qualified": ("Documented configuration", "本文配置"),
     "missing_evidence": ("This edition does not establish the answer. Inspect the original.",
                          "本版未说明答案，请查看原文。"),

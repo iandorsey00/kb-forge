@@ -136,9 +136,11 @@ def scores(rows, question, *, strict=False, rejected=None, explicit_titles=False
             # against explicit metadata. Still honor compact identifiers and
             # any established product label, including spaced model names.
             title_text = row["title"].casefold()
-            if (not explicit_titles or requested(title_text, set())
+            family = {m[1] for n in names[key] for m in CODE.finditer(n)}
+            if (not explicit_titles or len(title) != 1 or requested(title_text, set())
+                    or any(m[1] in family for m in CODE.finditer(title_text))
                     or any(mentions(n, title_text) for g in groups.values() for n in labels(g[0]))
-                    or not re.search(r"\b(?:at|in|on) [a-z]+ \d+\b", title_text)):
+                    or not re.search(r"\b(?:at|in) [a-z]+ \d+\b", title_text)):
                 rejected[key] = "metadata_conflict"
         identities[key] = meta or title
         for label in (names[key] or [row["title"].casefold()]):

@@ -69,14 +69,14 @@ class Replay:
         return deepcopy(self.response)
 
 
-def replay():
+def replay(reader_version="edition-2"):
     writer = Replay()
     tasks = reader_cases.cases()
     originals = {reader_cases.metadata(i)["id"]: body
                  for i, (_, _, body) in enumerate(reader_cases.EDITIONS, 1)}
     rows = {}
     with TemporaryDirectory() as folder:
-        send = reader_trial.direct(Path(folder), writer, "assist")
+        send = reader_trial.direct(Path(folder), writer, "assist", reader_version=reader_version)
         for name, proposal in {**CAPTURED, **CONTROLS}.items():
             task = tasks[name.partition("-")[0]]
             writer.calls, writer.response = 0, proposal
@@ -95,8 +95,9 @@ def replay():
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--reader-version", choices=reader_trial.VERSIONS, default="edition-2")
     args = parser.parse_args()
-    results = replay()
+    results = replay(args.reader_version)
     with args.output.open("x", encoding="utf-8") as f:
         json.dump(results, f, indent=2, ensure_ascii=False)
         f.write("\n")

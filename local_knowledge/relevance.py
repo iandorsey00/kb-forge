@@ -11,6 +11,39 @@ from .synthesis import ACTION
 from .topics import terms
 
 
+DEPENDENCY = re.compile(r"\b(?:warn\w*|caution|danger|before|prerequisite\w*|required|must|only|unless|"
+                        r"applies|apply|excludes?|supports?|resolution|validation|verify|confirm|escalat\w*|after|if|except|limitation\w*)\b"
+                        r"|适用|排除|警告|注意|禁止|先|仅|必须|如果|若|前提|准备|解决|确认|验证|限制", re.I)
+
+
+def documented_function(span, focus, *, component=frozenset()):
+    """Require a statement about the component, not just its presence in setup."""
+    if span["kind"] not in ("paragraph", "pdf", "table"):
+        return False
+    for sentence in re.split(r"(?<=[.!?。！？])\s*", span["text"]):
+        # An explicit pronoun may inherit its subject from the heading path.
+        # A setting, color or installation imperative is still not a function.
+        if not focus.intersection(terms(sentence)) or not component <= terms(sentence):
+            if (focus and (component or focus) <= terms(span["heading"]) and re.match(
+                    r"(?:it (?:is used to|is designed to|[a-z]{3,}s)\s|(?:它|该部件)?(?:用于|负责|传输|发送|接收))",
+                    sentence, re.I) and not re.search(r"\b(?:both|together|combined)\b|同时|共同|组合", sentence, re.I)):
+                return True
+            continue
+        if re.search(r"\b(?:both|together|combination|pair of)\b|同时|共同|组合", sentence, re.I):
+            continue
+        # The component must be the subject of a relationship. A label,
+        # physical description or installation imperative isn't a function.
+        if re.search(r"\b(?:purpose|function|role) of .+? is |用途|用于|负责|作用|传输|发送|接收|控制|实现", sentence, re.I):
+            return True
+        for predicate in re.finditer(r"\b(?:is (?:used|designed) (?:to|for)|is for|can|will|[a-z]{3,}s)\s+", sentence, re.I):
+            subject = sentence[:predicate.start()]
+            if (focus.intersection(terms(subject)) and component <= terms(subject)
+                    and not re.search(r"\b(?:and|with|to)\b", subject, re.I)
+                    and not re.match(r"(?:connect|plug|insert|attach|use|fit)\b", subject, re.I)):
+                return True
+    return False
+
+
 SCOPE_QUESTION = re.compile(
     r"\b(?:which|what)\s+(?:\w+\s+)?(?:products?|models?|variants?|devices?|units?|families)\b"
     r"|\b(?:applicability|compatible with|compatibility of|appl(?:y|ies) to which)\b"

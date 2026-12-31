@@ -6,6 +6,7 @@ from time import perf_counter
 
 from . import preflight, reading, relevance
 from .diagnostics import Cancelled, elapsed
+from .relevance import DEPENDENCY, documented_function
 from .safety import DIRECTIVE
 from .summaries import SECRET
 from .synthesis import supported
@@ -62,41 +63,11 @@ NOTICES = {
     "explanation": ("Explanation with source references", "附原文依据的说明"),
     "documentary": ("From this edition", "本版原文"),
 }
-DEPENDENCY = re.compile(r"\b(?:warn\w*|caution|danger|before|prerequisite\w*|required|must|only|unless|"
-                        r"applies|apply|excludes?|supports?|resolution|validation|verify|confirm|escalat\w*|after|if|except|limitation\w*)\b"
-                        r"|适用|排除|警告|注意|禁止|先|仅|必须|如果|若|前提|准备|解决|确认|验证|限制", re.I)
 DAMAGED = re.compile(r"�|\{\{.+?\}\}|\[(?:missing|unreadable|insert |TODO)|缺页|缺失|\bTBD\b|"
                      r"\b(?:go to|see|refer to|proceed to|continue (?:on|to)) (?:the )?(?:[\w-]+ ){0,3}(?:page|section|resolution|step|appendix|chapter)\b"
                      r"|参见第|转至", re.I)
 TASK = re.compile(r"\b(?:how (?:do|can|should|to)|procedure|steps?|instructions?|walk me|troubleshoot)\b|如何|怎么|步骤", re.I)
 FUNCTION = re.compile(r"\b(?:purpose|function|what does .+ do|on its own|by itself)\b|作用|用途|单独", re.I)
-
-
-def documented_function(span, focus):
-    """Require a statement about the component, not just its presence in setup."""
-    if span["kind"] not in ("paragraph", "pdf", "table"):
-        return False
-    for sentence in re.split(r"(?<=[.!?。！？])\s*", span["text"]):
-        # An explicit pronoun may inherit its subject from the heading path.
-        # A setting, color or installation imperative is still not a function.
-        if not focus.intersection(terms(sentence)):
-            if (focus and focus <= terms(span["heading"]) and re.match(
-                    r"(?:it (?:is used to|is designed to|[a-z]{3,}s)\s|(?:它|该部件)?(?:用于|负责|传输|发送|接收))",
-                    sentence, re.I) and not re.search(r"\b(?:both|together|combined)\b|同时|共同|组合", sentence, re.I)):
-                return True
-            continue
-        if re.search(r"\b(?:both|together|combination|pair of)\b|同时|共同|组合", sentence, re.I):
-            continue
-        # The component must be the subject of a relationship. A label,
-        # physical description or installation imperative isn't a function.
-        if re.search(r"\b(?:purpose|function|role) of .+? is |用途|用于|负责|作用|传输|发送|接收|控制|实现", sentence, re.I):
-            return True
-        for predicate in re.finditer(r"\b(?:is (?:used|designed) (?:to|for)|is for|can|will|[a-z]{3,}s)\s+", sentence, re.I):
-            subject = sentence[:predicate.start()]
-            if (focus.intersection(terms(subject)) and not re.search(r"\b(?:and|with|to)\b", subject, re.I)
-                    and not re.match(r"(?:connect|plug|insert|attach|use|fit)\b", subject, re.I)):
-                return True
-    return False
 
 
 def packet(model, context, data):
@@ -299,7 +270,8 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
             stats["fallback"] = "documentary_recovery"
         stats.update(citable_spans=stats["evidence_keys"],
                      selection_withheld=bool(stats["selected_evidence"] and not claims),
-                     application_changed=bool(stats["recovered"] or
+                     application_changed=bool(stats["recovered"] or stats["selected_evidence"] > len(claims) or
+                         claims and stats.get("limitation") or
                          stats.get("returned_outcome") in ("procedure", "answer") and not claims))
         audit["citable_keys"] = [s["key"] for s in audit["spans"]]
         if revised and plan:
@@ -333,9 +305,9 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
     if view == "source":
         return finish("source")
     reason, pairs = preflight.check(documents, pinned, "review", language, question, history,
-                                    detail=stats, revised=revised)
+                                    detail=stats, revised=revised, audit=audit if trace else None)
     if reason:
-        audit["triggers"] = reading.issue_at(original, stats["preflight"])
+        audit.setdefault("triggers", reading.issue_at(original, stats["preflight"]))
         if stats["preflight"] in ("request_commitment", "identity_commitment", "document_commitment"):
             stats["limitation"] = "authority"
         elif reason in ("unknown", "ambiguous"):
@@ -355,13 +327,24 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
             return finish("incomplete", "context_limit")
         if issue in ("scope", "ambiguous_section", "unknown_section"):
             return finish("ambiguous", "incompatible_scope" if issue == "scope" else "ambiguous_scope")
+        if issue == "conflict":
+            return finish("conflict", "conflicting_evidence")
         if issue == "authority":
             return finish("unknown", "preflight_withheld")
         return finish("incomplete", "incomplete_dependency")
 
-    def build(spans):
+    def build(spans, *, compact=False):
         values = {s["key"]: {f: s[f] for f in ("heading", "text", "kind", "lists") if f in s}
                   for s in spans}
+        if compact:
+            # Preserve every character of text and its heading. Plain paragraphs
+            # need no type marker. Lists and tables retain structural metadata.
+            for item in values.values():
+                if item["kind"] == "paragraph":
+                    del item["kind"]
+                for field in ("heading", "lists"):
+                    if not item.get(field):
+                        item.pop(field, None)
         data = dict(question=question, history=history, language=language, title=edition["title"],
                     products=edition["products"], section=section, status=edition["status"], evidence=values)
         request = packet(model, context, data)
@@ -374,6 +357,7 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
         plan = reading.Reading(original, question, edition, audit)
         chosen, issue = plan.prepare(section, stats)
         stats["full_packet_bytes"] = build(original)[2]
+        stats["budget_adjusted"] = stats["full_packet_bytes"] > limit and len(chosen) < len(original)
         if issue:
             return blocked(issue)
     else:
@@ -403,15 +387,17 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
         # The JSON envelope, escapes and decoding grammar are not chat messages.
         # Count *unescaped message content* conservatively, not a bytes/token ratio.
         stats.update(budget_method="compact_utf8_bound", budget_adjusted=True)
+        if prompt_bound(request) > limit:
+            data, request, size = build(chosen, compact=True)
         if prompt_bound(request) > limit and not section:
             narrower, issue = plan.choose("", narrow=True)
             if issue:
-                stats["packet_bytes"] = size
+                stats.update(packet_bytes=size, prompt_upper_bound=prompt_bound(request))
                 return blocked("budget")
             chosen, issue = plan.admit(narrower, stats)
             if issue:
                 return blocked(issue)
-            data, request, size = build(chosen)
+            data, request, size = build(chosen, compact=True)
     stats["packet_bytes"] = size
     evidence = {s["key"]: s for s in chosen}
     qualifications = {k: relevance.applicability_text(s, edition) for k, s in evidence.items()}
@@ -483,7 +469,7 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
             if not direct and key not in exact and (sequence or key not in rewrites):
                 audit["restored_keys"].append(key)
                 stats["recovered"] += 1
-                stats["restored_steps"] += int(span["kind"] == "item")
+                stats["restored_steps"] += int(span["kind"] == "item" or revised and reading.numbered(span))
             cite(dict(edition, **span), span["text"], None if sequence else rewrites.get(key))
             if span.get("lists"):
                 trail = span["lists"]
