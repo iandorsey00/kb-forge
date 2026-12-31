@@ -130,15 +130,41 @@ class Ollama:
     def read_packet(self, packet, stats):
         try:
             self.local(self.model)
-            result = self.call("chat", **packet)
-        except (ValueError, LookupError) as error:
+        except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+            stats.update(generation_calls=0, request_bytes=0)
             raise OSError("Local model unavailable") from error
+        result = self.call("chat", **packet)
+        if not isinstance(result, dict):
+            raise OSError("Invalid provider envelope")
+        if result.get("model", self.model) != self.model:
+            stats["response_issue"] = "model_mismatch"
+            raise OSError("Changed generation model")
         for field in ("prompt_eval_count", "eval_count"):
-            if isinstance(result.get(field), int):
+            if type(result.get(field)) is int and result[field] >= 0:
                 stats[field] = result[field]
-        if result.get("done") is not True or result.get("done_reason") == "length":
+        reason = result.get("done_reason", "unspecified")
+        stats["completion_reason"] = reason if reason in ("stop", "length", "load", "unload", "unspecified") else "other"
+        if result.get("done") is not True or reason not in ("stop", "unspecified"):
+            stats["response_issue"] = "truncated" if reason == "length" else "incomplete_response"
             raise ValueError("Incomplete reader response")
-        return json.loads(result["message"]["content"])
+        content = result["message"]["content"]
+        if not isinstance(content, str):
+            raise OSError("Invalid provider message")
+        stats.update(response_completed=True, generation_completed=True)
+        # Only decode the structured content. Hidden reasoning is never retained.
+        def unique(pairs):
+            obj = dict(pairs)
+            if len(obj) != len(pairs):
+                raise ValueError("Duplicate JSON field")
+            return obj
+
+        try:
+            parsed = json.loads(content, object_pairs_hook=unique)
+            json.dumps(parsed, ensure_ascii=False).encode("utf-8")  # reject unpaired surrogate escapes
+            return parsed
+        except (ValueError, RecursionError) as error:
+            stats["response_issue"] = "malformed_json" if content.strip() else "empty_text"
+            raise ValueError("Invalid reader content") from error
 
     def generate(self, data):
         system = """Select the smallest set of evidence IDs that directly answers the question.
