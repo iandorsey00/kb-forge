@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import replace
 import re
 
-from . import catalog
+from . import catalog, coverage
 from .diagnostics import checkpoint, reject, stage
 from .evidence import (choices, documentary_facts, grounded, render, resolve_conflict,
                        statements, unknown, unique)
@@ -269,7 +269,7 @@ def answer(engine, docs, scope, language, question, history, plan, rows, vectors
     ordinals = {r["id"]:r["_ordinal"] for r in rows}
     data["primary_rank"] = keys.index(chosen[0])+1
     if trace is not None:
-        trace["selected"] = chosen
+        trace["proposed_articles"] = chosen
     # Independent conflict detection across equally scoped documentary facts.
     witnesses = [r for r in rows if r["title"] == editions[chosen[0]]["title"] and not SECRET.search(r["excerpt"]) and
                  r["id"] in keys and not NUMBER.search(r["excerpt"]) and
@@ -281,15 +281,34 @@ def answer(engine, docs, scope, language, question, history, plan, rows, vectors
         data.update(path="conflict")
         return resolve_conflict(options, facts, plan.focus, language, data)
     budget = getattr(engine.provider, "context", 8192) - 2100 - len(question) - sum(map(len, history))
-    selected, reading = [], []
-    limited = False
-    for key in chosen:
-        parts, context, cut = prepare(editions[key], ordinals[key], plan, budget//len(chosen))
-        limited |= cut
-        if parts:
-            selected.extend(parts)
-            reading.append(dict(title=parts[0]["title"], status=parts[0]["status"],
-                                products=parts[0]["products"], sections=context))
+    primary = chosen[0]
+    selected, context, limited = prepare(editions[primary], ordinals[primary], plan, budget)
+    reading = []
+
+    def include(parts, sections):
+        reading.append(dict(title=parts[0]["title"], status=parts[0]["status"],
+                            products=parts[0]["products"], sections=sections))
+
+    if selected:
+        include(selected, context)
+        remaining = budget - sum(len(h)+len(t)+10 for h,t in context)
+        extra = coverage.supplement(plan, keys, chosen, selected, editions, ordinals,
+                                    remaining, prepare, data)
+        if extra:
+            selected.extend(extra)
+            include(extra, [(r["heading"],r["excerpt"]) for r in extra])
+        elif len(chosen) == 2 and not data["requested_categories"] and remaining > 0:
+            # Preserve established, explicitly requested alternatives outside
+            # the category vocabulary. Never shrink the primary to fit them.
+            other = chosen[1]
+            parts, context, cut = prepare(editions[other], ordinals[other], plan, remaining)
+            if parts and not cut:
+                selected.extend(parts)
+                include(parts, context)
+    final = list(dict.fromkeys(r["id"] for r in selected))
+    data["selected_articles"] = len(final)
+    if trace is not None:
+        trace["selected"] = final
     data.update(selected_sections=len(selected), partial_context=limited,
                 reading_chars=sum(len(h)+len(t) for d in reading for h,t in d["sections"]))
     if not selected:

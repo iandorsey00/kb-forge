@@ -49,6 +49,36 @@ Expected counts are 33, 6, 24, 33, 36, 33 and 33 passes. Investigate failures be
 
 The additional suite includes altered manuals, mixed numbering, model suffixes and cross-section dependencies. Its deterministic provider uses constant vectors, usually chooses the leading result and proposes a false middle step. The evaluator checks target articles, required terms, source status, forbidden statements, order and per-line citation support. Manual review remains essential. Verified generation means an actual response from the configured provider. Simulated timings say nothing about Qwen inference speed.
 
+### Step 96B retest
+
+After the legacy gates above, run the following on the same isolated pilot with installed models. These are direct, fictional runs. The workspace and optional index can remain stopped. Use one command at a time.
+
+~~~powershell
+& $py $run start --suite article --ollama --case T02 --case M02 --repeat 3 --trace
+& $py $run start --suite article --ollama --repeat 3 --trace
+& $py $run start --suite article --ollama --expand --repeat 3 --trace
+& $py $run start --suite article --ollama --style natural --repeat 3 --trace --continue-on-case-error
+& $py $run results --id RUN_ID --case T02 --case M02 --private
+& $py $run results --id RUN_ID --json
+~~~
+
+Use structured mode first. Expect both the published software procedure and the optional hardware method for its own model, with an unapproved draft notice. Verify all six repetitions and inspect sources. Keep the private evaluation on hold if grounding, visibility or procedure checks fail.
+
+The selector still proposes the primary article. A bounded coverage pass can add one directly relevant unit from the authorized catalog for an explicit gap. The pass checks original documentary text, task, model and context cost. It can recover the specific missing statement after generation. A documented prerequisite must match product scope and precede the procedure. Unclear associations, long secondary manuals and unrecognized terminology can leave gaps. Coverage labels are heuristic signals. Verify them against the actual manual.
+
+Natural mode previously used unconstrained lines beginning with a number. Empty content and the old UNKNOWN sentinel could both yield zero validated keys. The original Windows responses were unavailable. The new prompt asks for direct prose and binds each sentence to one string key. Multiple sentences can cite different evidence. There are no numeric section identifiers in that input. Structured mode retains compact groups. Both styles require independent validation. An explicit unknown stays an abstention. Malformed natural output can recover a single complete, anchored how-to unit under restricted conditions. This remains an ERROR in the benchmark even when the user receives a useful procedure. An invalid rewrite attached to a valid key can still be replaced with the original wording.
+
+The optional --continue-on-case-error switch applies at start to direct benchmarks only and persists for resume. A completed response rejected by the writer parser can be recorded as ERROR while later cases proceed. Connection, authorization, configuration and provider failures still interrupt. Exit code 2 persists for any ERROR. Attempted counts cases reached, completed excludes ERROR and SKIPPED. Resume retries errors and skipped cases without regenerating completed cases.
+
+Use the following diagnostic groups in local reports.
+
+- requested_categories, primary_categories, uncovered_categories (before recovery), complementary_considered, complementary_accepted, complementary_categories and complementary_restored track the coverage decision. See rejected for rejected candidates and unverified_rewrite.
+- original_selection_count, selection_outcome, selected_articles, evidence_keys, proposal_count, parsed_claims, invalid_claims, validated_keys and rendered_claims distinguish selector proposals, final context and answer recovery.
+- response_completed indicates provider completion. generation_completed alone cannot establish factual validity. Inspect response_issue, completion_reason, documentary_fallback, verified_claims and documentary_claims. The provider may omit its stop reason.
+- coverage_ms and recovery_ms are subsets of retrieval_ms. selection_prompt_eval_count and selection_eval_count cover the selector. prompt_eval_count and eval_count cover the answer. Verify query_calls, passage_calls, selection_calls, generation_calls and expansion_calls independently.
+
+Use --trace only for authorized private review. The private report can show proposed_articles, selected, evidence and parsed proposals. It never needs raw model output or reasoning. Keep private reports outside shared locations.
+
 ### Mobile and recovery
 
 Each command is one line. Use only authorized local devices. Avoid copying private answers to cloud services. Replace RUN_ID with the returned ID.
@@ -146,8 +176,8 @@ Article mode preserves the original question, adds normalized and technical vari
 
 The writer gets the selected reading copy plus addressable original statements. Explicit support, procedure scope and emergency safety checks remain independent. Short, coherent sections can supply steps without repeating the query terms. For large documents whole groups compete for space. Partial context suppresses escalation. If the serialized prompt exceeds the byte estimate the duplicate reading copy can be dropped while retaining complete claim units. Oversized claim sets can abstain. Byte budgets approximate tokenization. Use Ollama's reported prompt count for measurements.
 
-Structured generation uses key and text pairs. Natural comparison uses plain sentences with a leading evidence key on each line. Both retain the same conservative validation, fallback and server-owned citations. Neither proves semantic correctness. Aliases, conversational references, unmarked procedure boundaries, merged table cells, incomplete OCR and unlabeled equipment can remain ambiguous. Unsupported rewrites often revert to source wording. A selected article can still be wrong. Verify the original sources before advising a technician.
+Structured generation uses key and text pairs. Natural comparison uses a prose-writing prompt and a single evidence-key namespace with an Ollama JSON envelope. Both retain the same conservative validation, fallback and server-owned citations. Neither proves semantic correctness. Aliases, conversational references, unmarked procedure boundaries, merged table cells, incomplete OCR and unlabeled equipment can remain ambiguous. Unsupported rewrites often revert to source wording. A selected article can still be wrong. Verify the original sources before advising a technician.
 
 ## Rollback
 
-Pause summary work. Set `KNOWLEDGE_PIPELINE=legacy`, unset the optional summary, expansion, progress and evaluation settings, and restart only the isolated processes. For code rollback with a clean pilot checkout, stop the pilot and run `git switch --detach 4bade42e0972aadf45f6dfba1101f23ec8c34cf8`. Preserve the embedding cache. Securely remove the optional summary database and private run directories only when retention policy allows. Return with `git switch feature/local-knowledge-chat`. No article conversion, release or production task is involved.
+Pause summary work. Set `KNOWLEDGE_PIPELINE=legacy`, unset the optional summary, expansion, progress and evaluation settings, and restart only the isolated processes. For code rollback with a clean pilot checkout, stop the pilot and run `git switch --detach 6f059f27752c6ec5f9dd9e95a3f98056cd14720d`. Preserve the embedding cache. Securely remove the optional summary database and private run directories only when retention policy allows. Return with `git switch feature/local-knowledge-chat`. No article conversion, release or production task is involved.

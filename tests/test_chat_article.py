@@ -360,6 +360,24 @@ class PilotTest(unittest.TestCase):
         self.assertEqual(response[0],503)
         self.assertNotIn(b"standby",response[2])
 
+    def test_complement_revoked_while_generating(self):
+        docs = [d for d in cases.manuals() if d["id"] in ("CAST", "KEY")]
+        provider = self.fixture.engine.provider
+        provider.choose = lambda *args: dict(outcome="primary", keys=["1"])
+        original = provider.generate
+
+        def revoke(data):
+            self.assertIn("KEY", [r["id"] for r in data["evidence"].values()])
+            docs.pop()
+            return original(data)
+
+        provider.generate = revoke
+        with patch("kbforge.chat_feed.review", side_effect=lambda *a: list(docs)):
+            response = self.fixture.query(self.server, _token="fixture-token",
+                                          question=cases.prompts()["T02"], _evaluation="e"*36)
+        self.assertEqual(response[0], 503)
+        self.assertNotIn(b"transmitter", response[2])
+
     def test_index_credential_boundary(self):
         api = self.fixture.api
         api.keys["index"] = "i"*40

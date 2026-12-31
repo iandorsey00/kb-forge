@@ -27,8 +27,10 @@ from tools.manual_cases import evaluate, manuals, questions
 
 OUTCOMES = {"PASS", "FAIL", "ABSTAIN", "REVIEW", "ERROR", "SKIPPED"}
 DEFAULT_ROOT = Path(os.getenv("LOCALAPPDATA", Path.home())) / "KBForgeChatPilot" / "runs"
-TIMINGS = ("expansion_ms", "selection_ms", "total_ms", "retrieval_ms", "semantic_ms", "extraction_ms", "revalidation_ms", "generation_ms", "preparation_ms")
-COUNTS = ("eligible_articles", "product_boosts", "product_penalties", "product_exclusions", "primary_rank",
+TIMINGS = ("coverage_ms", "recovery_ms", "expansion_ms", "selection_ms", "total_ms", "retrieval_ms", "semantic_ms", "extraction_ms", "revalidation_ms", "generation_ms", "preparation_ms")
+COUNTS = ("original_selection_count", "complementary_considered", "complementary_accepted",
+          "complementary_restored", "proposal_count", "parsed_claims", "invalid_claims",
+          "selection_prompt_eval_count", "selection_eval_count", "eligible_articles", "product_boosts", "product_penalties", "product_exclusions", "primary_rank",
           "reading_chars", "summary_hits", "summary_misses", "summary_candidates", "selection_calls", "expansion_calls",
           "reused_norm_checks", "scored_vectors", "generation_calls", "candidate_articles", "selected_articles", "selected_sections", "context_chars",
           "prompt_eval_count", "eval_count", "query_variants", "deferred_vectors", "refused_chars",
@@ -93,7 +95,7 @@ def config(args):
                        support_cases.questions() if args.suite == "support" else questions())
     if not set(args.case or []) <= set(names):
         raise ValueError()
-    return dict(private_cases=private, trace=args.trace,
+    return dict(private_cases=private, trace=args.trace, continue_on_case_error=args.continue_on_case_error,
                 pipeline=args.pipeline or ("article" if args.suite=="article" else "legacy"),
                 style=args.style, expand=args.expand, suite=args.suite, deterministic=args.deterministic, terms=terms, commit=revision(), python=sys.version.split()[0], workspace=args.workspace,
                 brand=args.brand or "Oriole", cases=args.case or list(names), repeat=args.repeat,
@@ -163,6 +165,10 @@ def operation(folder, settings):
 
 def assess(name, result, workspace, suite="mixed"):
     data = result["retrieval"]
+    if data.get("documentary_fallback"):
+        return "ERROR", ["documentary_fallback"]
+    if data.get("selection_outcome") == "invalid":
+        return "ERROR", ["invalid_selection"]
     if not result["answer"] or data.get("abstention") in ("generation_unavailable", "invalid_response"):
         return "ERROR", ["no_answer"]
     if not result["sources"] and (data.get("path") == "abstain" or "cannot confirm" in result["answer"]):
@@ -205,7 +211,7 @@ def run(folder, progress):
         prompts = article_cases.prompts() if suite == "article" else support_cases.questions(**settings["terms"]) if suite == "support" else questions(settings["brand"])
         old = {row["index"]: row for row in entries(folder)}
         completed = sum(r["status"] not in ("ERROR", "SKIPPED") for r in old.values())
-        state = dict(id=folder.name, started=time(), total=len(cases), completed=completed)
+        state = dict(id=folder.name, started=time(), total=len(cases), completed=completed, attempted=len(old))
         workspace = settings["workspace"]
 
         def checkpoint(stage, **fields):
@@ -225,7 +231,7 @@ def run(folder, progress):
                     if send is None:
                         send = operation(folder, settings)
                     checkpoint("waiting for workspace" if workspace else "running engine",
-                               current=name, current_started=time())
+                               current=name, current_started=time(), attempted=max(len(old), i+1))
                     start = time()
                     result = send(private[name] if private else prompt)
                     row["ms"] = round(1000 * (time()-start), 1)
@@ -246,12 +252,20 @@ def run(folder, progress):
                     row.update(status="ERROR", reasons=["request_failed"], ms=round(1000 * (time()-start), 1))
                 save(folder / f"case-{i:06}.json", row)
                 if row["status"] == "ERROR":
-                    checkpoint("interrupted", finished=time())
-                    return 2
-                completed += 1
+                    metrics = row.get("result", {}).get("retrieval", {})
+                    # Only a completed model response rejected by the parser
+                    # is case-local. Never continue on service or auth errors.
+                    if not (settings.get("continue_on_case_error") and not workspace
+                            and metrics.get("response_completed") and metrics.get("response_issue") in
+                            {"empty_text", "empty_array", "empty_object", "empty_claims",
+                             "malformed_json", "invalid_structure", "invalid_reference"}):
+                        checkpoint("interrupted", finished=time())
+                        return 2
+                else:
+                    completed += 1
                 checkpoint(state["stage"], completed=completed)
                 if progress:
-                    print(f"{folder.name} {completed}/{len(cases)} {name} {row['status']} {row['ms']} ms", flush=True)
+                    print(f"{folder.name} {state['attempted']}/{len(cases)} {name} {row['status']} {row['ms']} ms", flush=True)
             checkpoint("complete", finished=time())
         except BaseException:
             checkpoint("interrupted", finished=time())
@@ -270,9 +284,13 @@ def outcome(rows):
 
 def safe_metrics(data):
     output = {k: data[k] for k in COUNTS + TIMINGS if isinstance(data.get(k), (int, float))}
-    for key in ("generation_attempted", "generation_completed", "partial_context", "selection_completed", "reading_omitted"):
+    for key in ("requested_categories", "primary_categories", "uncovered_categories", "complementary_categories"):
+        if key in data:
+            output[key] = [v for v in data[key] if v in ("hardware", "software", "prerequisite",
+                                                        "method", "setting", "path", "network")]
+    for key in ("response_completed", "generation_attempted", "generation_completed", "partial_context", "selection_completed", "reading_omitted"):
         output[key] = bool(data.get(key))
-    for key in ("pipeline", "style", "selection_outcome", "expansion", "intent", "generation_model", "embedding_model", "path", "fallback", "abstention", "semantic_failure", "safety_reason"):
+    for key in ("response_issue", "documentary_fallback", "completion_reason", "pipeline", "style", "selection_outcome", "expansion", "intent", "generation_model", "embedding_model", "path", "fallback", "abstention", "semantic_failure", "safety_reason"):
         if re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", str(data.get(key) or "")):
             output[key] = data[key]
     for key in ("invalidation", "invalid_vectors", "batch_failures", "pdf_warnings", "rejected"):
@@ -331,6 +349,8 @@ def report(folder, args):
             view.update(question=row["question"], result=row.get("result"))
         results.append(view)
     counts = Counter(r["status"] for r in results)
+    attempted = len(results) - counts["SKIPPED"]
+    completed = attempted - counts["ERROR"]
     timings = sorted(r["ms"] for r in results if r["status"] not in ("SKIPPED", "ERROR"))
     latency = (dict(mean=round(mean(timings), 1), p95=timings[(95*len(timings)-1)//100],
                     maximum=timings[-1]) if timings else {})
@@ -363,11 +383,11 @@ def report(folder, args):
                        primary_cases=len(primary))
     if args.json or args.private:
         print(json.dumps(dict(id=folder.name, warm_stages_ms=stages, commit=settings["commit"], python=settings["python"],
-                              latency_ms=latency,
+                              latency_ms=latency, attempted=attempted, completed=completed,
                               mode=mode, suite=suite, retrieval=ranking,
                               outcomes=counts, results=results)))
     else:
-        print(folder.name, settings["commit"][:12], mode, suite, dict(counts))
+        print(folder.name, settings["commit"][:12], mode, suite, dict(counts), f"attempted={attempted} completed={completed}")
         if ranking:
             print("Retrieval", " ".join(f"{k}={v}" for k,v in ranking.items()))
         if latency:
@@ -400,6 +420,8 @@ def main(argv=None):
     parser.add_argument("--pipeline", choices=("article","legacy"))
     parser.add_argument("--style", choices=("structured","natural"), default="structured")
     parser.add_argument("--expand", action="store_true")
+    parser.add_argument("--continue-on-case-error", action="store_true",
+                        help="Continue direct benchmarks after rejected model responses")
     parser.add_argument("--trace", action="store_true")
     parser.add_argument("--benchmark", type=Path)
     parser.add_argument("--control", choices=("start","status","inspect","pause","cancel","resume","retry"), default="status")
@@ -418,6 +440,8 @@ def main(argv=None):
         except (OSError, KeyError, ValueError, HTTPException):
             print('{"error":"index_unavailable"}')
             return 2
+    if args.continue_on_case_error and (args.action != "start" or args.workspace):
+        parser.error("Use --continue-on-case-error when starting a direct benchmark.")
     if args.private and args.action != "results":
         parser.error("Use --private only with results")
     root = args.root.resolve()
@@ -444,7 +468,7 @@ def main(argv=None):
         if args.action == "status":
             value = status(folder)
             print(json.dumps(value) if args.json else
-                  f"{folder.name} {value['stage']} {value.get('current','')} {value['completed']}/{value['total']} {value['elapsed_s']}s")
+                  f"{folder.name} {value['stage']} {value.get('current','')} attempted={value.get('attempted',0)} completed={value['completed']}/{value['total']} {value['elapsed_s']}s")
             return 0
         if args.action == "results":
             return report(folder, args)
@@ -455,7 +479,7 @@ def main(argv=None):
                 settings = config(args)
                 save(folder / "config.json", settings)
                 save(folder / "state.json", dict(id=folder.name, stage="ready", started=time(),
-                                                 total=len(settings["cases"])*args.repeat, completed=0))
+                                                 total=len(settings["cases"])*args.repeat, attempted=0, completed=0))
             elif not folder.is_dir():
                 raise ValueError()
         if args.detach:

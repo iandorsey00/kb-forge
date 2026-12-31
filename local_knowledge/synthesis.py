@@ -66,6 +66,8 @@ def compose(pairs, rewrites, question, language, data, partial):
     seen = set()
     qualified = False
     def is_step(row, part):
+        if row.get("_gap") and not row.get("_claims"):
+            return False
         if row.get("_kind") == "procedure":
             return not WARNING.match(part) and not re.match(
                 r"if |when |before |only |after |若|如果|完成|仅", part, re.I)
@@ -99,6 +101,8 @@ def compose(pairs, rewrites, question, language, data, partial):
                 data["documentary_claims"] += 1
             if proposed is not None:
                 reject("unverified_rewrite")
+                if data is not None and row.get("_gap") == original:
+                    data["complementary_restored"] += 1
         if row not in sources:
             sources.append(row)
         if scope != names:

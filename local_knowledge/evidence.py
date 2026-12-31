@@ -6,7 +6,8 @@ import re
 from time import perf_counter
 
 from .claims import fact, normalize
-from .diagnostics import elapsed, reject, stage
+from .diagnostics import Cancelled, elapsed, reject, stage
+from . import proposals
 from .safety import DIRECTIVE, STOP, WARNING, safety_shutdown, sentences
 from .topics import focus_for, terms
 from .procedures import narrow, technical_context
@@ -422,22 +423,32 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
                        evidence=evidence, extractive=extractive, structured=True)
         if reading:
             payload.update(articles=reading, style=style)
+        if trace is not None:
+            trace["evidence"] = evidence
         raw = provider.generate(payload)
         if instrument:
             diagnostics["generation_completed"] = True
+    except Cancelled:
+        raise
+    except Exception:
+        if reading:
+            diagnostics.update(generation_completed=False, response_issue="provider_failure")
+        raise
     finally:
         if diagnostics is not None:
             diagnostics["generation_ms"] = elapsed(started)
     stage("verify")
-    plan = json.loads(raw)
+    article_response = reading and not extractive
+    if article_response:
+        diagnostics["response_completed"] = diagnostics.get("response_completed", diagnostics["generation_completed"])
+        natural = style == "natural" and getattr(provider, "synthesis", True)
+        plan = proposals.parse(raw, options, question, natural, diagnostics)
+    else:
+        plan = json.loads(raw)
     if not isinstance(plan, dict) or set(plan) not in ({"outcome", "claims"}, {"outcome", "claims", "wording"}):
         raise ValueError("Invalid selection")
     outcome, ids = plan["outcome"], plan["claims"]
-    if trace is not None and isinstance(ids, list):
-        trace["proposals"] = [dict(key=c["key"], text=c["text"][:600]) for c in ids[:40]
-                              if isinstance(c, dict) and c.get("key") in options and isinstance(c.get("text"), str)]
-        trace["evidence"] = evidence
-    invalid = 0
+    invalid = diagnostics.get("invalid_claims", 0) if article_response else 0
     if isinstance(ids, list) and any(isinstance(c, dict) for c in ids):
         # Paired claims can fail independently. Keep the original string-ID
         # contract strict for older providers and extractive acceptance.
@@ -454,16 +465,28 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
     if (outcome not in ("answer", "partial", "unknown", "conflict") or not isinstance(ids, list)
             or any(not isinstance(k, str) or k not in options for k in ids)):
         raise ValueError("Invalid evidence")
+    if trace is not None:
+        wording = plan.get("wording")
+        trace["proposals"] = ([dict(key=k, text=t[:600]) for k,t in zip(ids, wording) if isinstance(t,str)]
+                              if isinstance(wording,list) else [])
     if diagnostics is not None:
-        diagnostics.update(validated_keys=len(set(ids)), restored_steps=0, restored_trailing_steps=0)
+        diagnostics.update(validated_keys=0 if diagnostics.get("documentary_fallback") else len(set(ids)), restored_steps=0, restored_trailing_steps=0)
     if outcome == "conflict":
         return resolve_conflict(options, groups, question, language, diagnostics)
     if outcome == "unknown" or not ids:
         return unknown(language), []
-    relevant = [options[k] for k in dict.fromkeys(ids)]
+    recovery = perf_counter()
+    keep = list(dict.fromkeys(ids))
+    if reading:
+        for k, (row, part) in options.items():
+            if part == row.get("_gap") and k not in keep:
+                keep.append(k)
+                if diagnostics is not None:
+                    diagnostics["complementary_restored"] += 1
+    relevant = [options[k] for k in keep]
     bundles = {r["_bundle"] for r, _ in relevant if r.get("_bundle")}
     if bundles:
-        relevant = [(r, part) for k,(r, part) in options.items() if k in ids or r.get("_bundle") in bundles]
+        relevant = [(r, part) for k,(r, part) in options.items() if k in keep or r.get("_bundle") in bundles]
     # Restore only complete units that passed the procedure/table gate.
     # An omitted intermediate step or last conditional is not optional.
     restored = []
@@ -516,6 +539,10 @@ def grounded(provider, rows, question, history, language, diagnostics=None, extr
             relevant = ordered + [(r, q) for r, q in relevant if r not in family]
     if any(re.search(r"\[\d+\]", quote) for _, quote in relevant):
         return unknown(language), []
+    if reading:
+        relevant.sort(key=lambda pair: not pair[0].get("_before"))
+    if reading and diagnostics is not None:
+        diagnostics["recovery_ms"] = elapsed(recovery)
     partial = invalid > 0 or outcome == "partial" or missing_item(question, relevant)
     if extractive or "wording" not in plan:
         if diagnostics is not None:

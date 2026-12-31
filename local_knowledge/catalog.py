@@ -177,6 +177,7 @@ def choose(provider, plan, history, catalog, keys, language, data):
             outcome, selected = "invalid", []
         checkpoint()
     data.update(selection_ms=elapsed(start), selection_outcome=outcome)
+    data["original_selection_count"] = len(selected)
     if len(selected) == 2:
         a,b = (catalog[k] for k in selected)
         # Only accept a second method for explicit alternatives or a separate

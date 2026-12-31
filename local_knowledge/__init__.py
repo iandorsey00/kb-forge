@@ -329,7 +329,8 @@ class Engine:
             except Cancelled:
                 raise
             except (TypeError, LookupError, ValueError, OSError, RuntimeError, RecursionError):
-                data["abstention"] = "invalid_response"
+                data["abstention"] = ("generation_unavailable" if data.get("response_issue") == "provider_failure"
+                                      else "invalid_response")
                 answer, sources = unknown(language), []
                 warnings.append("No verifiable answer. Check the matching passages.")
             data.update(total_ms=elapsed(started), citations=len(sources),
