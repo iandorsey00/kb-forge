@@ -398,7 +398,8 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
     if relevance.SCOPE_QUESTION.search(question):
         group, issue = relevance.scope_answer(question, edition, evidence, selected, qualifications)
         if issue:
-            return finish("ambiguous" if issue == "ambiguous_dependency" else "unknown", issue)
+            return finish({"ambiguous_dependency": "ambiguous",
+                           "incomplete_dependency": "incomplete"}.get(issue, "unknown"), issue)
         return present(group, False, {})
     if relevance.DECISION.search(question) and relevance.REVIEW.search(question):
         group, issue = relevance.review_chain(question, edition, evidence, selected)

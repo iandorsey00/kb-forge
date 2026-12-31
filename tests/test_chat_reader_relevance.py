@@ -146,6 +146,27 @@ class RelevanceTest(TestCase):
         self.withheld(self.ask(checks + "\n\n" + control, "Which checks precede gearbox repair review?"))
         self.withheld(self.ask(checks.split("\n\n")[1] + "\n\n" + control, q))
 
+    def test_scope_honors_conditional_clauses_and_prohibitions(self):
+        for condition in ("Only on units fitted with a closed vent.",
+                          "Only if firmware 4.0 or later is installed.",
+                          "Warning: Never install on Petrel N-8A.", "Petrel N-8A is prohibited."):
+            with self.subTest(condition=condition):
+                body = "\n\n".join([self.applies, condition, self.install])
+                r = self.ask(body)
+                self.assertEqual([s["excerpt"] for s in r["sources"]], [self.applies, condition])
+                if "N-8A" in condition:
+                    self.withheld(self.ask(body, "How do I seat the acoustic shroud on Petrel N-8A?",
+                                           labels=["Petrel N-8", "Petrel N-8A"]))
+
+    def test_shared_result_is_not_a_dependency(self):
+        for check, condition in (("Inspect the cable for damage.", "If the gearbox shows damage"),
+                                 ("Check whether the power lamp is red.", "If the splitter cap is red"),
+                                 ("Record the ink test result.", "If the leak test result is unacceptable")):
+            body = check + "\n\n" + condition + ", send the scan for repair review by the authorized manager."
+            r = self.ask(body, "Which checks precede repair review?")
+            self.withheld(r)
+            self.assertEqual(r["retrieval"]["relevance_reason"], "incomplete_dependency")
+
     def test_approval_depends_on_local_explicit_reference(self):
         body = ("## Evidence\n\nInspect the rotor and follow [review](#authority).\n\n"
                 "## Authority\n\nIf the rotor is bent, request repair review by the authorized manager.")

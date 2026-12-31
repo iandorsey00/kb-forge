@@ -24,6 +24,10 @@ POSITIVE = re.compile(
 PASSIVE = re.compile(r"(.+?)\s+(?:is|are) (?:supported|compatible|covered)$", re.I)
 SCOPE_HEADING = re.compile(r"(?:supported|compatible|applicable) (?:products|models|devices)"
                            r"|compatibility|applicability|适用(?:产品|机型|型号|范围)|兼容性", re.I)
+QUALIFICATION = re.compile(
+    r"^(?:only\b|unless\b|requires?\b|provided that\b|if\b|when\b|except\b|"
+    r"warning\b|caution\b|limited to\b|仅|只限|前提|必须|如果|若|警告|注意)|"
+    r"\b(?:required|prerequisite|prohibited|must|never)\b|禁止", re.I)
 EXAMPLE = re.compile(r"\b(?:test(?:s|ed|ing)?|example|trial|compar\w*|unlike)\b|测试|示例|比较|对比", re.I)
 
 
@@ -112,6 +116,12 @@ def scope_answer(question, edition, evidence, selected, facts):
         if s["anchor"] in anchors:
             if fact.positive or fact.negative:
                 group.append(s)
+            elif QUALIFICATION.search(s["text"]):
+                # A separately authored prerequisite may limit the scope.
+                # Do not present an isolated action from a conditional list.
+                if s.get("lists") or ACTION.match(s["text"]):
+                    return [], "incomplete_dependency"
+                group.append(s)
         elif fact.negative:
             # Only an explicitly linked or subordinate restriction belongs
             # with the scope. Never silently drop a separate exclusion.
@@ -119,6 +129,8 @@ def scope_answer(question, edition, evidence, selected, facts):
             if fact.positive or not (linked or anchors.intersection(s["anchors"])):
                 return [], "ambiguous_dependency"
             group.append(s)
+    if any(set(s["refs"]) - {a for t in group for a in t["anchors"]} for s in group):
+        return [], "incomplete_dependency"
     return group, ""
 
 
@@ -126,6 +138,26 @@ DECISION = re.compile(r"\b(?:repair|replacement|warranty|claim|rma|refund)\b|维
 REVIEW = re.compile(r"\b(?:checks?|review|validation|approval|authorization|eligibility|criteria)\b|检查|审核|批准|授权", re.I)
 AUTHORITY = re.compile(r"\b(?:authori[sz]ed|reviewer|approval|human review)\b|授权|审核员|批准", re.I)
 CONDITION = re.compile(r"\b(?:if|when|unless|after|before|until|only)\b|如果|若|之后|之前|仅", re.I)
+
+
+def depends_on(previous, following):
+    """Bind a condition to its checked object, not to a common test result."""
+    if not CONDITION.match(following):
+        return False
+    # "Check the cover for damage" supplies the cover, not any damaged object.
+    action = re.split(r"[,，]", previous)[-1]
+    action = re.split(r"\bfor\b|是否|有无", action, maxsplit=1, flags=re.I)[0]
+    condition = re.split(r"[,，.。]", following, maxsplit=1)[0]
+    condition = CONDITION.sub("", condition, count=1).strip()
+    if re.search(r"[\u3400-\u9fff]", condition):
+        obj = re.sub(r"^(?:请|先|检查|记录|执行|测量)+", "", action).rstrip("。")
+        return len(obj) >= 2 and obj in condition
+    # "If streaks remain after the blank scan" refers to the prior scan.
+    obj = re.split(r"\bafter\b", condition, flags=re.I)[-1]
+    obj = re.split(r"\b(?:is|are|has|have|shows?|remains?|appears?|may|can)\b", obj,
+                   maxsplit=1, flags=re.I)[0]
+    required = terms(obj)
+    return bool(required and required <= terms(action))
 
 
 def review_chain(question, edition, evidence, selected):
@@ -144,10 +176,7 @@ def review_chain(question, edition, evidence, selected):
             return False
         if a.get("lists") and b.get("lists") and a["lists"][0][0] == b["lists"][0][0]:
             return True
-        # Bind a condition to the thing previously checked. Generic verbs,
-        # "if" or a shared article heading alone cannot connect two operations.
-        return bool(CONDITION.search(b["text"]) and
-                    (terms(a["text"]) & terms(b["text"])) - terms("only when send take then"))
+        return depends_on(a["text"], b["text"])
 
     first = last = spans.index(controls[0])
     while first and joined(spans[first-1], spans[first]):

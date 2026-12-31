@@ -9,9 +9,9 @@ every per each since over under from on between up down touch lot ticket case re
 serial qty quantity batch times date year day month hour minute second minimum maximum rated""".split())
 EXCEPT = re.compile(
     r"\b(?:except(?: for)?|exclud(?:es?|ed|ing)|not (?:for|on|applicable to|compatible with|supported on)"
-    r"|does(?:n't| not) (?:apply to|cover|support)|(?:never|do not) use (?:with|on|for))\b"
-    r"|不适用于?|不兼容|不支持|排除|禁止用于|,\s*not (?=[a-z]+-?\d)", re.I)
-DENIED = re.compile(r"\b(?:is |are )?(?:excluded|unsupported|incompatible|not (?:supported|covered|applicable))\b"
+    r"|does(?:n't| not) (?:apply to|cover|support)|(?:never|do not) (?:use|install|fit) (?:with|on|for|in))\b"
+    r"|不适用于?|不兼容|不支持|排除|禁止用于|禁止安装在|,\s*not (?=[a-z]+-?\d)", re.I)
+DENIED = re.compile(r"\b(?:is |are )?(?:excluded|unsupported|incompatible|prohibited|not (?:supported|covered|applicable))\b"
                     r"|不适用|除外", re.I)
 LOCAL = re.compile(r"(?:\b(?:on|for|applies (?:only )?to|models?)\s+|适用于?\s*)(?:the )?(?:[a-z]+ )?(" + CODE.pattern + ")", re.I)
 ONLY = re.compile(r"(?:\bapplies only to\b|\bonly applies to\b|仅适用于?)"
@@ -56,7 +56,7 @@ def excludes(text, question, target, named):
     # Fast path for the common case without any exclusion markers.
     lower = text.casefold()
     if not any(word in lower for word in ("not", "n't", "never", "except", "exclu", "unsupported",
-                                          "incompatible", "不", "排除", "禁止", "除外")):
+                                          "incompatible", "prohibited", "不", "排除", "禁止", "除外")):
         return False
 
     def referred(fragment):
