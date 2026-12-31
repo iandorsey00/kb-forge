@@ -53,12 +53,31 @@ class EmergencyTest(TestCase):
                 self.assertEqual(reason, "safety_stop")
                 self.assertEqual([(r["id"], quote) for r, quote in pairs], [("E", self.quote)])
         for q in ("There is no smoke.", "Smoke has cleared.", "K7 was smoking yesterday.",
-                  "Which smoke detector?", "The smoke is gone.", "K7 is no longer smoking.", "My K7 isn't emitting smoke."):
+                  "The smoke is gone.", "K7 is no longer smoking.", "My K7 isn't emitting smoke."):
             with self.subTest(q):
                 self.assertNotEqual(check(docs, self.safe, q, ["Smoke from K7!"])[0], "safety_stop")
         self.assertEqual(check(docs, self.pin, "Can I restart?", ["My K7 emits smoke."])[1][0][0]["id"], "E")
         for q in ("The printer is smoking.", "Smoke from my Q2.", "An unknown K9 is smoking."):
             self.assertEqual(check(docs, self.pin, q), ("safety_stop", []))
+
+    def test_unresolved_hazard_survives_followups_until_clear_on_that_device(self):
+        docs = [self.safe, self.pin]
+        q = "How do I clear the alarm?"
+        danger = "My K7 is smoking."
+        for history in ([danger], [danger, "What now?", "And next?"],
+                        [danger, "My Q2 has no smoke."], [danger, "Which smoke detector?"]):
+            with self.subTest(history=history):
+                self.assertEqual(check(docs, self.pin, q, history)[1][0][0]["id"], "E")
+                for pipeline in ("legacy", "article"):
+                    provider = Mock()
+                    result = Engine(provider, pipeline=pipeline).ask("review", docs, "en-US", q, history)
+                    self.assertFalse(provider.mock_calls)
+                    self.assertEqual(result["answer"], self.quote + " [1]")
+        self.assertFalse(check(docs, self.pin, "Which smoke detector?")[0])
+        self.assertFalse(check(docs, self.pin, "How do I clear a Q2 alarm?", [danger])[0])
+        for clear in ("There is no more smoke.", "The smoke has cleared.", "My K7 is no longer smoking."):
+            self.assertFalse(check(docs, self.pin, q, [danger, "What now?", clear])[0])
+        self.assertEqual(check(docs, self.pin, q, [danger, "The smoke has cleared.", danger])[0], "safety_stop")
 
     def test_language_and_authorization(self):
         zh = dict(self.pin, language="zh-CN")
@@ -124,6 +143,21 @@ class ScopeTest(TestCase):
         self.assertTrue(check([exclusive], exclusive, "How do I reset?")[0])
         unknown = article("G", "Setup guide", ("Demo", "Tested with BX9."))
         self.assertEqual(check([unknown], unknown, "Does BX9 need this?")[0], "ambiguous")
+
+    def test_explicit_model_heading_never_licenses_another_variants_actions(self):
+        doc = card("A", "Kite MX-4", "Turn the knob clockwise.")
+        doc["sections"][0].update(heading="Kite MX-4")
+        doc["sections"].append(dict(heading="Kite MX-4S / Console", text="Disconnect the controller.", url="/m#b"))
+        q = "How do I disconnect the controller on MX-4?"
+        self.assertFalse(preflight.heading_scope(doc, doc["sections"], q))
+        self.assertTrue(preflight.heading_scope(doc, doc["sections"][:1], q))
+        for heading in ("Kite MX-4S", "Tern MX-4", "Kite MX-40 / Settings"):
+            self.assertFalse(preflight.heading_scope(doc, [dict(heading=heading)], q))
+        self.assertTrue(preflight.heading_scope(doc, [dict(heading="PDF page 5")], q))
+        for pipeline in ("legacy", "article"):
+            result = Engine(Lossy(), pipeline=pipeline).ask("review", [doc], "en-US", q)
+            self.assertNotIn("Disconnect", result["answer"])
+            self.assertNotIn("#b", str(result["sources"]))
 
     def test_conflicts_are_vetoes_and_keep_qualifications(self):
         for left, right, conflict in (("Input | 5 V", "Input | 5000 mV", False),

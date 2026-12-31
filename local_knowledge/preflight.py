@@ -3,6 +3,7 @@ from collections import defaultdict
 import re
 
 from . import applicability, claims, safety
+from .applicability import heading_scope
 from .topics import terms
 from .summaries import SECRET
 
@@ -33,18 +34,57 @@ def commitment(text):
     return False
 
 
+def pending(rows, question, history):
+    """Carry unresolved risks through the supplied conversation window.
+
+    Only a denial or resolution of the *same* symptom and compatible
+    device clears a report. An explicit change of product can scope this
+    turn without erasing an earlier unresolved report on a different unit.
+    """
+    if not history or not any(safety.HAZARD.search(q) for q in history):
+        return safety.reports(question, ())
+
+    def compatible(left, right):
+        models, names = left
+        other_models, other_names = right
+        if names and other_names:
+            return bool(names & other_names)
+        return not models or not other_models or bool(models & other_models)
+
+    active = []
+    for turn in [*history, question]:
+        for clause in safety.observations(turn.replace("’", "'")):
+            if not safety.HAZARD.search(clause):
+                continue
+            products = applicability.targets(rows, clause)
+            if safety.reports(clause, ()):
+                active.append((clause, products))
+                continue
+            resolved = set()
+            for m in safety.HAZARD.finditer(clause):
+                if (safety.NEGATIVE.search(clause[:m.start()]) or safety.CLEARED.search(clause[m.end():])
+                        or safety.PAST.search(clause)):
+                    resolved.update(terms(m[0]))
+            if resolved:
+                active = [(report, ids) for report, ids in active
+                          if not resolved & terms(report) or not compatible(ids, products)]
+    current = applicability.targets(rows, question)
+    return [report for report, ids in active if compatible(ids, current)]
+
+
 def emergency(rows, question, history, pinned=None):
     """Find positive conditions on the *full* snapshot before matching scope.
 
     Return None for no hazard. An empty list denotes a credible hazard for
     which we cannot establish a safe, authorized remedy.
     """
-    reports = safety.reports(question, history)
+    reports = pending(rows, question, history)
     active = bool(reports)
     instructions = []
     # A conditional stop can describe a symptom outside our hazard vocabulary.
     for report in dict.fromkeys(reports or [question]):
-        matches = safety.stops_for(rows, report, () if active else history, literal=pinned is not None)
+        prior = () if active or any(safety.HAZARD.search(q) for q in history) else history
+        matches = safety.stops_for(rows, report, prior, literal=pinned is not None)
         if not matches:
             continue
         identity = report
@@ -58,7 +98,8 @@ def emergency(rows, question, history, pinned=None):
             identity += " " + " ".join(pinned.get("products") or [pinned["title"]])
             strengths = applicability.scores(rows, identity, strict=True)
         for row, quote in matches:
-            if (row["id"] not in strengths or not safety.same_device(report, row, quote)
+            if (row["id"] not in strengths or not heading_scope(row, [row], identity)
+                    or not safety.same_device(report, row, quote)
                     or commitment(quote) or SECRET.search(quote)):
                 continue
             if any(safety.DIRECTIVE.search(t) or SECRET.search(t) for t in (row["title"], row["heading"])):

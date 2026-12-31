@@ -321,6 +321,8 @@ class Engine:
             indices, boosts = catalog.applicability(rows, plan.focus, data)
         else:
             indices = scoped(rows, plan.focus, history, plan.family)
+        # A document-level match never licenses a sibling variant's steps.
+        indices = [i for i in indices if preflight.heading_scope(rows[i], [rows[i]], plan.focus)]
         semantic_start = perf_counter()
         similarities = [[0.] * len(indices)]
         try:

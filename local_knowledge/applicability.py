@@ -177,6 +177,8 @@ def scores(rows, question, *, strict=False):
             result[key] = 2
         elif target and any(local_label(r["excerpt"], target) for r in group) and not codes(" ".join(names[key])):
             result[key] = 1
+        elif target and not products and any(target & codes(r["heading"]) for r in group):
+            result[key] = 1
         elif target and not products and "|" in text and target & codes(text):
             result[key] = 1
         elif (target and products) or (named and names[key]):
@@ -186,3 +188,33 @@ def scores(rows, question, *, strict=False):
         else:
             result[key] = 0
     return result
+
+
+def heading_scope(pinned, spans, question):
+    """Check explicit model headings before passing a group to the writer.
+
+    Reject mixed groups intact. The caller can recheck a narrower, explicitly
+    selected section with all its dependencies. Page and list numbers aren't
+    products, and a bare word followed by a count needs a known label.
+    """
+    headings = {s.get("heading") or " / ".join(s.get("path", [])) for s in spans}
+    if not any(re.search(r"\d", h) for h in headings):
+        return True
+    names = labels(pinned)
+    declared = codes(" ".join(names)) or codes(pinned["title"])
+    target = requested(question, declared)
+    found = set()
+    for heading in headings:
+        for part in heading.split(" / "):
+            explicit = requested(part, declared | target)
+            if not explicit:
+                continue
+            if (declared and explicit - declared) or (target and explicit - target):
+                return False
+            # Identical codes can belong to incompatible product families.
+            if (match := re.fullmatch(r"([a-z]+)\s+([a-z]+[-_]?\d+[a-z-]*)", part.casefold())):
+                families = {label.split()[0] for label in names if " " in label and codes(label) & explicit}
+                if families and match[1] not in families | LABELS:
+                    return False
+            found.update(explicit)
+    return len(found) <= 1

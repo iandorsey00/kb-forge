@@ -133,8 +133,7 @@ def prepare(doc, ordinal, plan, budget):
                 or not allowed_operation(q, heading)):
             blocked.add(root_of(r))
             continue
-        models = catalog.codes(heading)
-        if target and models and not models & target:
+        if not applicability.heading_scope(doc, [r], q):
             blocked.add(root_of(r))
             continue
         labels = catalog.codes(r["title"] + " " + " ".join(r["products"]))
