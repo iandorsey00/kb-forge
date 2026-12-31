@@ -305,6 +305,227 @@ class BrowserTest(unittest.TestCase):
         self.js("window.dispatchEvent(new Event('pagehide'))")
         self.assertTrue(self.js("calls[3].opts.signal.aborted && !document.querySelector('section')"))
 
+    def test_reader_controls_reject_delayed_and_mixed_responses(self):
+        path = self.repo.article_path("FIELD-000001", "en-US")
+        meta, body = load_article(path)
+        save_article(path, dict(meta, title="Fixture <b>tag</b>"), body)
+        self.enterContext(patch.dict(os.environ, KBFORGE_CHAT_COLLECTION=str(self.repo.root),
+                                     KNOWLEDGE_REVIEW_KEY="r"*40, KBFORGE_CHAT_READER="1"))
+        self.workspace("/article?id=FIELD-000001&language=en-US", "!!document.querySelector('#ask-article')?.onclick")
+        self.click("#ask-article")
+        self.assertTrue(self.js("document.activeElement.matches('#article-reader textarea')"))
+        self.assertFalse(self.js("!!document.querySelector('#article-reader h2 b')"))
+        # Hold browser replies even after AbortController signals a disconnect.
+        self.js("""window.calls = [];
+            window.fetch = (url, opts) => new Promise(resolve => calls.push({url, resolve, opts}));
+            Object.defineProperty(navigator, 'clipboard', {value:{writeText: async value => window.copied=value}});
+            window.edition = {id:'FIELD-000001',language:'en-US',revision:1,status:'published'};
+            window.release = (i, text, version=1) => calls[i].resolve({ok:true,status:200,json:async()=>({
+                version,edition,classification:'documentary',notice:'',
+                claims:[{source:1,kind:'quotation',prefix:'  2. ',text}],
+                sources:[{...edition,title:'<script>',excerpt:text,url:'/article?id=FIELD-000001&language=en-US'}]})});
+            window.tick = null;
+            window.setInterval = callback => {window.tick=callback; return 1};
+            window.now = 0;
+            Object.defineProperty(performance, 'now', {value:() => window.now});""")
+        field = "#article-reader textarea"
+        self.input(field, "Which port?")
+        self.js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true}))")
+        self.assertTrue(self.js("calls.length===1 && calls[0].url==='/chat/reader' && calls[0].opts.body.has('locator')"))
+        self.js("window.now=62000; tick()")
+        self.assertIn("62 s", self.js("document.querySelector('#article-reader').innerText"))
+        self.click("#reader-cancel")
+        self.assertTrue(self.js("calls[0].opts.signal.aborted"))
+        self.click("#reader-retry")
+        self.js("release(0,'STALE'); release(1,'Inspect [1] and [34]. <img src=x>')")
+        self.wait(lambda: self.js("!!document.querySelector('.reader-log details')"), "fresh reply")
+        self.assertFalse(self.js("document.body.innerText.includes('STALE') || !!document.querySelector('.reader-log img')"))
+        self.assertEqual(self.js("document.querySelectorAll('.reader-log summary').length"), 1)
+        self.click(".reader-log .reader-row button")
+        self.assertIn("  2. Inspect [1] and [34].", self.js("window.copied"))
+        self.click(".reader-log .reader-row button:last-child")
+        self.assertIn("Revision 1", self.js("window.copied"))
+        self.assertIn("Inspect [1] and [34].", self.js("window.copied"))
+        submit = "#article-reader button[type=submit]"
+        self.input(field, "And next?")
+        self.click(submit)
+        self.assertEqual(self.js("JSON.parse(calls[2].opts.body.get('history'))"), ["Which port?"])
+        self.js("""const choice = document.querySelector('#article-reader select');
+            choice.selectedIndex = 1; choice.onchange(); release(2,'STALE')""")
+        self.assertTrue(self.js("calls[2].opts.signal.aborted && !document.querySelector('.reader-log section')"))
+        self.input(field, "What about this section?")
+        self.click(submit)
+        self.assertTrue(self.js("!!calls[3].opts.body.get('section') && calls[3].opts.body.get('history')==='[]'"))
+        self.click("#reader-clear")
+        self.js("release(3,'STALE')")
+        self.assertTrue(self.js("calls[3].opts.signal.aborted && document.querySelector('#article-reader').hidden"))
+        self.click("#ask-article")
+        self.input(field, "What is the purpose?")
+        self.click(submit)
+        self.js("""calls[4].resolve({ok:true,status:200,json:async()=>({
+            version:1,edition,classification:'explanation',notice:'Check the original.',
+            claims:[{source:1,kind:'generated',text:'Explanation.'},{source:1,kind:'quotation',text:'Original.'}],
+            sources:[{...edition,title:'Title',excerpt:'Original.',url:'/article?id=FIELD-000001&language=en-US'}]})})""")
+        self.wait(lambda: self.js("!!document.querySelector('.reader-log .generated')"), "explanation")
+        self.assertEqual(self.js("Array.from(document.querySelectorAll('.reader-kind'), n=>n.textContent)"),
+                         ["Generated explanation", "From the article"])
+        self.input(field, "Mixed versions?")
+        self.click(submit)
+        self.js("release(5,'STALE',2)")
+        self.wait(lambda: self.js("!!document.querySelector('#article-reader [role=alert]')"), "version rejection")
+        self.assertNotIn("STALE", self.js("document.body.innerText"))
+        self.assertEqual(self.js("calls.length"), 6)
+
+    def test_reader_english_chinese_and_reauthorization_over_http(self):
+        from http.server import ThreadingHTTPServer
+        from threading import Event
+        from local_knowledge import Engine
+        from local_knowledge.__main__ import Handler as Service
+        from test_network import running
+        from tools.reader_cases import install
+        from tools.reader_trial import Imprecise
+
+        self.repo = install(self.root / "reading")
+        service = self.enterContext(running(ThreadingHTTPServer(("127.0.0.1", 0), Service)))
+        service.keys = {"published": "p"*40, "review": "r"*40}
+        provider = Imprecise()
+        service.engine = Engine(provider)
+        self.enterContext(patch.dict(os.environ, KBFORGE_CHAT_COLLECTION=str(self.repo.root),
+                                     KNOWLEDGE_REVIEW_KEY=service.keys["review"], KBFORGE_CHAT_DRAFTS="1",
+                                     KNOWLEDGE_READER="1", KNOWLEDGE_PORT=str(service.server_port),
+                                     KBFORGE_CHAT_READER="1"))
+        field = "#article-reader textarea"
+        submit = "#article-reader button[type=submit]"
+        ready = "!!document.querySelector('#ask-article')?.onclick"
+        url = "/article?id=FIELD-001&language=en-US"
+
+        def size(width, height):
+            self.cdp("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=False)
+
+        def fits():
+            self.assertTrue(self.js("""[document.documentElement, document.querySelector('#article-reader'),
+                document.querySelector('.reader-log')].every(el => el.scrollWidth<=el.clientWidth+1)"""))
+
+        def ask(question, count=1):
+            self.input(field, question)
+            self.click(submit)
+            self.wait(lambda: self.js(f"document.querySelectorAll('.reader-log section').length==={count}"),
+                      "response over workspace/service HTTP", timeout=40)
+
+        size(1360, 940)
+        self.workspace(url, ready)
+        self.assertIn("trigger events", self.js("document.querySelector('article').innerText"))
+        self.click("#ask-article")
+        self.click("#article-reader header button")
+        self.assertTrue(self.js("document.activeElement.matches('article.publication')"))
+        self.assertEqual(provider.calls, 0)
+        self.click("#ask-article")
+        ask("What does the control lead do?")
+        self.assertIn("trigger events", self.js("document.querySelector('.reader-log').innerText"))
+        self.assertEqual(provider.calls, 1)
+        self.click(".reader-log summary")
+        self.assertIn("workstation", self.js("document.querySelector('.reader-log blockquote').innerText"))
+        self.wait(lambda: self.js("document.querySelector('#article-reader').innerText.includes('Answer visible')"),
+                  "visible answer timing")
+        self.js("window.scrollTo(0,0)")
+        fits()
+        self.capture_artifact("reader-desktop")
+        self.click(".reader-log details a")
+        self.assertTrue(self.js("!!document.activeElement.closest('article.publication')"))
+        ask("Which lead sends trigger events?", 2)
+        self.assertIn("control lead", self.js("document.querySelector('.reader-log section:last-child').innerText"))
+        size(768, 1024)
+        self.js("window.scrollTo(0,0)")
+        fits()
+        self.capture_artifact("reader-tablet")
+        self.click("#reader-clear")
+        self.assertFalse(self.js("!!document.querySelector('.reader-log section')"))
+        self.click("#ask-article")
+        self.click("#article-reader a[href='/catalog']")
+        self.wait(lambda: self.js("location.pathname==='/catalog'"), "catalog for source change")
+        self.workspace("/article?id=FIELD-014&language=en-US", ready)
+        self.click("#ask-article")
+        ask("Smoke from Cinder FX-8 twice in 20 seconds. How do I record a tile?")
+        self.assertIn("Kiln response card", self.js("document.querySelector('.reader-log').innerText"))
+        self.assertNotIn("Save the tile", self.js("document.querySelector('.reader-log').innerText"))
+        self.assertIn("FIELD-013", self.js("document.querySelector('.reader-log details a').href"))
+        self.assertIn("FIELD-014", self.js("document.querySelector('#article-reader header').innerText"))
+        self.workspace("/article?id=FIELD-022&language=en-US", ready)
+        self.click("#ask-article")
+        self.js("""const choice = document.querySelector('#article-reader select');
+            choice.value='Issue a duplicate'; choice.onchange()""")
+        ask("How do I issue a duplicate slip?")
+        response = self.js("document.querySelector('.reader-log').innerText")
+        self.assertIn("Choose Duplicate", response)
+        self.assertNotIn("Batch 0001", response)
+        self.click('.reader-log details:has(a[href$="#issue-a-duplicate"]) summary')
+        self.click('.reader-log details a[href$="#issue-a-duplicate"]')
+        self.assertEqual(self.js("document.activeElement.textContent"), "Issue a duplicate")
+        self.repo.config["workspace"] = {"background": "#142026", "accent": "#72d8cb"}
+        write_json(self.repo.root / "kbforge.yaml", self.repo.config)
+        size(390, 844)
+        self.workspace("/article?id=FIELD-003&language=zh-CN", ready)
+        self.assertEqual(self.js("document.querySelector('#ask-article').innerText"), "向本文提问")
+        self.click("#ask-article")
+        ask("如何校准双耳记录仪？")
+        self.assertIn("拔出测试片", self.js("document.querySelector('.reader-log').innerText"))
+        self.assertEqual(self.js("getComputedStyle(document.querySelector('#article-reader')).colorScheme"), "dark")
+        self.js("document.querySelector('#article-reader').scrollIntoView()")
+        fits()
+        self.capture_artifact("reader-phone")
+        size(320, 650)
+        fits()
+        self.assertFalse(self.js("document.querySelector('.reader-more').hidden"))
+        self.click(".reader-more")
+        self.wait(lambda: self.js("document.querySelector('.reader-log').scrollTop>0"), "procedure continuation")
+        self.click("#article-reader a[href='/chat']")
+        self.wait(lambda: self.js("location.pathname==='/chat' && !!document.querySelector('#conversation')"), "Chat")
+        self.assertFalse(self.js("!!document.querySelector('#article-reader')"))
+
+        # Refresh yields a new, empty conversation. A subsequent edit rejects the old locator.
+        self.workspace(url, ready)
+        self.click("#ask-article")
+        ask("What does the control lead do?")
+        self.cdp("Page.reload")
+        self.wait(lambda: self.js(f"{ready} && document.querySelector('#article-reader').hidden"), "article refresh")
+        self.click("#ask-article")
+        self.assertFalse(self.js("!!document.querySelector('.reader-log section')"))
+        path = self.repo.article_path("FIELD-001", "en-US")
+        meta, body = load_article(path)
+        save_article(path, dict(meta, revision=2), body)
+        self.input(field, "What does the control lead do?")
+        self.click(submit)
+        self.wait(lambda: self.js("!!document.querySelector('#article-reader [role=alert]')"), "stale locator")
+        self.assertFalse(self.js("!!document.querySelector('.reader-log section')"))
+
+        # Revoke draft eligibility while the local writer is running.
+        draft = "/article?id=FIELD-021&language=en-US"
+        self.workspace(draft, ready)
+        self.click("#ask-article")
+        self.assertIn("Unapproved draft", self.js("document.querySelector('.reader-badge').innerText"))
+        entered, release = Event(), Event()
+        original_read = provider.read
+
+        def delayed(data):
+            entered.set()
+            release.wait(15)
+            return original_read(data)
+
+        with patch.object(provider, "read", delayed):
+            self.input(field, "How often is the heartbeat sent?")
+            self.click(submit)
+            try:
+                self.assertTrue(entered.wait(30))
+                os.environ["KBFORGE_CHAT_DRAFTS"] = "0"
+            finally:
+                release.set()
+            self.wait(lambda: self.js("!!document.querySelector('#article-reader [role=alert]')"), "access revoked")
+            self.assertFalse(self.js("!!document.querySelector('.reader-log section')"))
+        self.workspace(draft, "!document.querySelector('#ask-article')")
+        os.environ["KBFORGE_CHAT_READER"] = "0"
+        self.workspace(url, "!document.querySelector('#ask-article')")
+        self.assertIn("workstation", self.js("document.querySelector('article').innerText"))
+
     def test_original_pdf_viewer_zoom_pan_and_download(self):
         from kbforge.pdf import pdf_available
         from test_source_catalog import vector_pdf

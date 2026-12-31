@@ -16,6 +16,7 @@ from time import perf_counter
 SLOTS = BoundedSemaphore(2)
 SCRIPT = Path(__file__).with_name("chat.js")
 JSON = "application/json; charset=utf-8"
+READER_FIELDS = {"locator", "pin", "article", "section", "version", "edition", "reader", "view", "revision"}
 
 
 def review_enabled(handler):
@@ -23,6 +24,31 @@ def review_enabled(handler):
     return bool(root and handler.repo and os.getenv("KNOWLEDGE_REVIEW_KEY")
                 and ip_address(handler.server.server_address[0]).is_loopback
                 and Path(root).is_absolute() and Path(root).resolve() == handler.repo.root)
+
+
+def article_controls(handler, path, meta, body):
+    """Keep the ordinary article available even when a pin cannot be issued."""
+    if os.getenv("KBFORGE_CHAT_READER") != "1" or not review_enabled(handler):
+        return "", ""
+    from .chat_reader import issue
+    try:
+        locator = issue(handler, path, meta, body)
+    except (OSError, ValueError, KeyError, TypeError):
+        return "", ""
+    if not locator:
+        return "", ""
+    language = escape(path.stem)
+    title = "向本文提问" if language.startswith("zh") else "Ask this article"
+    products = " · ".join(str(item) for item in (meta.get("products") or []))
+    trigger = f'''<button type="button" id="ask-article" lang="{language}" hidden
+        aria-controls="article-reader" aria-expanded="false">{title}</button>'''
+    return trigger, f'''<link rel="stylesheet" href="/chat/reader.css">
+<aside id="article-reader" class="panel no-print" hidden lang="{language}" aria-label="{title}"
+ data-id="{escape(path.parent.name)}" data-revision="{escape(str(meta["revision"]))}"
+ data-status="{escape(meta["status"])}" data-products="{escape(products)}">
+<form method="post" autocomplete="off" action="/chat/reader" data-locator="{escape(locator)}">
+{handler.form_token()}<input type="hidden" name="language" value="{language}">
+</form></aside><script src="/chat/reader.js" defer></script>'''
 
 
 def page(languages, label, token=""):
@@ -45,6 +71,8 @@ def request_answer(scope, source, values, peer=None):
     from .chat_feed import published, review
     from .repository import LANGUAGE
 
+    if READER_FIELDS.intersection(values) or values.get("mode") not in ("chat", "search"):
+        raise ValueError("Invalid Chat request")
     language = values["language"]
     history = json.loads(values["history"])
     if (not LANGUAGE.fullmatch(language) or not 0 < len(values["question"].strip()) <= 1000
@@ -124,6 +152,14 @@ def request_answer(scope, source, values, peer=None):
 def workspace(handler, method, path, values):
     if not review_enabled(handler):
         return handler.send_content("", 404)
+    if READER_FIELDS.intersection(values):
+        return handler.send_content("{}", 400, JSON)
+    if path in ("/chat/reader.js", "/chat/reader.css"):
+        if os.getenv("KBFORGE_CHAT_READER") != "1":
+            return handler.send_content("", 404)
+        mime = "text/javascript" if path.endswith(".js") else "text/css"
+        asset = SCRIPT.with_name("chat_reader" + Path(path).suffix)
+        return handler.send_content(asset.read_bytes(), content_type=mime)
     if method == "GET" and path == "/chat.js":
         return handler.send_content(SCRIPT.read_bytes(), content_type="text/javascript")
     if method == "GET":
@@ -163,7 +199,9 @@ def reader(handler, path, origin):
             if (path != "/chat" or handler.headers.get_all("Origin") != [origin]
                     or handler.headers.get("X-KB-Chat") != "1" or not 0 < size <= 65536):
                 return handler.reply(403, b"Invalid chat request.")
-            fields = parse_qs(handler.rfile.read(size).decode(), max_num_fields=8)
+            fields = parse_qs(handler.rfile.read(size).decode(), keep_blank_values=True, max_num_fields=8)
+            if READER_FIELDS.intersection(fields) or any(len(v) != 1 for v in fields.values()):
+                return handler.reply(400, b"Invalid chat request.")
             body = query("published", site, {k: v[0] for k, v in fields.items()})
             mime = JSON
         elif path == "/chat.js":

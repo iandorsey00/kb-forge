@@ -233,7 +233,7 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
 
     def dispatch(self, method):
         manager = getattr(self.server, "collection_manager", None)
-        mutation = method == "POST" and self.path.partition("?")[0] != "/chat"
+        mutation = method == "POST" and self.path.partition("?")[0] not in ("/chat", "/chat/reader")
         with manager.write_lock if manager and mutation else nullcontext():
             self.dispatch_request(method, manager)
 
@@ -300,8 +300,13 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
                 # Keep form mutations tied to this server process and bound upload size.
                 size = int(self.headers.get("Content-Length", "0"))
                 limit = 24 * 1024 * 1024 if target.path in ("/import", "/import/docx", "/import/documents", PROPOSALS) else 12 * 1024 * 1024
-                if target.path == "/chat":
+                if target.path in ("/chat", "/chat/reader"):
                     limit = 65536
+                if target.path == "/chat/reader" and (
+                    target.query or origins != [f"http://{host}"] or self.headers.get_all("X-KB-Chat") != ["1"]
+                    or len(self.headers.get_all("Content-Length", [])) != 1 or "Transfer-Encoding" in self.headers
+                ):
+                    return self.send_content("{}", 403, chat.JSON)
                 if not 0 < size <= limit:
                     raise ValueError("The form is empty or exceeds the upload limit.")
                 if (
@@ -319,6 +324,10 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
                         else 50 if target.path == SOURCE_ASSIGNMENTS else 0
                     ),
                 )
+                if target.path in ("/chat", "/chat/reader") and (
+                    any(len(items) != 1 for items in form.values()) or params.keys() & form.keys()
+                ):
+                    return self.send_content("{}", 400, chat.JSON)
                 params.update(form)
                 if not secrets.compare_digest(
                     form.get("_token", [""])[0].encode(), self.token.encode()
@@ -351,7 +360,14 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
                 values["edition"] = form.get("edition", [])
             if target.path == SOURCE_ASSIGNMENTS and method == "POST":
                 values["source_records"] = form.get("source_record", [])
-            if target.path == "/chat" or (method == "GET" and target.path == "/chat.js"):
+            if target.path == "/chat/reader" and method == "POST":
+                if not chat.review_enabled(self) or os.getenv("KBFORGE_CHAT_READER") != "1":
+                    return self.send_content("{}", 403, chat.JSON)
+                from .chat_reader import workspace
+                return workspace(self, values)
+            if target.path == "/chat" or (method == "GET" and target.path in (
+                "/chat.js", "/chat/reader.js", "/chat/reader.css"
+            )):
                 return chat.workspace(self, method, target.path, values)
             if target.path in SOURCE_ROUTES:
                 self.source_dispatch(method, target.path, values)
@@ -1079,12 +1095,13 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
             action_menu("Download", [("Original PDF", article_url(path, "pdf") + "&download=1")])
             if original else ""
         )
+        trigger, panel = chat.article_controls(self, path, metadata, body)
         self.page(
             "Article",
             f"""<div class="toolbar no-print" aria-label="Article actions">
 <a class="button secondary" href="{esc(article_url(path, 'edit'))}">Edit</a>
 <a class="button" href="{esc(article_url(path, 'publish'))}">Publish</a>
-{original_download}{menu}{alternates}</div>
+{trigger}{original_download}{menu}{alternates}</div>{panel}
 {branded_article(self.repo, path, article=(metadata, body), document_detail=review_note, show_original_link=not original, citable=chat.review_enabled(self))}""",
             publication=True,
         )
