@@ -88,7 +88,7 @@ def outline(root, path, body, options):
     return readable.sections, readable.spans
 
 
-def review(repo, language, drafts, warnings, *, structured=False):
+def review(repo, language, drafts, warnings, *, structured=False, records=None):
     """Read and authorize every file on both passes. Only hashes run concurrently."""
     pending = deque()
     def finish(item):
@@ -107,7 +107,7 @@ def review(repo, language, drafts, warnings, *, structured=False):
         return doc
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for doc, attachment, url in review_editions(repo, language, drafts, warnings, structured):
+        for doc, attachment, url in review_editions(repo, language, drafts, warnings, structured, records):
             future = pool.submit(pdf_digest, attachment) if attachment else None
             pending.append((doc, attachment, url, future))
             if len(pending) >= 8:
@@ -116,9 +116,9 @@ def review(repo, language, drafts, warnings, *, structured=False):
             yield finish(pending.popleft())
 
 
-def review_editions(repo, language, drafts, warnings, structured=False):
+def review_editions(repo, language, drafts, warnings, structured=False, records=None):
     allowed = ("published", "draft") if drafts else ("published",)
-    for path, meta, body, error in repo.scan():
+    for path, meta, body, error in (repo.scan() if records is None else records):
         if (error or path.stem != language or meta.get("status") not in allowed
                 or meta.get("language") != language or meta.get("id") != path.parent.name):
             continue
