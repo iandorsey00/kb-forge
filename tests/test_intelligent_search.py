@@ -141,6 +141,7 @@ class SearchTest(unittest.TestCase):
         engine.cache.save(partition, {fingerprint("other"): [1, 0]})
         summaries = self.root / "summary.sqlite"
         summary_provider = Embed()
+        summary_provider.context = 8192
         summary_provider.generation_identity = lambda: "fictional-summary-model"
         summary_provider.summarize = lambda *_: "Bench reference"
         catalog = Catalog(summaries, "fictional-collection", summary_provider)
