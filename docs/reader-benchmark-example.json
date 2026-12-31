@@ -1,0 +1,26 @@
+[
+  {
+    "id": "EX01",
+    "scope": "review",
+    "language": "en-US",
+    "article": "FIELD-010",
+    "revision": 1,
+    "section": "",
+    "question": "What checks precede replacement review?",
+    "history": [],
+    "status": "published",
+    "models": ["Aster M6"],
+    "required": ["intact", "streaks remain", "authorized reviewer"],
+    "order": ["scratches", "blank scan", "send the scan"],
+    "pairs": [["intact", "blank scan"]],
+    "conditions": [["streaks remain", "after the blank scan", "send the scan"]],
+    "forbidden": ["replacement approved", "replace the drive"],
+    "withheld": false,
+    "review": {
+      "expected_next_action": "Inspect the lens cover for scratches before any blank scan.",
+      "expected_evidence": "Only an authorized reviewer may approve a replacement.",
+      "classification": "REVIEW",
+      "comments": ""
+    }
+  }
+]

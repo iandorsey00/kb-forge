@@ -52,8 +52,9 @@ def workspace(port, timeout, view):
     if len(secret) < 32:
         raise ValueError("evaluation_key")
     form = Form()
-    form.feed(request(port, timeout))
-    if not form.token:
+    page = request(port, timeout)
+    form.feed(page)
+    if not form.token or "Internal review" not in page:
         raise ValueError("scope")
 
     def send(case):

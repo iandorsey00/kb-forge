@@ -216,7 +216,7 @@ def cases():
     add(23, "What does the short coil do on its own?", withheld=True, forbidden=["short coil enables tracking"])
     add(24, "如何交接班？", order=["检查水位", "低于红线", "禁止启动", "值班卡", "选择交接", "新班次"])
     add(25, "How do I install the dial?", withheld=True)
-    add(26, "Which key should I use?", alternatives=[["east", "gray"], ["west", "brass"]])
+    add(26, "Which key should I use?", choices=[["east", "gray"], ["west", "brass"]])
     add(27, "How do I load the tape roll and check the label?", order=proof)
     add(28, "Where does the red cable go?", order=["Recorder OUT", "Monitor IN"])
     add(29, "Which volume should I set for the blue channel?", withheld=True)

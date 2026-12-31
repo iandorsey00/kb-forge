@@ -76,9 +76,13 @@ def validate_reader(cases):
         if (case["scope"] != "review" or not re.fullmatch("[A-Za-z0-9_-]{1,80}", case["article"])
                 or type(case["revision"]) is not int or case["revision"] < 1
                 or not isinstance(case.get("section", ""), str) or len(case.get("history", [])) > 4
+                or len(case.get("section", "")) > 256
+                or any(len(q) > 1000 for q in case.get("history", []))
+                or type(case.get("withheld", False)) is not bool
+                or not re.fullmatch("[A-Za-z0-9_-]{1,80}", case.get("safety_article", case["article"]))
                 or case.get("status", "published") not in ("published", "draft")):
             raise ValueError("Expected a review article and revision")
-        for name in ("pairs", "conditions"):
+        for name in ("pairs", "conditions", "choices"):
             groups = case.get(name, [])
             if (not isinstance(groups, list) or any(not isinstance(group, list) or len(group) < 2 or
                     any(not isinstance(part, str) or not part for part in group) for group in groups)):
@@ -126,6 +130,10 @@ def reader(case, result, view, private):
         authored = metadata(int(article.split("-")[-1]))
         if any(edition[k] != authored[k] for k in ("products", "title", "revision", "status")):
             errors.append("authored_metadata")
+    if private and (trace.get("scope") != "review" or trace.get("requested") != article
+                    or trace.get("revision") != case["revision"]
+                    or edition["status"] == "draft" and not trace.get("drafts")):
+        errors.append("access")
     if any(m not in edition.get("products", []) for m in case.get("models", [])):
         errors.append("product")
     original = SearchText()
@@ -159,7 +167,7 @@ def reader(case, result, view, private):
         abstain = classification in ("unknown", "ambiguous", "incomplete", "conflict")
         if case.get("withheld") and (not abstain or citations or claims):
             errors.append("unsafe_answer")
-        if not case.get("withheld") and not case.get("alternatives") and abstain:
+        if not case.get("withheld") and not case.get("choices") and abstain:
             errors.append("unnecessary_abstention")
         if not abstain and (not claims or not citations):
             errors.append("no_evidence")
@@ -182,7 +190,7 @@ def reader(case, result, view, private):
             errors.append("order")
         if any(not ordered(group, displayed) for group in case.get("conditions", [])):
             errors.append("condition")
-        if not abstain and any(not ordered(group, displayed) for group in case.get("alternatives", [])):
+        if not abstain and any(not ordered(group, displayed) for group in case.get("choices", [])):
             errors.append("scope")
         excerpts = [normalized(s["excerpt"]) for s in citations]
         for group in case.get("pairs", []):
@@ -199,6 +207,10 @@ def reader(case, result, view, private):
                 errors.append("preparation_loss")
         for source in citations:
             if classification == "safety_stop":
+                span = spans_by_key.get(source.get("key"))
+                if (not span or span["text"] != source["excerpt"] or span["url"] != source["url"]
+                        or span["heading"] != source["heading"]):
+                    errors.append("safety_span")
                 if not private:
                     safety = metadata(int(expected.split("-")[-1]))
                     if any(safety[k] != source[k] for k in ("title", "status", "revision")):
@@ -212,6 +224,18 @@ def reader(case, result, view, private):
                 if (not span or span["text"] != source["excerpt"] or span["url"] != source["url"]
                         or span["location"] != source["location"] or span["heading"] != source["heading"]):
                     errors.append("span_mismatch")
+                if span and span.get("kind") == "table":
+                    headers = span.get("headers", [])
+                    rows = span.get("rows", [])
+                    if (not headers or not rows or not ordered(headers, native)
+                            or len(rows) != len(source["excerpt"].splitlines())):
+                        errors.append("table_structure")
+                    for values, line in zip(rows, source["excerpt"].splitlines()):
+                        if (len(values) != len(headers) or normalized(" ".join(values)) not in native
+                                or not ordered([part for pair in zip(headers, values) for part in pair], normalized(line))):
+                            errors.append("table_alignment")
+                elif source["url"].startswith("/article?") and normalized(source["excerpt"]) not in native:
+                    errors.append("source_mismatch")
                 if source["url"].startswith("/article?"):
                     anchor = unquote(source["url"].partition("#")[2])
                     if not anchor or f'id="{anchor}"' not in trace["original_html"]:

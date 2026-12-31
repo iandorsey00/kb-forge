@@ -32,7 +32,7 @@ from tools.manual_cases import evaluate, manuals, questions
 OUTCOMES = {"PASS", "FAIL", "ABSTAIN", "REVIEW", "ERROR", "SKIPPED", "CANCELED"}
 DEFAULT_ROOT = Path(os.getenv("LOCALAPPDATA", Path.home())) / "KBForgeChatPilot" / "runs"
 TIMINGS = ("original_ms", "validation_ms", "process_cpu_ms", "reauthorization_ms", "coverage_ms", "recovery_ms", "expansion_ms", "selection_ms", "total_ms", "retrieval_ms", "semantic_ms", "extraction_ms", "revalidation_ms", "generation_ms", "preparation_ms")
-COUNTS = ("available", "omitted", "selections", "exact", "reader_version", "output_budget", "summary_calls", "reconciliations", "proposed", "accepted", "recovered", "request_bytes", "observed_calls",
+COUNTS = ("service_version", "available", "omitted", "selections", "exact", "reader_version", "output_budget", "summary_calls", "reconciliations", "proposed", "accepted", "recovered", "request_bytes", "observed_calls",
           "original_selection_count", "complementary_considered", "complementary_accepted",
           "complementary_restored", "proposal_count", "parsed_claims", "invalid_claims",
           "selection_prompt_eval_count", "selection_eval_count", "eligible_articles", "product_boosts", "product_penalties", "product_exclusions", "primary_rank",
@@ -439,7 +439,7 @@ def safe_metrics(data):
     for key in ("context_limited", "response_completed", "generation_attempted", "generation_completed", "partial_context", "selection_completed", "reading_omitted"):
         if key in data or data.get("path") != "reader":
             output[key] = bool(data.get(key))
-    for key in ("response_issue", "documentary_fallback", "completion_reason", "pipeline", "style", "selection_outcome", "expansion", "intent", "generation_model", "embedding_model", "path", "fallback", "abstention", "semantic_failure", "safety_reason"):
+    for key in ("prompt_version", "response_issue", "documentary_fallback", "completion_reason", "pipeline", "style", "selection_outcome", "expansion", "intent", "generation_model", "embedding_model", "path", "fallback", "abstention", "semantic_failure", "safety_reason"):
         if re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", str(data.get(key) or "")):
             output[key] = data[key]
     for key in ("rejection_reasons", "invalidation", "invalid_vectors", "batch_failures", "pdf_warnings", "rejected"):
