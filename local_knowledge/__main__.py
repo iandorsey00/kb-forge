@@ -36,7 +36,7 @@ class Ollama:
             if action == "tags":
                 connection.request("GET", "/api/tags")
             else:
-                connection.request("POST", "/api/" + action, json.dumps(payload),
+                connection.request("POST", "/api/" + action, json.dumps(payload, ensure_ascii=False).encode(),
                                    {"Content-Type": "application/json"})
             response = connection.getresponse()
             if action == "embed" and response.status not in (200, 400, 413, 422):
@@ -126,6 +126,19 @@ class Ollama:
             "Prefer published if equally applicable. primary: one key. alternatives: two keys only for requested "
             "distinct methods or separate missing properties. clarify or unknown: empty keys. Never answer.",
             dict(question=question, history=history, candidates=catalog, language=language), 100, schema)
+
+    def read_packet(self, packet, stats):
+        try:
+            self.local(self.model)
+            result = self.call("chat", **packet)
+        except (ValueError, LookupError) as error:
+            raise OSError("Local model unavailable") from error
+        for field in ("prompt_eval_count", "eval_count"):
+            if isinstance(result.get(field), int):
+                stats[field] = result[field]
+        if result.get("done") is not True or result.get("done_reason") == "length":
+            raise ValueError("Incomplete reader response")
+        return json.loads(result["message"]["content"])
 
     def generate(self, data):
         system = """Select the smallest set of evidence IDs that directly answers the question.
@@ -284,15 +297,38 @@ class Handler(BaseHTTPRequestHandler):
         scope = next((key for key, secret in self.server.keys.items()
                       if secrets.compare_digest(token, ("Bearer " + secret).encode())), None)
         index = self.path == "/v1/index"
+        reader = self.path == "/v1/reader"
         if (not scope or self.headers.get("Origin") or index != (scope == "index")
                 or self.path == "/v1/progress" and scope != "review"
-                or self.path not in ("/v1/chat", "/v1/search", "/v1/index", "/v1/progress")):
+                or reader and (scope != "review" or os.getenv("KNOWLEDGE_READER") != "1"
+                               or len(self.headers.get_all("Authorization", [])) != 1
+                               or self.headers.get_all("Origin") is not None)
+                or self.path not in ("/v1/reader", "/v1/chat", "/v1/search", "/v1/index", "/v1/progress")):
             return self.deny()
         try:
             size = int(self.headers.get("Content-Length", 0))
             if not 0 < size <= 32 << 20:
                 return self.reply(413, {})
             data = json.loads(self.rfile.read(size))
+            if reader:
+                from .reader import read
+                docs = data["documents"]
+                if (type(data["version"]) is not int or data["version"] != 1
+                        or not re.fullmatch("[a-f0-9]{64}", data["snapshot"])
+                        or not isinstance(docs, list) or not isinstance(data["drafts"], bool)
+                        or any(d["language"] != data["language"] or
+                               d["status"] == "draft" and not data["drafts"] for d in docs)):
+                    return self.reply(400, {})
+                pin, = [d for d in docs if d["id"] == data["article"]]
+                result = read(self.server.engine.provider, docs, pin, data["question"], data["history"],
+                              view=data["view"], section=data["section"], trace=data["trace"] is True,
+                              cancelled=self.disconnected)
+                if (os.getenv("KNOWLEDGE_READER") != "1" or not secrets.compare_digest(
+                        token, ("Bearer " + self.server.keys["review"]).encode())):
+                    return self.reply(403, {})
+                return self.reply(200, dict(result, snapshot=data["snapshot"]))
+            if isinstance(data, dict) and data.keys() & {"locator", "pin", "edition", "view", "snapshot"}:
+                return self.reply(400, {})
             if index:
                 catalog = self.server.engine.catalog
                 if not catalog:
