@@ -10,7 +10,7 @@ import re
 from . import applicability, preflight, relevance
 from .references import STEP, inspect_spans
 from .safety import WARNING
-from .topics import UNIT_NAMES, terms
+from .topics import HAN, UNIT_NAMES, terms
 
 
 # These identify supporting material to keep. No task requires a recognized name.
@@ -83,8 +83,9 @@ class Reading:
         for s in self.spans:
             if s["key"] not in self.omit or s["key"] in self.blocked:
                 self.groups[s["anchor"]].append(s)
-                if (s["key"] in self.blocked and re.match(
-                        r"(?:if|when|unless|until|follow|check|only)\b|若|如果|仅", s["text"], re.I)):
+                if s["key"] in self.blocked and (
+                        re.match(r"(?:if|when|unless|until|follow|check|only)\b|若|如果|仅", s["text"], re.I)
+                        or relevance.DECISION.search(question) and relevance.REVIEW.search(s["text"])):
                     self.controls.add(s["anchor"])
         self.support = self.controls - {a for a, group in self.groups.items()
                                         if any(numbered(s) for s in group)}
@@ -227,10 +228,17 @@ def applicable_answer(plan, evidence, selected, focus, function, sequence):
     actions = [s for s in group if numbered(s)]
     procedure = bool(actions or sequence)
     match = any(topic & terms(s["text"]) or relevance.heading_answer(s, topic, q) for s in choice)
-    if not match and not (procedure and (topic & terms(body) or any(
-            topic & terms(s["heading"]) for s in choice) or
-            len(topic & terms(plan.edition["title"])) >= 2 or
-            relevance.procedure_subject(q, plan.edition["title"]))):
+    # A title may stand in for a missing heading, never override a
+    # different task identified by a populated heading.
+    title = plan.edition["title"]
+    title_task = bool(actions) and all(not s["path"] for s in actions) and relevance.procedure_subject(q, title)
+    if not match and actions and HAN.search(q) and len(topic & terms(title)) >= 2:
+        # A coordinated phrase can share a suffix across two actions. The
+        # characters can recur separately with no intact bigram in common.
+        subject = set("".join(HAN.findall(q))) - set(title)
+        match = len(subject.intersection("".join(s["text"] for s in actions))) >= 3
+    if not match and not (procedure and (title_task or topic & terms(body)
+                                         or any(topic & terms(s["heading"]) for s in choice))):
         return [], False, "unrelated"
 
     support = terms(body + " " + " ".join(s["heading"] for s in group))
@@ -254,7 +262,9 @@ def applicable_answer(plan, evidence, selected, focus, function, sequence):
             return [s for s in group if s in applicable or WARNING.search(s["text"]) or
                     PROHIBITION.search(s["text"]) or relevance.QUALIFICATION.search(s["text"])], False, ""
         if not INDEPENDENT.search(q):
-            combined = [s for s in choice if COMBINED.search(s["text"]) and topic & terms(s["text"])]
+            combined = [s for s in choice if any(
+                COMBINED.search(part) and topic & terms(part) and obj <= terms(part)
+                for part in re.split(r"[.!?。！？]", s["text"]))]
             if combined:
                 return combined, False, "combined_only"
         return [], False, "missing_property"
@@ -336,4 +346,3 @@ def notice(label, stats, edition, question, zh, default):
     if limitation in MESSAGES:
         return MESSAGES[limitation][zh]
     return MESSAGES["missing_evidence"][zh] if label == "unknown" else default
-

@@ -141,3 +141,33 @@ class EditionTest(unittest.TestCase):
         body = "## Setup\n\nThe motor must stop before switching.\n\n" + setup
         self.assertIn("must stop", self.ask(body, q, section="Power")["answer"])
 
+    def test_unrelated_title_and_broken_review_link(self):
+        title = "Acoustic shroud"
+        question = "How do I use the acoustic shroud?"
+        wrong = self.ask("## Shipping container\n\n1. Wrap the carton.\n2. Close the box.", question, title=title)
+        self.assertFalse(wrong["sources"])
+        good = self.ask("1. Turn the collar.\n2. Tighten the clamp.", question, title=title)
+        self.assertEqual(good["classification"], "procedure")
+        combined = "The wire and cord together transmit power. The green cord is marked with a circle."
+        self.assertFalse(self.ask(combined, "What does the green cord do?")["sources"])
+        broken = ("## Evidence\n\nInspect the rotor and follow [review](#absent).\n\n"
+                  "## Authority\n\nIf the rotor is bent, request repair review by the authorized manager.")
+        result = self.ask(broken, "What checks precede repair review?")
+        self.assertEqual(result["classification"], "incomplete")
+        self.assertEqual(result["retrieval"]["generation_calls"], 0)
+        self.assertEqual(result["trace"]["triggers"], ["s1"])
+
+    def test_separate_intact_procedure_can_be_selected_without_splicing(self):
+        body = ("## Charging\n\n1. Unplug sensor.\n2. Connect battery to charger.\n\n"
+                "## Firmware repair\n\nRemove battery, then reset controller.")
+        result = self.ask(body, "How do I connect the battery to the charger?")
+        self.assertEqual(result["classification"], "procedure")
+        self.assertEqual([s["heading"] for s in result["sources"]], ["Charging", "Charging"])
+        self.assertNotIn("reset controller", result["answer"])
+
+    def test_chinese_compound_subject_needs_support_in_actions_too(self):
+        title, question = "清点海岸样本", "怎样清点南北两区的样本？"
+        good = self.ask("## 分区记录\n\n1. 选择北区。\n2. 选择南区。", question, title=title)
+        self.assertEqual(good["classification"], "procedure")
+        wrong = self.ask("## 装箱\n\n1. 放入箱中。\n2. 盖上箱盖。", question, title=title)
+        self.assertFalse(wrong["sources"])

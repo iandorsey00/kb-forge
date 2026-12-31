@@ -325,7 +325,7 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
         if issue == "budget":
             stats["context_limited"] = True
             return finish("incomplete", "context_limit")
-        if issue in ("scope", "ambiguous_section", "unknown_section"):
+        if issue in ("scope", "ambiguous_section"):
             return finish("ambiguous", "incompatible_scope" if issue == "scope" else "ambiguous_scope")
         if issue == "conflict":
             return finish("conflict", "conflicting_evidence")
