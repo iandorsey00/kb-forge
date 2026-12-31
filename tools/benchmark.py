@@ -103,9 +103,30 @@ def ordered(steps, text):
     return True
 
 
+def native_text(html, *, inline):
+    """Preserve authored spaces beside inline links without joining adjacent blocks."""
+    from kbforge.site_api import HEADING_TAGS, SearchText
+
+    class VisibleText(SearchText):
+        boundaries = HEADING_TAGS | {"p", "div", "li", "br", "td", "th", "pre", "hr", "blockquote"}
+
+        def handle_starttag(self, tag, attrs):
+            super().handle_starttag(tag, attrs)
+            if tag in self.boundaries:
+                self.parts.append(" ")
+
+        def handle_endtag(self, tag):
+            if tag in self.boundaries:
+                self.parts.append(" ")
+
+    # Retain the original 39-case control's historical extraction exactly.
+    original = VisibleText() if inline else SearchText()
+    original.feed(html)
+    return normalized(("" if inline else " ").join(original.parts))
+
+
 def reader(case, result, view, private, *, metadata=None, inline=False):
     """Independent mechanical checks. A passing private transaction still needs review."""
-    from kbforge.site_api import SearchText
     from urllib.parse import unquote, urlencode
 
     errors = []
@@ -137,11 +158,7 @@ def reader(case, result, view, private, *, metadata=None, inline=False):
         errors.append("access")
     if any(m not in edition.get("products", []) for m in case.get("models", [])):
         errors.append("product")
-    original = SearchText()
-    original.feed(trace["original_html"])
-    # The challenge preserves the actual inline text of Pandoc links, including
-    # adjacent punctuation. Keep the original 39-case comparison unchanged.
-    native = normalized(("" if inline else " ").join(original.parts))
+    native = native_text(trace["original_html"], inline=private or inline)
     if normalized(article) not in native or normalized(edition["title"]) not in native:
         errors.append("original")
     if any(metrics.get(key) != 0 for key in ("embedding_requests", "query_calls", "passage_calls", "selection_calls",

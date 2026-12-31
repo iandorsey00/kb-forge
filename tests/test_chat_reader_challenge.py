@@ -195,8 +195,13 @@ class ChallengeTest(unittest.TestCase):
     def test_linked_punctuation_is_preserved(self):
         display = self.authored_display("K02", range(1, 10))
         self.assertEqual(self.grade("K02", display), ("PASS", []))
+        case = self.tasks["K02"]
+        display["trace"].update(scope="review", requested=case["article"], revision=case["revision"])
+        self.assertEqual(benchmark.reader(case, display, "assist", True), ("REVIEW", ["human_review"]))
         html = display["trace"]["original_html"]
         self.assertIn("Step 2</a>.", html)
-        for replacement in ("Step 2</a>!", "Step 2</a> .", "Step 3</a>."):
+        for replacement in ("Step 2</a>!", "Step 2</a> .", "Step 3</a>.", "Step 2</a><br>.",
+                            "Step 2</a></p><p>."):
             display["trace"]["original_html"] = html.replace("Step 2</a>.", replacement)
             self.assertIn("source_mismatch", self.grade("K02", display)[1])
+            self.assertIn("source_mismatch", benchmark.reader(case, display, "assist", True)[1])

@@ -503,8 +503,7 @@ def cases():
 
 def reader(case, result, view, private):
     """Keep all original contract checks and independently verify source relationships."""
-    # Preserve inline boundaries exactly (including punctuation after </a>).
-    # Pandoc separates block and table cells in the native output itself.
+    # Preserve inline boundaries exactly, including punctuation after </a>.
     status, reasons = benchmark.reader(case, result, view, private, metadata=metadata, inline=True)
     if view == "source" or status == "ERROR" or private:
         return status, reasons
