@@ -46,8 +46,8 @@
 #search-document .search-table table { min-width: 21rem; }
 #search-document :is(img, svg) { max-width: 100%; }
 #search-document [data-kb-search-hit], #search-document h1 { scroll-margin-block-start: 10rem; }
-#search-document .kb-selected { outline: 3px solid var(--search-selected); outline-offset: 2px; }
-#search-document tr.kb-selected > * { box-shadow: inset 0 -3px var(--search-selected); }
+#search-document [data-kb-search-active] { outline: 3px solid var(--search-selected); outline-offset: 2px; }
+#search-document tr[data-kb-search-active] > * { box-shadow: inset 0 -3px var(--search-selected); }
 #knowledge-search :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 @media (max-width: 520px) {
   .search-filters label { flex-basis: 40%; }
@@ -56,7 +56,7 @@
 }
 @media print {
   #search-document .search-table { overflow: visible; }
-  #search-document .kb-selected { outline: none; }
-  #search-document tr.kb-selected > * { box-shadow: none; }
+  #search-document [data-kb-search-active] { outline: none; }
+  #search-document tr[data-kb-search-active] > * { box-shadow: none; }
   ::highlight(kb-source) { color: inherit; background: transparent; }
 }

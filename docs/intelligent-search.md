@@ -13,7 +13,7 @@ Use **Intelligent Search** in workspace navigation. Enter an article number, mod
 
 ## Activation and rollback
 
-Use an isolated workspace and a collection copy. The review key is a high-entropy, process-scoped local credential. Generate a fresh key in an isolated trial. Keep credential values out of source files, clipboard and command arguments.
+Use the full pilot checkout, an isolated workspace and a collection copy. The review key is a high-entropy, process-scoped local credential. Generate a fresh key in an isolated trial. Keep credential values out of source files, clipboard and command arguments.
 
 ~~~powershell
 $c = (Resolve-Path 'C:\Pilot\fictional-collection').Path

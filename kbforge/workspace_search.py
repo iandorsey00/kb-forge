@@ -15,11 +15,6 @@ from threading import Lock
 from time import monotonic, perf_counter
 from urllib.parse import urlencode
 
-from local_knowledge import Engine
-from local_knowledge.__main__ import Ollama
-from local_knowledge.diagnostics import Cancelled, elapsed
-from local_knowledge.search import SearchRequest, search
-
 from . import search_projection as projection
 from .chat import JSON
 from .chat_reader import disconnected, eligible, encode
@@ -86,6 +81,8 @@ class Preparation:
 
     @staticmethod
     def timed(func, args):
+        from local_knowledge.diagnostics import elapsed
+
         start = perf_counter()
         return func(*args), elapsed(start)
 
@@ -123,11 +120,16 @@ class WorkspaceIndex:
         self.engine = None
         self.semantic_slot = Lock()
         if semantic:
+            from local_knowledge import Engine
+            from local_knowledge.__main__ import Ollama
+
             provider = Ollama()
             provider.timeout = min(provider.timeout, 4)
             self.engine = Engine(provider, pipeline="legacy", style="structured", expand=False)
 
     def snapshot(self, repo, drafts, *, cancelled=lambda: False):
+        from local_knowledge.diagnostics import Cancelled
+
         settings = digest(repo.config)
         ocr = os.getenv("KBFORGE_CHAT_OCR", "")
         counts = dict(editions=0, markdown_pending=0, pdf_pending=0, unavailable=0, partial=0,
@@ -247,6 +249,9 @@ def pdf_url(handler, auth, doc, page, proof):
 
 
 def results(handler, auth, fields):
+    from local_knowledge.diagnostics import Cancelled, elapsed
+    from local_knowledge.search import SearchRequest, search
+
     request = SearchRequest(fields.get("q", ""), fields.get("language", ""), fields.get("status", ""),
                             fields.get("product", ""), fields.get("category", ""), fields.get("mode", "hybrid"),
                             int(fields.get("page", "1")))
@@ -377,6 +382,10 @@ def workspace(handler, method, route, fields):
     auth = access(handler)
     if auth is None:
         return handler.send_content("", 404)
+    try:
+        from local_knowledge.diagnostics import Cancelled
+    except ModuleNotFoundError:
+        return handler.send_content("{}", 503, JSON)
     try:
         if method == "GET" and route in ("/search.js", "/search.css"):
             content_type = "text/javascript" if route.endswith(".js") else "text/css"

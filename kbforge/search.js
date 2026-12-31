@@ -356,7 +356,11 @@
   }
   function position(scroll) {
     CSS.highlights?.delete("kb-source");
-    article.querySelector(".kb-selected")?.classList.remove("kb-selected");
+    const previous = article.querySelector("[data-kb-search-active]");
+    if (previous) {
+      previous.removeAttribute("data-kb-search-active");
+      previous.classList.remove("kb-selected");
+    }
     const hit = hits[selected];
     const target = hit?.node;
     byId("search-prev").disabled = selected === 0;
@@ -365,6 +369,7 @@
     readStatus.textContent = (selected + 1) + " / " + hits.length +
       (!hit?.exact ? " · " + t("location") : hit.signal === "related" ? " · " + t("semantic") : "");
     if (target && hit.exact && !clear) {
+      target.setAttribute("data-kb-search-active", "");
       target.classList.add("kb-selected");
       highlight(target, hit.matches);
     }
