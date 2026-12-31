@@ -3,6 +3,7 @@ import math
 from hashlib import sha256
 import os
 import re
+from sqlite3 import Error as SQLiteError
 from threading import Lock
 from contextlib import nullcontext
 from time import perf_counter
@@ -183,15 +184,17 @@ class Engine:
                 break
             batch(pending[i:i+24])
 
-    def semantic(self, scope, language, rows, texts, query, warnings, indices):
-        partition = fingerprint(scope, language)
+    def semantic(self, scope, language, rows, texts, query, warnings, indices, *,
+                 authoritative=True, collection="", legacy_cache=None, cached_only=False):
+        partition = fingerprint(scope, language) if authoritative else fingerprint("search", collection, language)
         data = current.get()
         with self.lock:
             checkpoint()
             if not rows:
-                self.cache.reconcile(partition, set())
-                self.cache.deferred(partition, set())
-                self._validated.clear()
+                if authoritative:
+                    self.cache.reconcile(partition, set())
+                    self.cache.deferred(partition, set())
+                    self._validated.clear()
                 return [[]]
             identity = getattr(self.provider, "embedding_identity", lambda: "session")
             model = identity()
@@ -201,10 +204,31 @@ class Engine:
             keys = [fingerprint(namespace, model, row["status"], text)
                     for row, text in zip(rows, texts, strict=True)]
             active = set(keys)
-            vectors = self.cache.reconcile(partition, active, fingerprint(namespace, model))
+            cache_start = perf_counter()
+            if authoritative:
+                vectors = self.cache.reconcile(partition, active, fingerprint(namespace, model))
+            else:
+                vectors = self.cache.lookup(partition, active)
+                if legacy_cache:
+                    try:
+                        legacy_keys = {}
+                        for row, key in zip(rows, keys, strict=True):
+                            legacy_keys.setdefault(row["language"], set()).add(key)
+                        for lang, candidates in legacy_keys.items():
+                            vectors.update(self.cache.lookup(fingerprint("review", lang),
+                                                            candidates - vectors.keys(), source=legacy_cache))
+                    except (OSError, ValueError, SQLiteError):
+                        count("invalid_vectors", "legacy_cache_unavailable")
+            if data is not None:
+                data["vector_lookup_ms"] = data.get("vector_lookup_ms", 0) + elapsed(cache_start)
+            if cached_only and not vectors:
+                return [[0.] * len(indices)]
             if data is not None:
                 data.update(vectors_loaded=len(vectors), distinct_keys=len(active))
+            query_start = perf_counter()
             queries = [unit(v) for v in self.embed(list(query), "query_calls")]
+            if data is not None:
+                data["query_embedding_ms"] = elapsed(query_start)
             q = queries[0]
             if len(queries) != len(query) or any(len(v) != len(q) for v in queries):
                 raise ValueError("Invalid query embeddings")
@@ -234,13 +258,14 @@ class Engine:
             if data is not None:
                 data.update(cache_hits=len(vectors), cache_misses=len(missing),
                             reused_norm_checks=reused, scored_vectors=len(indices))
-            deferred = self.cache.deferred(partition, missing)
+            deferred = self.cache.deferred(partition, missing, prune=authoritative)
             for key in deferred:
                 del missing[key]
             if data is not None:
                 data["deferred_vectors"] = len(deferred)
             try:
-                self._fill(partition, identity, model, missing, vectors, len(q))
+                if not cached_only:
+                    self._fill(partition, identity, model, missing, vectors, len(q))
             finally:
                 if data is not None:
                     data["vectors_unresolved"] = len(active) - len(vectors)

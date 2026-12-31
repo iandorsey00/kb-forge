@@ -1,0 +1,46 @@
+<link rel="stylesheet" href="/search.css">
+<div id="knowledge-search" data-semantic="$semantic" data-scope="$scope">
+<section id="search-results-view" aria-labelledby="search-title">
+<header class="search-header">
+  <h1 id="search-title" data-label="title">Intelligent Search</h1>
+  <button type="button" class="secondary" id="search-locale" lang="zh-CN">简体中文</button>
+</header>
+<form id="search-form" action="/search" method="post" autocomplete="off">
+  $token
+  <label for="search-query" data-label="query">Search documentation</label>
+  <div class="search-query">
+    <input id="search-query" name="q" type="search" maxlength="1000" required placeholder="Model, symptom, error code or question">
+    <button data-label="submit">Search</button>
+    <button id="search-cancel" type="button" class="secondary" hidden data-label="cancel">Cancel</button>
+  </div>
+  <div class="search-filters">
+    <label><span data-label="language">Language</span><select name="language"><option value="" data-label="allLanguages">All languages</option>$languages</select></label>
+    <label><span data-label="status">Status</span><select name="status"><option value="" data-label="allStatuses">All statuses</option><option value="published" data-label="published">Published</option><option value="draft" data-label="draft">Unapproved draft</option></select></label>
+    <label><span data-label="product">Product</span><input name="product" maxlength="200"></label>
+    <label><span data-label="category">Category or type</span><input name="category" maxlength="200"></label>
+    <label class="search-keywords"><input name="lexical" type="checkbox"> <span data-label="lexical">Keyword only</span></label>
+  </div>
+</form>
+<p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+<button type="button" class="secondary" id="search-retry" hidden data-label="retry">Retry</button>
+<div id="search-results"></div>
+<nav id="search-pages" aria-label="Search result pages" hidden>
+  <button type="button" class="secondary" id="search-prev-page" data-label="previous">Previous</button>
+  <span id="search-page"></span>
+  <button type="button" class="secondary" id="search-next-page" data-label="next">Next</button>
+</nav>
+</section>
+<section id="search-reader" hidden>
+  <nav class="search-reader-controls no-print" aria-label="Source navigation">
+    <button type="button" class="secondary" id="search-back" data-label="back">Back to results</button>
+    <button type="button" class="secondary" id="search-prev" aria-keyshortcuts="Alt+ArrowUp" data-label="previous">Previous</button>
+    <button type="button" class="secondary" id="search-next" aria-keyshortcuts="Alt+ArrowDown" data-label="next">Next</button>
+    <button type="button" class="secondary" id="search-clear" data-label="clear">Clear highlight</button>
+    <a id="search-original" data-label="original">Full article</a>
+    <a id="search-reader-pdf" target="_blank" rel="noopener noreferrer" data-label="originalPdf" hidden>Original PDF</a>
+    <span id="search-reader-status" role="status"></span>
+  </nav>
+  <div id="search-document"></div>
+</section>
+</div>
+<script src="/search.js" defer></script>

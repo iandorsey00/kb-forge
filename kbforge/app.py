@@ -19,7 +19,7 @@ import sys
 from tempfile import TemporaryDirectory, TemporaryFile
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
-from . import chat, release_version
+from . import chat, release_version, workspace_search
 from .backup import backup_collections, backup_schedule, run_scheduled_backup
 from .catalog import PUBLIC_GROUPS, WORKSPACE_GROUPS, category_search_text, clean_category, group_values
 from .collection_manager import CollectionWorkspaces
@@ -148,6 +148,12 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
         self.token = token
         super().__init__(*args)
 
+    def log_request(self, code="-", size="-"):
+        if self.path.partition("?")[0] in workspace_search.ROUTES:
+            self.log_message('"%s %s" %s %s', self.command, self.path.partition("?")[0], code, size)
+        else:
+            super().log_request(code, size)
+
     def send_content(self, body, status=200, content_type="text/html; charset=utf-8", *, disposition=None):
         data = body.encode("utf-8") if isinstance(body, str) else body
         # Browser previews can be cancelled when the author navigates or types again.
@@ -207,6 +213,9 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
         links = (f'<a href="/catalog"{catalog_current}>Catalog</a>'
                  f'<a class="workspace-settings" href="/settings"{settings_current}>Settings</a>' +
                  action_menu("Create", (("New article", "/create"), ("Import article", "/import")))) if self.repo else ""
+        if workspace_search.access(self):
+            current = ' aria-current="page"' if route == "/search" else ""
+            links += f'<a href="/search"{current}>Intelligent Search</a>'
         if chat.review_enabled(self):
             links += '<a href="/chat">Chat</a>'
         if self.has_source_catalog():
@@ -233,7 +242,7 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
 
     def dispatch(self, method):
         manager = getattr(self.server, "collection_manager", None)
-        mutation = method == "POST" and self.path.partition("?")[0] not in ("/chat", "/chat/reader")
+        mutation = method == "POST" and self.path.partition("?")[0] not in ({"/chat", "/chat/reader"} | workspace_search.POST)
         with manager.write_lock if manager and mutation else nullcontext():
             self.dispatch_request(method, manager)
 
@@ -300,10 +309,10 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
                 # Keep form mutations tied to this server process and bound upload size.
                 size = int(self.headers.get("Content-Length", "0"))
                 limit = 24 * 1024 * 1024 if target.path in ("/import", "/import/docx", "/import/documents", PROPOSALS) else 12 * 1024 * 1024
-                if target.path in ("/chat", "/chat/reader"):
+                if target.path in ({"/chat", "/chat/reader"} | workspace_search.POST):
                     limit = 65536
-                if target.path == "/chat/reader" and (
-                    target.query or origins != [f"http://{host}"] or self.headers.get_all("X-KB-Chat") != ["1"]
+                if target.path in ({"/chat/reader"} | workspace_search.POST) and (
+                    target.query or origins != [f"http://{host}"] or self.headers.get_all("X-KB-Search" if target.path in workspace_search.POST else "X-KB-Chat") != ["1"]
                     or len(self.headers.get_all("Content-Length", [])) != 1 or "Transfer-Encoding" in self.headers
                 ):
                     return self.send_content("{}", 403, chat.JSON)
@@ -324,7 +333,7 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
                         else 50 if target.path == SOURCE_ASSIGNMENTS else 0
                     ),
                 )
-                if target.path in ("/chat", "/chat/reader") and (
+                if target.path in ({"/chat", "/chat/reader"} | workspace_search.POST) and (
                     any(len(items) != 1 for items in form.values()) or params.keys() & form.keys()
                 ):
                     return self.send_content("{}", 400, chat.JSON)
@@ -369,6 +378,8 @@ class Handler(CollectionPages, Governance, Management, ProposalPages, SourceCata
                 "/chat.js", "/chat/reader.js", "/chat/reader.css"
             )):
                 return chat.workspace(self, method, target.path, values)
+            if target.path in workspace_search.ROUTES:
+                return workspace_search.workspace(self, method, target.path, values)
             if target.path in SOURCE_ROUTES:
                 self.source_dispatch(method, target.path, values)
                 return

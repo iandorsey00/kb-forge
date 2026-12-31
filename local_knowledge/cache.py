@@ -29,17 +29,19 @@ class VectorCache:
                     partition BLOB, fingerprint BLOB, vector BLOB NOT NULL,
                     PRIMARY KEY(partition, fingerprint)) WITHOUT ROWID""")
 
-    def deferred(self, partition, missing):
+    def deferred(self, partition, missing, *, prune=True):
         """Only isolated refusals count. Forget withdrawn, changed and repaired inputs."""
         now = time()
         if not self.path:
             failures = self.failures.get(partition, {})
-            self.failures[partition] = {k: v for k, v in failures.items() if k in missing}
-            return {k for k, (_, until) in self.failures[partition].items() if now < until <= now + 3600}
+            if prune:
+                self.failures[partition] = {k: v for k, v in failures.items() if k in missing}
+            return {k for k, (_, until) in failures.items() if k in missing and now < until <= now + 3600}
         with closing(sqlite3.connect(self.path)) as db, db:
             records = dict(db.execute("SELECT fingerprint,retry_at FROM retry_v1 WHERE partition=?", (partition,)))
-            db.executemany("DELETE FROM retry_v1 WHERE partition=? AND fingerprint=?",
-                           ((partition, k) for k in records if k not in missing))
+            if prune:
+                db.executemany("DELETE FROM retry_v1 WHERE partition=? AND fingerprint=?",
+                               ((partition, k) for k in records if k not in missing))
         return {k for k, until in records.items() if k in missing and now < until <= now + 3600}
 
     def refused(self, partition, key):
@@ -56,6 +58,33 @@ class VectorCache:
                              (partition, key)).fetchone()
             db.execute("INSERT OR REPLACE INTO retry_v1 VALUES (?, ?, ?, ?)",
                        (partition, key, *next_retry(row[0] if row else 0)))
+
+    def lookup(self, partition, active, *, source=None):
+        """Read only currently requested keys. An optional legacy cache is read-only."""
+        if not active:
+            return {}
+        if not source and not self.path:
+            current = self.memory.get(partition, {})
+            return {k: current[k] for k in active if k in current}
+        path = Path(source or self.path)
+        if not path.is_absolute() or path.is_symlink():
+            raise ValueError("Use an absolute, unlinked cache path.")
+        if source and not path.is_file():
+            return {}
+        live = {}
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            keys = list(active)
+            for offset in range(0, len(keys), 500):
+                batch = keys[offset:offset + 500]
+                placeholders = ",".join("?" for _ in batch)
+                for key, blob in db.execute(
+                    f"SELECT fingerprint, vector FROM passage_v1 WHERE partition=? AND fingerprint IN ({placeholders})",
+                    (partition, *batch),
+                ):
+                    if isinstance(blob, bytes) and blob and len(blob) % 4 == 0:
+                        live[key] = (memoryview(blob).cast("f") if sys.byteorder == "little" else
+                                     struct.unpack(f"<{len(blob)//4}f", blob))
+        return live
 
     def reconcile(self, partition, active, model=None):
         """Remove obsolete rows even for an empty snapshot. Never enumerate evidence."""

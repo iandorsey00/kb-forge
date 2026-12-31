@@ -12,16 +12,18 @@ from .topics import terms
 POOL = 30
 
 
-def lexical(rows, queries):
+def lexical(rows, queries, *, tokenize=None):
     """BM25 with a separate heading signal. Count matching tokens only."""
     union = set.union(*map(set, queries))
     features, frequencies = [], Counter()
+    extract = terms if tokenize is None else lambda text: set(tokenize(text))
     for r in rows:
-        title = terms(r["title"]) & union
-        heading = terms(r["heading"]) & union
+        title = extract(r["title"]) & union
+        heading = extract(r["heading"]) & union
         body = r["excerpt"]
-        hits = terms(body) & union
-        words = re.findall(r"[a-z]+|[0-9]+|[\u3400-\u9fff]", body.casefold())
+        hits = extract(body) & union
+        words = (list(tokenize(body)) if tokenize else
+                 re.findall(r"[a-z]+|[0-9]+|[\u3400-\u9fff]", body.casefold()))
         tf = Counter(w for w in words if w in hits)
         for w in hits:
             tf.setdefault(w, 1)

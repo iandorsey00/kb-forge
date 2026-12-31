@@ -115,7 +115,7 @@ def render_body_parts(repo, path, body, link_for, *, strict_diagrams=False, stag
             return {"t": "Para", "c": [image]}
         if kind in ("RawBlock", "RawInline"):
             return (
-                {"t": "Null"}
+                {"t": "Div", "c": [["", [], []], []]}
                 if kind == "RawBlock"
                 else {"t": "Str", "c": value["c"][1]}
             )
@@ -277,7 +277,8 @@ def original_document(repo, path, metadata, link):
 
 
 def branded_article(repo, path, link_for=article_url, *, article=None, rendered=None, document_detail="",
-                    original_link=None, contents="", show_original_link=True, citable=False):
+                    original_link=None, contents="", show_original_link=True, citable=False,
+                    include_original_preview=True):
     metadata, body = article if article is not None else load_article(path)
     template = presentation(repo, metadata)
     mode = template.get("presentation", "article")
@@ -356,7 +357,8 @@ def branded_article(repo, path, link_for=article_url, *, article=None, rendered=
             else ""
         )
     note = (f'<p class="cover-note">{esc(metadata["cover_note"])}</p>' if metadata.get("cover_note") else "")
-    original = original_document(repo, path, metadata, attachment if show_original_link else "")
+    original = (original_document(repo, path, metadata, attachment if show_original_link else "")
+                if include_original_preview else "")
     compact = " publication-compact" if mode != "article" else ""
     return f'''<article class="publication{compact}" style="{esc(article_style)}" lang="{esc(metadata.get("language", ""))}">
 {pictures["header_image"]}<header>{logo}{name}
