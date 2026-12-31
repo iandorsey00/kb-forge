@@ -246,6 +246,74 @@ class BrowserTest(unittest.TestCase):
     def click(self, selector):
         self.js(f"document.querySelector({json.dumps(selector)}).click()")
 
+    def test_intelligent_search_original_location_and_responsive_layout(self):
+        from tools.search_cases import fixture
+
+        fixture(self.repo)
+        self.enterContext(patch.dict(os.environ, KBFORGE_INTELLIGENT_SEARCH="1",
+                                     KBFORGE_SEARCH_COLLECTION=str(self.repo.root),
+                                     KNOWLEDGE_REVIEW_KEY="s" * 40, KBFORGE_CHAT_DRAFTS="0",
+                                     KBFORGE_SEARCH_SEMANTIC="0"))
+        def query_pulse(ready="true"):
+            self.workspace("/search", f"!!document.querySelector('#search-form').onsubmit && ({ready})")
+            self.js("document.querySelector('#search-query').value='PulseLatch';document.querySelector('#search-form').requestSubmit()")
+            self.wait(lambda: self.js("document.querySelector('.search-result details')?.textContent.includes('PulseLatch')"),
+                      "indexed duplicate passages", timeout=30)
+
+        query_pulse()
+        artifacts = os.getenv("KBFORGE_SEARCH_SCREENSHOTS")
+        for name, width, scheme in (("desktop", 1440, "light"), ("tablet", 768, "dark"), ("mobile", 390, "dark")):
+            if name == "tablet":
+                self.repo.config["workspace"] = {"background": "#171d25", "accent": "#9fc0df"}
+                write_json(self.repo.root / "kbforge.yaml", self.repo.config)
+                self.visit("about:blank", "location.href === 'about:blank'")
+                query_pulse("getComputedStyle(document.body).backgroundColor === 'rgb(23, 29, 37)'")
+            self.cdp("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
+            self.cdp("Emulation.setEmulatedMedia", features=[{"name":"prefers-color-scheme", "value":scheme}])
+            self.wait(lambda: self.js(f"window.innerWidth === {width}"), "viewport resize")
+            self.assertTrue(self.js("document.documentElement.scrollWidth <= window.innerWidth"))
+            if artifacts:
+                folder = Path(artifacts)
+                folder.mkdir(parents=True, exist_ok=True)
+                image = self.cdp("Page.captureScreenshot", format="png")
+                (folder / f"{name}-results.png").write_bytes(base64.b64decode(image["data"]))
+        self.click("#search-locale")
+        self.assertEqual(self.js("document.querySelector('#search-title').textContent"), "智能搜索")
+        self.click(".search-result details summary")
+        self.click(".search-result details button")
+        self.wait(lambda: self.js("!!document.querySelector('.kb-selected')"), "selected source position")
+        self.assertEqual(self.js("document.querySelector('.kb-selected').closest('ol').start"), 7)
+        self.assertEqual(self.js("document.querySelector('.kb-selected strong').textContent"), "Pulse")
+        self.assertEqual(self.js("[...CSS.highlights.get('kb-source')].map(r=>r.toString())"), ["PulseLatch"])
+        self.assertTrue(self.js("document.querySelector('.kb-selected').getBoundingClientRect().top < innerHeight"))
+        self.assertTrue(self.js("document.documentElement.scrollWidth <= window.innerWidth"))
+        if artifacts:
+            image = self.cdp("Page.captureScreenshot", format="png")
+            (folder / "mobile-zh-source.png").write_bytes(base64.b64decode(image["data"]))
+            self.cdp("Emulation.setDeviceMetricsOverride", width=1440, height=900, deviceScaleFactor=1, mobile=False)
+            self.cdp("Emulation.setEmulatedMedia", features=[{"name":"prefers-color-scheme", "value":"dark"}])
+            self.js("document.querySelector('.kb-selected').scrollIntoView()")
+            image = self.cdp("Page.captureScreenshot", format="png")
+            (folder / "desktop-dark-source.png").write_bytes(base64.b64decode(image["data"]))
+            timing = self.js("""Object.fromEntries(Object.entries(document.querySelector('#knowledge-search').dataset)
+                .filter(([key]) => key.endsWith('Ms')))""")
+            (folder / "browser-timings.json").write_text(json.dumps(timing), encoding="utf-8")
+        self.click("#search-prev")
+        self.assertEqual(self.js("document.querySelector('.kb-selected').closest('ol').start"), 1)
+        self.click("#search-clear")
+        self.assertFalse(self.js("CSS.highlights.has('kb-source')"))
+        self.click("#search-back")
+        self.wait(lambda: self.js("!document.querySelector('#search-results-view').hidden"), "restored search")
+        self.assertEqual(self.js("document.querySelector('#search-query').value"), "PulseLatch")
+        self.assertTrue(self.js("document.querySelector('.search-result details').open"))
+
+        self.js("""window.fetch = () => new Promise(() => {});
+                  document.querySelector('#search-query').value='cancel test';
+                  document.querySelector('#search-form').requestSubmit();""")
+        self.click("#search-cancel")
+        self.assertEqual(self.js("document.querySelector('#search-status').textContent"), "搜索已取消。")
+        self.assertFalse(self.js("document.querySelector('#search-retry').hidden"))
+
     def test_chat_progress_cancellation_sources_and_responsive_layout(self):
         self.enterContext(patch.dict(os.environ, KBFORGE_CHAT_COLLECTION=str(self.repo.root),
                                      KNOWLEDGE_REVIEW_KEY="browser-fixture", KBFORGE_CHAT_DRAFTS="1"))

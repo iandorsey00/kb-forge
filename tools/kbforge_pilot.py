@@ -832,6 +832,10 @@ def report(folder, args):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["search"]:
+        from tools import search_trial
+        return search_trial.main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("start", "resume", "status", "results", "index", "cancel"))
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)

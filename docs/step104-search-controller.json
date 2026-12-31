@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "platform": "Windows and PowerShell 7",
+  "entrypoint": "python -B tools/kbforge_pilot.py search",
+  "root_variable": "$r",
+  "run_id_pattern": "[0-9]{8}T[0-9]{6}-[0-9a-f]{8}",
+  "start": "python -B tools/kbforge_pilot.py search start --root $r --mode compare --repeat 2 --detach --json",
+  "status": "python -B tools/kbforge_pilot.py search status --root $r --id RUN_ID --json",
+  "watch": "python -B tools/kbforge_pilot.py search status --root $r --id RUN_ID --watch",
+  "resume": "python -B tools/kbforge_pilot.py search resume --root $r --id RUN_ID --detach --json",
+  "cancel": "python -B tools/kbforge_pilot.py search cancel --root $r --id RUN_ID",
+  "report": "python -B tools/kbforge_pilot.py search results --root $r --id RUN_ID",
+  "terminal": ["complete", "failed", "canceled", "interrupted"],
+  "status_fields": ["id", "attempt", "stage", "current", "completed", "total", "elapsed", "idle", "heartbeat_at", "progress_at"],
+  "retained_files": ["config.json", "config.sha256", "state.json", "snapshot.json", "index.json", "checks/*.json"],
+  "clipboard": "Explicit OSC52 transfer of the sanitized aggregate only.",
+  "private_inputs_and_results": "Keep outside Git and exclude from shared handoffs."
+}

@@ -1,0 +1,19 @@
+[
+  {
+    "id": "fictional-001",
+    "question": "Copper test",
+    "language": "en-US",
+    "article": "LAB-0031",
+    "revision": 1,
+    "status": "published",
+    "heading": "Timing limits",
+    "excerpt": "Copper test | 8 ms | Only when wet"
+  },
+  {
+    "id": "fictional-002",
+    "question": "如何调整 sensor bias？",
+    "language": "zh-CN",
+    "article": "LAB-0026",
+    "heading": "光电传感器设置"
+  }
+]
