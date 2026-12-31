@@ -110,7 +110,7 @@ def targets(rows, question):
     return requested(question, known), names
 
 
-def scores(rows, question, *, strict=False):
+def scores(rows, question, *, strict=False, rejected=None, explicit_titles=False):
     """Return eligible document IDs and strengths (metadata, local, generic, unknown).
 
     Use only authorized labels to resolve a family or alias. When no known
@@ -124,14 +124,22 @@ def scores(rows, question, *, strict=False):
     names = {}
     families = defaultdict(set)
     qualifiers = {}
-    ambiguous = set()
+    # Optional, request-local diagnostics. Never pass these IDs to the writer.
+    rejected = {} if rejected is None else rejected
     for key, group in groups.items():
         row = group[0]
         names[key] = labels(row)
         meta = codes(" ".join(names[key]))
         title = codes(row["title"])
         if meta and title and not meta & title:
-            ambiguous.add(key)
+            # A word followed by a separated number in prose is weak evidence
+            # against explicit metadata. Still honor compact identifiers and
+            # any established product label, including spaced model names.
+            title_text = row["title"].casefold()
+            if (not explicit_titles or requested(title_text, set())
+                    or any(mentions(n, title_text) for g in groups.values() for n in labels(g[0]))
+                    or not re.search(r"\b(?:at|in|on) [a-z]+ \d+\b", title_text)):
+                rejected[key] = "metadata_conflict"
         identities[key] = meta or title
         for label in (names[key] or [row["title"].casefold()]):
             if m := CODE.search(label):
@@ -145,17 +153,19 @@ def scores(rows, question, *, strict=False):
     for code in target:
         matched = {f for f in families[code] if mentions(f, question)}
         if matched:
-            ambiguous.update(k for k in groups if code in identities[k] and qualifiers.get(k) not in matched)
+            rejected.update({k: "ambiguous_family" for k in groups if code in identities[k]
+                             and qualifiers.get(k) not in matched})
         elif len(families[code]) > 1:
-            ambiguous.update(k for k in groups if code in identities[k])
+            rejected.update({k: "ambiguous_family" for k in groups if code in identities[k]})
 
     result = {}
     for key, group in groups.items():
-        if key in ambiguous:
+        if key in rejected:
             continue
         products = identities[key]
         if not products and not named and any(name+"-" in question or
                 ("-" in name and mentions(name.split("-")[0], question)) for name in names[key]):
+            rejected[key] = "variant_mismatch"
             continue
         text = "\n".join(r["heading"]+"\n"+r["excerpt"] for r in group)
         # An explicit exclusive scope can contradict otherwise positive
@@ -164,9 +174,13 @@ def scores(rows, question, *, strict=False):
                 (allowed := codes(fragment)) and
                 ((products and not products & allowed) or (target and not target & allowed))
                 for fragment in ONLY.findall(text)):
+            rejected[key] = "exclusive_scope"
             continue
-        if (excludes(text, question, target, named) or
-                (strict and (products or names[key]) and excludes(text, "", products, names[key]))):
+        if excludes(text, question, target, named):
+            rejected[key] = "product_excluded"
+            continue
+        if strict and (products or names[key]) and excludes(text, "", products, names[key]):
+            rejected[key] = "scope_contradiction"
             continue
         if not target and not named:
             result[key] = 0
@@ -182,6 +196,7 @@ def scores(rows, question, *, strict=False):
         elif target and not products and "|" in text and target & codes(text):
             result[key] = 1
         elif (target and products) or (named and names[key]):
+            rejected[key] = "different_product"
             continue
         elif target or named:
             result[key] = -1

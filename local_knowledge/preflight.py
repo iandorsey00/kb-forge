@@ -116,29 +116,40 @@ def emergency(rows, question, history, pinned=None):
     return instructions if active or instructions else None
 
 
-def check(documents, pinned, scope, language, question, history=()):
+def check(documents, pinned, scope, language, question, history=(), *, detail=None, revised=False):
     """Check one resolved document against the complete authorized snapshot."""
     from . import chunks
 
+    def decision(code, label="unknown", pairs=None):
+        if detail is not None:
+            detail["preflight"] = code
+        return label, pairs or []
+
     rows = list(chunks(documents, scope, language, original=True))
     if (stop := emergency(rows, question, history, pinned)) is not None:
-        return "safety_stop", stop
+        return decision("safety_stop" if stop else "hazard_unresolved", "safety_stop", stop)
     if commitment(question):
-        return "unknown", []
+        return decision("request_commitment")
     identity = question
     if history and not applicability.codes(question) and re.search(r"\b(?:it|its|that|next|still)\b|它|仍|继续", question, re.I):
         identity += " " + history[-1]
-    strengths = applicability.scores(rows, identity, strict=True)
+    rejected = {}
+    strengths = applicability.scores(rows, identity, strict=True, rejected=rejected, explicit_titles=revised)
     key = pinned["id"]
     if key not in strengths:
-        return "unknown", []
+        return decision(rejected.get(key, "no_passages"))
     codes, names = applicability.targets(rows, identity)
-    if strengths[key] < 0 or len(codes) > 1 or len(names) > 1:
-        return "ambiguous", []
+    if strengths[key] < 0:
+        return decision("unknown_product", "ambiguous")
+    if len(codes) > 1 or len(names) > 1:
+        return decision("multiple_products", "ambiguous")
     own = [r for r in rows if r["id"] == key]
-    if (any(commitment(r["excerpt"]) or commitment(r["heading"]) for r in own) or
-            any(commitment(label) for label in (pinned["title"], *pinned.get("products", [])))):
-        return "unknown", []
+    if any(commitment(label) for label in (pinned["title"], *pinned.get("products", []))):
+        return decision("identity_commitment")
+    # The revised reader checks every block before admitting a whole group.
+    # A promise in a separate policy section must never reach its writer.
+    if not revised and any(commitment(r["excerpt"]) or commitment(r["heading"]) for r in own):
+        return decision("document_commitment")
     # Independently compare applicable witnesses. Other documents may veto
     # advice but are never returned to a writer or used as ordinary citations.
     group = applicability.product_key(own[0])
@@ -154,5 +165,5 @@ def check(documents, pinned, scope, language, question, history=()):
                 if row["id"] == key:
                     inspected.add(prop)
     if any(len(facts[k]) > 1 for k in inspected):
-        return "conflict", []
-    return "", []
+        return decision("fact_conflict", "conflict")
+    return decision("clear", "")
