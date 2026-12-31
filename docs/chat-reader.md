@@ -2,6 +2,7 @@
 
 **Internal experiment, disabled by default.** The unit of evaluation is a technician's next decision with one deliberately chosen edition. Ordinary Chat keeps the legacy default. The article pipeline remains an experimental control. Nothing in this change selects a new primary document, edits an article, approves work or deploys a model.
 
+- [Step 101K decisions and Step 101L comparison](chat-reader-101k.md)
 - [Step 101G reader changes and Step 101H Windows verification](chat-reader-101h.md)
 - [Technician workflow and browser evidence](chat-reader-ui.md)
 - [Safety, applicability and baseline reproductions](chat-safety.md)

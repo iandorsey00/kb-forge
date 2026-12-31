@@ -76,7 +76,8 @@ def replay(reader_version="edition-2"):
                  for i, (_, _, body) in enumerate(reader_cases.EDITIONS, 1)}
     rows = {}
     with TemporaryDirectory() as folder:
-        send = reader_trial.direct(Path(folder), writer, "assist", reader_version=reader_version)
+        options = {} if reader_version == "edition-2" else {"reader_version": reader_version}
+        send = reader_trial.direct(Path(folder), writer, "assist", **options)
         for name, proposal in {**CAPTURED, **CONTROLS}.items():
             task = tasks[name.partition("-")[0]]
             writer.calls, writer.response = 0, proposal
@@ -95,7 +96,7 @@ def replay(reader_version="edition-2"):
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--reader-version", choices=reader_trial.VERSIONS, default="edition-2")
+    parser.add_argument("--reader-version", choices=("edition-2", "edition-3"), default="edition-2")
     args = parser.parse_args()
     results = replay(args.reader_version)
     with args.output.open("x", encoding="utf-8") as f:
