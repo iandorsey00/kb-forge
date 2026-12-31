@@ -210,7 +210,7 @@
     }
 
     const questions = [], observers = [];
-    let pending;
+    let pending, hazard;
     function sameEdition(source) {
         return source.id === edition.id && source.language === panel.lang &&
             String(source.revision) === edition.revision && source.status === edition.status;
@@ -228,7 +228,8 @@
         elapsed.textContent = "";
         feedback.textContent = message;
     }
-    function reset() {
+    function reset(keepHazard = false) {
+        if (keepHazard !== true) hazard = undefined;
         stop();
         observers.splice(0).forEach(o => o.disconnect());
         questions.length = 0;
@@ -254,7 +255,7 @@
     section.onchange = () => {
         const chosen = section.value;
         const draft = field.value;
-        reset();
+        reset(true);
         section.value = chosen;
         field.value = draft;
         field.focus();
@@ -276,7 +277,14 @@
         data.set("version", "1");
         data.set("mode", "assist");
         data.set("question", question);
-        data.set("history", JSON.stringify(questions.slice(-4)));
+        // Keep an unresolved emergency in the bounded context, even when
+        // several subsequent questions or a section change would evict it.
+        const history = questions.slice(-4);
+        if (hazard && !history.includes(hazard)) {
+            if (history.length === 4) history.shift();
+            history.unshift(hazard);
+        }
+        data.set("history", JSON.stringify(history));
         data.set("section", section.value);
         const request = pending = new AbortController();
         form.setAttribute("aria-busy", "true");
@@ -300,6 +308,11 @@
             render(result, question, start);
             if (["provider_failure", "invalid_generation"].includes(result.classification)) {
                 return stop(t("No verified reply", "无法验证回答"));
+            }
+            if (result.classification === "safety_stop") {
+                hazard ||= question;
+            } else {
+                hazard = undefined;
             }
             questions.push(question);
             field.value = "";

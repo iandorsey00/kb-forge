@@ -450,6 +450,13 @@ class BrowserTest(unittest.TestCase):
         self.assertNotIn("Save the tile", self.js("document.querySelector('.reader-log').innerText"))
         self.assertIn("FIELD-013", self.js("document.querySelector('.reader-log details a').href"))
         self.assertIn("FIELD-014", self.js("document.querySelector('#article-reader header').innerText"))
+        for count in range(2, 7):
+            ask("How do I record a tile?", count)
+            latest = self.js("document.querySelector('.reader-log section:last-child').innerText")
+            self.assertIn("Safety stop", latest)
+            self.assertNotIn("Save the tile", latest)
+        ask("The smoke is gone. How do I record a tile?", 7)
+        self.assertIn("Save the tile", self.js("document.querySelector('.reader-log section:last-child').innerText"))
         self.workspace("/article?id=FIELD-022&language=en-US", ready)
         self.click("#ask-article")
         self.js("""const choice = document.querySelector('#article-reader select');

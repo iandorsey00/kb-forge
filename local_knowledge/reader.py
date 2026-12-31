@@ -45,10 +45,31 @@ DEPENDENCY = re.compile(r"\b(?:warn\w*|caution|danger|before|prerequisite\w*|req
                         r"applies|apply|excludes?|supports?|resolution|validation|verify|confirm|escalat\w*|after|if|except|limitation\w*)\b"
                         r"|适用|排除|警告|注意|禁止|先|仅|必须|如果|若|前提|准备|解决|确认|验证|限制", re.I)
 DAMAGED = re.compile(r"�|\{\{.+?\}\}|\[(?:missing|unreadable|insert |TODO)|缺页|缺失|\bTBD\b|"
-                     r"\b(?:go to|see|refer to|proceed to|continue (?:on|to)) (?:the )?(?:page|section|resolution|step)\b"
+                     r"\b(?:go to|see|refer to|proceed to|continue (?:on|to)) (?:the )?(?:[\w-]+ ){0,3}(?:page|section|resolution|step|appendix|chapter)\b"
                      r"|参见第|转至", re.I)
 TASK = re.compile(r"\b(?:how (?:do|can|should|to)|procedure|steps?|instructions?|walk me|troubleshoot)\b|如何|怎么|步骤", re.I)
 FUNCTION = re.compile(r"\b(?:purpose|function|what does .+ do|on its own|by itself)\b|作用|用途|单独", re.I)
+
+
+def documented_function(span, focus):
+    """Require a statement about the component, not just its presence in setup."""
+    if span["kind"] not in ("paragraph", "pdf", "table"):
+        return False
+    for sentence in re.split(r"(?<=[.!?。！？])\s*", span["text"]):
+        if not focus.intersection(terms(sentence)):
+            continue
+        if re.search(r"\b(?:both|together|combination|pair of)\b|同时|共同|组合", sentence, re.I):
+            continue
+        # The component must be the subject of a relationship. A label,
+        # physical description or installation imperative isn't a function.
+        if re.search(r"\b(?:purpose|function|role) of .+? is |用途|用于|负责|作用|传输|发送|接收|控制|实现", sentence, re.I):
+            return True
+        for predicate in re.finditer(r"\b(?:is (?:used|designed) (?:to|for)|is for|can|will|[a-z]{3,}s)\s+", sentence, re.I):
+            subject = sentence[:predicate.start()]
+            if (focus.intersection(terms(subject)) and not re.search(r"\b(?:and|with|to)\b", subject, re.I)
+                    and not re.match(r"(?:connect|plug|insert|attach|use|fit)\b", subject, re.I)):
+                return True
+    return False
 
 
 def packet(model, context, data):
@@ -232,6 +253,8 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
     stats["omitted"] = len(audit["omitted"])
     if not chosen or audit["dependencies"] or not pinned.get("pdf_complete", True):
         return finish("incomplete")
+    if not preflight.heading_scope(pinned, chosen, question):
+        return finish("ambiguous")
     if any(DIRECTIVE.search(t) or SECRET.search(t) for t in
            [question, *history, edition["title"], *edition["products"]] +
            [s["heading"] + " " + s["text"] for s in chosen]):
@@ -287,34 +310,66 @@ def read(provider, documents, pinned, question, history=(), *, view="assist", se
     focus = terms(question) or terms(" ".join(history[-1:]))
     if history and re.search(r"\b(?:it|that|those|next|them)\b|接着|然后|它", question, re.I):
         focus |= terms(history[-1])
+
+    # A prerequisite can be the model's only selection. Assess a list item
+    # in the context of its list, including nested actions.
+    relevant_lists = {s["lists"][0][0] for s in lists if focus & terms(s["text"])}
+
     def related(s):
-        return focus & terms(s["text"] + " " + s["heading"])
+        return bool(focus & terms(s["text"] + " " + s["heading"]) or
+                    s.get("lists") and s["lists"][0][0] in relevant_lists)
+
     if not any(related(s) for s in selected.values()) and not (
             (actions or zh) and focus & terms(edition["title"] + " " + section)):
         return finish("unknown")
     if FUNCTION.search(question):
-        if not any(s["kind"] == "paragraph" and related(s)
-                   and not re.search(r"\b(?:both|together|combination)\b|同时|共同", s["text"], re.I)
-                   and not re.match(r"(?:connect|plug|insert|attach|连接|插入)\b", s["text"], re.I)
-                   for s in selected.values()):
+        candidates = {k: s for k, s in evidence.items() if documented_function(s, focus)}
+        if not candidates:
             return finish("unknown")
+        if not candidates.keys() & selected.keys():
+            if len(candidates) != 1:
+                return finish("ambiguous")
+            selected = candidates
+        else:
+            selected = {k: s for k, s in selected.items() if k in candidates}
+        outcome = "answer"
+    # A shared device name alone cannot establish a requested property.
+    attribute = re.search(r"\b(?:what|which) (?:[a-z-]+ ){0,3}?([a-z-]+) (?:does|do|is|are|should|can|must)\b",
+                          question, re.I)
+    if attribute and (wanted := terms(attribute[1].lower().removesuffix("s"))) and not any(
+            wanted & terms(s["heading"] + " " + s["text"]) for s in selected.values()):
+        return finish("unknown")
     sequence = outcome == "procedure" or bool(
         lists and (actions or any(s.get("lists") for s in selected.values())))
     # Keep dependent units intact. Only a self-contained paragraph can stand alone.
     anchors = {s["anchor"] for s in selected.values() if related(s)}
-    if sequence and len({s["anchor"] for s in lists}) > 1:
+    list_anchors = {s["anchor"] for s in lists}
+    if sequence and len(list_anchors) > 1:
         # Two restarted procedures at different headings cannot safely be
         # interleaved. A reference can explicitly join two sequences.
         starts = {s["anchor"] for s in lists if s["lists"][0][1] == 1}
         linked = {ref for s in chosen for ref in s["refs"]}
         if len(starts - linked) > 1:
             return finish("ambiguous")
+    if sequence and lists:
+        # Don't splice an independent task into a procedure. A different
+        # imperative branch needs an explicit choice or a documentary link.
+        linked = {ref for s in chosen for ref in s["refs"]}
+        for span in chosen:
+            if (not span["path"] or span["anchor"] in linked or span["anchor"] in list_anchors
+                    or DEPENDENCY.search(span["heading"] + " " + span["text"])):
+                continue
+            if re.match(r"(?:install|uninstall|remove|reset|delete|erase|replace|disconnect|reboot|"
+                        r"format|upgrade|restart|power off)\b|卸载|删除|重置|擦除|断开|重启|升级", span["text"], re.I):
+                return finish("ambiguous")
     if sequence and lists and lists[0]["lists"][0][1] != 1:
         return finish("incomplete")
     if not anchors:
         anchors = {s["anchor"] for s in selected.values()}
     group = [s for s in evidence.values() if s["anchor"] in anchors or not s["path"]
              or DEPENDENCY.search(s["heading"] + " " + s["text"]) or s["refs"]]
+    if FUNCTION.search(question):
+        group = [s for s in group if s["key"] in selected or DEPENDENCY.search(s["text"])]
     if sequence or any(s["refs"] for s in group) or any(s["kind"] == "pdf" for s in group):
         group = list(evidence.values())
     if any("external_reference" in s["issues"] or "illustration" in s["issues"] for s in group):

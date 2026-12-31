@@ -311,3 +311,40 @@ Turn the lever twice.
                 result = self.ask(self.original + "\n\n" + paragraph)
                 self.assertFalse(result["claims"])
             writer.assert_not_called()
+
+    def test_independent_function_requires_a_documented_relationship(self):
+        for question, text in (
+            ("What does the green cord do?", "The wire and cord together transmit power.\n\n"
+             "The green cord is marked with a circle."),
+            ("Which network port does the blue wire require?", "The blue wire carries a start signal."),
+            ("What does the red lead do on its own?", "The console requires two leads for detection. "
+             "The red lead is marked AUX."),
+        ):
+            self.question = question
+            self.assertEqual(self.ask(text)["classification"], "unknown")
+        # A writer can return a correct key that points at the setup paragraph.
+        self.question = "What does the cord do?"
+        result = self.ask("Connect the cord to the hub.\n\nThe cord transfers data to the console.")
+        self.assertNotIn("Connect", result["answer"])
+        self.assertIn("transfers data", result["answer"])
+        self.assertEqual(result["retrieval"]["recovered"], 1)
+        self.assertEqual(result["retrieval"]["verified_claims"], 0)
+
+    def test_mixed_procedure_and_unresolved_documentary_dependency(self):
+        self.question = "How do I connect the battery to the charger?"
+        body = ("## Charging\n\n1. Unplug sensor.\n2. Connect battery to charger.\n\n"
+                "## Firmware repair\n\nRemove battery, then reset controller.")
+        self.assertEqual(self.ask(body)["classification"], "ambiguous")
+        result = self.ask("1. Connect the battery.\n2. See the approval page for required checks.")
+        self.assertEqual(result["classification"], "incomplete")
+        self.assertFalse(result["claims"])
+
+    def test_edition_scope_and_followup_cannot_be_overridden_by_a_heading(self):
+        self.question = "How do I start the fan on Lumen 7?"
+        with patch.object(self.provider, "read") as writer:
+            result = self.ask("## Lumen L8\n\n1. Start the fan.\n2. Turn the knob.")
+            self.assertFalse(result["claims"])
+            result = self.ask("1. Start the fan.", history=["The lamp is smoking.", "What now?"])
+            self.assertEqual(result["classification"], "safety_stop")
+            self.assertNotIn("Start the fan", result["answer"])
+            writer.assert_not_called()
