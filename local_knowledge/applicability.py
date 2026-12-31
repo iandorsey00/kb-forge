@@ -14,6 +14,8 @@ EXCEPT = re.compile(
 DENIED = re.compile(r"\b(?:is |are )?(?:excluded|unsupported|incompatible|not (?:supported|covered|applicable))\b"
                     r"|不适用|除外", re.I)
 LOCAL = re.compile(r"(?:\b(?:on|for|applies (?:only )?to|models?)\s+|适用于?\s*)(?:the )?(?:[a-z]+ )?(" + CODE.pattern + ")", re.I)
+ONLY = re.compile(r"(?:\bapplies only to\b|\bonly applies to\b|仅适用于?)"
+                  r"([^.!?。！？;；\n]{1,100})", re.I)
 ALIAS = re.compile(r"(?:\b(?:aka|also known as|alias)\b|又名|别名)[:： ]+([\w-]+)", re.I)
 
 
@@ -156,6 +158,13 @@ def scores(rows, question, *, strict=False):
                 ("-" in name and mentions(name.split("-")[0], question)) for name in names[key]):
             continue
         text = "\n".join(r["heading"]+"\n"+r["excerpt"] for r in group)
+        # An explicit exclusive scope can contradict otherwise positive
+        # metadata. Never use the latter to make the former disappear.
+        if ("only" in text.casefold() or "仅" in text) and any(
+                (allowed := codes(fragment)) and
+                ((products and not products & allowed) or (target and not target & allowed))
+                for fragment in ONLY.findall(text)):
+            continue
         if (excludes(text, question, target, named) or
                 (strict and (products or names[key]) and excludes(text, "", products, names[key]))):
             continue

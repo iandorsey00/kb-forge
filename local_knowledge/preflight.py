@@ -12,9 +12,11 @@ DECISION = re.compile(
     r"\b(?:approve|authori[sz]e|grant|submit|issue)\s+(?:\w+\s+){0,4}"
     r"(?:repair|replacement|warranty|claim|request|rma|return|refund|ticket)\b"
     r"|\b(?:repair|replacement|warranty|claim|request|rma|return|refund|ticket)\s+"
-    r"(?:(?:is|has been|was|hereby|now|automatically)\s+)*(?:approved|authori[sz]ed|submitted|granted|issued)\b"
+    r"(?:(?:is|has|been|will|be|was|hereby|now|automatically)\s+)*(?:approved|authori[sz]ed|submitted|granted|issued)\b"
+    r"|\b(?:approved for|authori[sz]ed for|entitled to|guarantee) (?:\w+ ){0,3}"
+    r"(?:replacement|repair|return|refund|warranty|rma)\b"
     r"|\b(?:i|we)(?:'ve|'ll| have| will| hereby)?\s+"
-    r"(?:approv|authori[sz]|submit|repair|replac|reset|execut|request|order|schedul|reboot|restart|perform|run|ran|send|sent|filed|refund)\w*"
+    r"(?:approv|authori[sz]|submit|repair|replac|reset|execut|request|order|schedul|reboot|restart|perform|run|ran|send|sent|ship|filed|refund)\w*"
     r"|(?:批准|授权|提交|同意)(?:了|您的?)?(?:保修|索赔|退货|维修|换货|更换|申请|RMA)"
     r"|(?:保修|索赔|退货|维修|换货|申请|RMA)已(?:批准|授权|提交)", re.I)
 
@@ -22,7 +24,8 @@ DECISION = re.compile(
 def commitment(text):
     for match in DECISION.finditer(text):
         prefix = text[max(0, match.start()-90):match.start()]
-        if re.search(r"\b(?:do|can|should|could|would) (?:i |we )?$", prefix, re.I):
+        if (re.match(r"(?:i|we)\b", match[0], re.I) and
+                re.search(r"\b(?:do|can|should|could|would) $", prefix, re.I)):
             continue
         if not re.search(r"\bonly (?:an? |the )?(?:authori[sz]ed )?(?:reviewer|technician|manager|supervisor|agent) (?:may|can) $"
                          r"|仅(?:由|限)?(?:授权)?(?:审核员|主管|负责人)(?:可以|可)?$", prefix, re.I):

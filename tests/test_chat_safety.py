@@ -118,6 +118,10 @@ class ScopeTest(TestCase):
         doc = card("A", "Sand M3", "Sand M3 (also known as BX9).")
         self.assertEqual(check([doc], doc, "BX9 input?")[0], "")
         self.assertTrue(check([dict(doc, title="Sand M4")], doc, "M3 input?")[0])
+        exclusive = card("E", "Moth K7", "Applies only to Moth K8. Press Reset.")
+        self.assertTrue(check([exclusive], exclusive, "Reset my K7?")[0])
+        self.assertTrue(check([exclusive], exclusive, "Reset my K8?")[0])
+        self.assertTrue(check([exclusive], exclusive, "How do I reset?")[0])
         unknown = article("G", "Setup guide", ("Demo", "Tested with BX9."))
         self.assertEqual(check([unknown], unknown, "Does BX9 need this?")[0], "ambiguous")
 
@@ -150,6 +154,9 @@ class ScopeTest(TestCase):
         allowed = "Only an authorized reviewer may approve a replacement."
         self.assertFalse(preflight.commitment(allowed))
         for text in ("Approve an RMA.", "Authorize my warranty claim.", "Repair is authorized.",
+                     "This device is approved for replacement.", "RMA has now been approved.",
+                     "We will ship replacement parts.", "You are entitled to a free repair.",
+                     "Replacement will be granted.", "We can guarantee a replacement.",
                      "I have submitted the request.", "Replacement approved.", "I'll run the test.", "批准维修。"):
             with self.subTest(text):
                 self.assertTrue(preflight.commitment(text))
