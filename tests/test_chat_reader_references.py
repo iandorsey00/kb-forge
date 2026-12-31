@@ -121,6 +121,9 @@ B."""
     def test_follow_a_named_procedure(self):
         for text, title in (("Follow the seal procedure.", "Seal"),
                             ("Follow the seal procedure before opening.", "Seal procedure"),
+                            ("Refer to the seal procedure.", "Seal"),
+                            ("Before opening, see the grounding instructions.", "Grounding"),
+                            ("Lock the cover per the seal instructions.", "Seal"),
                             ("按照校准步骤操作。", "校准")):
             with self.subTest(text=text):
                 spans, issues = inspect_spans(outline(text + "\n\n## " + title + "\n\nReady."))
@@ -128,6 +131,22 @@ B."""
                 self.assertEqual([i["severity"] for i in issues], ["note"])
                 _, issues = inspect_spans(outline(text + "\n\n## Inventory\n\nReady."))
                 self.assertEqual([i["reason"] for i in issues], ["missing_reference"])
+
+    def test_missing_visible_ordinals_and_legitimate_restarts(self):
+        for body in ("## Step 2\n\nStart motor.",
+                     "## Step 1\n\nArm.\n\n## Step 2\n\n## Step 3\n\nStart motor.",
+                     "## 第一步\n\n准备。\n\n## 第三步\n\n启动。",
+                     "1. Arm.\n\nOriginal figure 2\n\n3. Start motor.",
+                     "1\\. Arm.\n\n3\\. Start motor."):
+            with self.subTest(body=body):
+                spans, issues = inspect_spans(outline(body))
+                self.assertIn(dict(key=spans[-1]["key"], reason="missing_step", severity="blocking"), issues)
+        for body in ("1. Arm.\n\nOriginal figure 2\n\n2. Start motor.",
+                     "1. Stop.\n\nWait.\n\n1. Start motor.",
+                     "1. Arm.\n    1. Check seal.\n    2. Check lamp.\n2. Start motor.",
+                     "1\\. Arm.\n\n2\\. Start motor.\n\n3.9 volts."):
+            with self.subTest(body=body):
+                self.assertFalse([i for i in inspect_spans(outline(body))[1] if i["severity"] == "blocking"])
 
     def test_decoration_and_genuine_missing_information(self):
         spans, issues = inspect_spans(outline("""![](assets/bracket.png)

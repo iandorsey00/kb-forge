@@ -21,16 +21,49 @@ PAGE = re.compile(r"(?:PDF )?Page (\d{1,6})(?: of (\d{1,6}))?", re.I)
 # Match a navigation cue, then use the actual heading index to interpret its object.
 CUE = re.compile(r"(?:\b(?:go to|see|refer to|proceed to|continue (?:on|to)|return to|skip to) (?:the )?"
                  r"|参见|转至|转到|跳到)(?=([^.;,?!。；，？！\n]{1,128}))", re.I)
-FOLLOW = re.compile(r"\bfollow (?:the )?([^.;,?!\n]{1,96}? (?:instructions?|procedure|checklist))\b"
+FOLLOW = re.compile(r"\b(?:follow|per) (?:the )?([^.;,?!\n]{1,96}? (?:instructions?|procedure|checklist))\b"
                     r"|(?:按照|依照)([^。；，？！\n]{1,32}?(?:步骤|说明|流程))", re.I)
 STEP = re.compile(r"(?:step\s*(\d+)\b|第\s*([\d一二三四五六七八九十]+)\s*步)", re.I)
-DESTINATION = re.compile(r"\b(?:section|step|appendix|chapter|page|resolution|validation|checklist|safety|prerequisites?)\b"
+ORDINAL = re.compile(r"^(\d{1,3})(?:[.)]\s+|[）、．]\s*)")
+DESTINATION = re.compile(r"\b(?:section|step|appendix|chapter|page|resolution|validation|checklist|safety|"
+                         r"instructions?|procedure|prerequisites?)\b"
                          r"|步骤|第.+[节章页]|解决方案|验证", re.I)
 
 
 def normalized(label):
     """Treat encoded spaces, underscores and hyphens alike, without dropping model suffixes."""
     return re.sub(r"[\s_–—-]+", "-", unicodedata.normalize("NFKC", label.strip()).casefold())
+
+
+def ordinal_gaps(spans):
+    """Check visible numbers in sibling step headings, prose and rendered lists.
+
+    Restarting at one is legitimate. A caption between two numbered actions
+    may split a list in Pandoc but cannot account for a missing action.
+    """
+    seen, previous = set(), {}
+    for s in spans:
+        entries = []
+        for parent, anchor, name in zip([None, *s["anchors"]], s["anchors"], s["path"]):
+            if anchor not in seen and (step := STEP.match(name)):
+                seen.add(anchor)
+                number = step[1] or step[2]
+                if number.isdecimal() and len(number) <= 6:
+                    entries.append((("heading", parent), int(number)))
+                elif len(number) == 1 and number in "一二三四五六七八九十":
+                    entries.append((("heading", parent), "一二三四五六七八九十".index(number)+1))
+        trail = s.get("lists")
+        if trail and trail[-1][2]:
+            serial, number, _ = trail[-1]
+            if (serial, number) not in seen:  # multiple paragraphs in the same item
+                seen.add((serial, number))
+                entries.append(((s["anchor"], *map(tuple, trail[:-1])), number))
+        elif s["kind"] == "paragraph" and (ordinal := ORDINAL.match(s["text"])):
+            entries.append(((s["anchor"],), int(ordinal[1])))
+        for group, number in entries:
+            if number != 1 and number != previous.get(group, 0)+1:
+                yield dict(key=s["key"], reason="missing_step", severity="blocking")
+            previous[group] = number
 
 
 def resource(span, following):
@@ -103,7 +136,7 @@ class Headings:
         else:
             name = re.sub(r"^(?:section|chapter)\s+", "", label.strip(" '\"‘’“”《》"), flags=re.I)
             matches = self.labels.get(normalized(name), set())
-            if not matches and mandatory:
+            if not matches:
                 # "Follow the grounding instructions" can point to "Grounding".
                 stem = re.sub(r"(?: instructions?| procedure| checklist|步骤|说明|流程)$", "", name, flags=re.I)
                 matches = self.labels.get(normalized(stem), set())
@@ -153,7 +186,9 @@ def inspect_spans(spans):
 
     if last_label and last_label[1] and marker != int(last_label[1]):
         issues.append(dict(key=last_label[0], reason="page_gap", severity="blocking"))
-    index = Headings(s for s in spans if s["key"] not in omitted)
+    populated = [s for s in spans if s["key"] not in omitted]
+    issues.extend(ordinal_gaps(populated))
+    index = Headings(populated)
     for original, span in zip(spans, output):
         key = span["key"]
         if original["refs"]:
