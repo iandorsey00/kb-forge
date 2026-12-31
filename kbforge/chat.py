@@ -16,7 +16,7 @@ from time import perf_counter
 SLOTS = BoundedSemaphore(2)
 SCRIPT = Path(__file__).with_name("chat.js")
 JSON = "application/json; charset=utf-8"
-READER_FIELDS = {"locator", "pin", "article", "section", "version", "edition", "reader", "view", "revision"}
+READER_FIELDS = {"locator", "pin", "article", "section", "version", "edition", "reader", "view", "revision", "reader_version"}
 
 
 def review_enabled(handler):

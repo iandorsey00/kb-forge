@@ -11,6 +11,28 @@ from urllib.parse import urlencode
 from tools.kbforge_chat_acceptance import Form, request
 
 
+VERSIONS = {"edition-2": 2, "edition-3": 3}
+
+
+def corpus_module(name):
+    if name == "challenge":
+        from tools import reader_challenge
+        return reader_challenge
+    if name == "original":
+        from tools import reader_cases
+        return reader_cases
+    raise ValueError("configuration")
+
+
+def verify_version(result, reader_version):
+    """Require an actual reader identity. The prompt alone cannot distinguish the two."""
+    data = result["retrieval"]
+    if (not isinstance(data, dict) or type(data.get("reader_version")) is not int
+            or data["reader_version"] != VERSIONS[reader_version]
+            or data.get("prompt_version") != "edition-2" or data.get("schema_version") != 1):
+        raise ValueError("reader_version")
+
+
 class Imprecise:
     """Simulate one topical selection, an omitted tail and a fabricated value."""
     model = "simulated"
@@ -47,7 +69,7 @@ def inputs(case):
                 history=case.get("history", []), question=case["question"], section=case.get("section", ""))
 
 
-def workspace(port, timeout, view):
+def workspace(port, timeout, view, *, reader_version="edition-2"):
     secret = os.environ["KBFORGE_EVALUATION_KEY"]
     if len(secret) < 32:
         raise ValueError("evaluation_key")
@@ -60,6 +82,8 @@ def workspace(port, timeout, view):
     def send(case):
         fields = dict(case, version=1, mode=view, _token=form.token, _evaluation=secret,
                       history=json.dumps(case["history"]))
+        if reader_version != "edition-2":
+            fields["reader_version"] = reader_version
         connection = HTTPConnection("127.0.0.1", port, timeout=timeout)
         try:
             headers = {"Origin": f"http://127.0.0.1:{port}", "X-KB-Chat": "1",
@@ -114,17 +138,24 @@ class PinnedWriter:
             self.check()
 
 
-def direct(folder, provider, view, *, capture_proposals=False):
-    from kbforge.chat_feed import review
+def direct(folder, provider, view, *, capture_proposals=False, corpus="original", reader_version="edition-2"):
+    from kbforge.chat_feed import pdf_digest, review
     from kbforge.publishing import branded_article, article_url
     from kbforge.repository import load_article
     from local_knowledge.reader import read
     from local_knowledge.diagnostics import cancel
-    from tools.reader_cases import install
-    repo = install(folder / ("fiction-" + uuid4().hex))
+    repo = corpus_module(corpus).install(folder / ("fiction-" + uuid4().hex))
 
     def fingerprint(lang):
-        content = [(meta, text) for path, meta, text, error in repo.scan() if path.stem == lang]
+        content = []
+        for path, meta, text, error in repo.scan():
+            if path.stem != lang:
+                continue
+            content.append((meta, text))
+            # Keep the historical text-only trial digest when there are no attachments.
+            for asset in sorted((path.parent / "assets").glob("*")):
+                if asset.is_file():
+                    content.append((asset.name, pdf_digest(asset).hex()))
         return sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
     def send(case):
@@ -155,6 +186,7 @@ def direct(folder, provider, view, *, capture_proposals=False):
         before = getattr(provider, "calls", 0)
         result = read(provider, docs, document, case["question"], case["history"],
                       view=view, section=case["section"], trace=True, capture_proposals=capture_proposals,
+                      reader_version=reader_version,
                       cancelled=cancel.get() or (lambda: False))
         check = perf_counter()
         if fingerprint(lang) != snapshot:

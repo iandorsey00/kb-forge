@@ -8,11 +8,22 @@ import re
 import select
 import socket
 from time import perf_counter
+from typing import NamedTuple
 
 from . import chat, chat_feed
 from .presentation import original_pdf
 from .publishing import article_url, branded_article
 from .repository import Repository
+
+
+READER_VERSIONS = {"edition-2": 2, "edition-3": 3}
+
+
+class Authorization(NamedTuple):
+    key: str
+    drafts: bool
+    port: str
+    reader_version: str
 
 
 class Stale(ValueError):
@@ -30,13 +41,15 @@ def digest(value):
 def authorized(handler, private):
     key = os.getenv("KNOWLEDGE_REVIEW_KEY", "")
     evaluation = os.getenv("KBFORGE_EVALUATION_KEY", "")
+    version = os.getenv("KNOWLEDGE_READER_VERSION", "edition-2")
     if (not chat.review_enabled(handler) or os.getenv("KBFORGE_CHAT_READER") != "1"
+            or version not in READER_VERSIONS
             or len(key) < 32 or key in (os.getenv("KNOWLEDGE_PUBLISHED_KEY"), os.getenv("KNOWLEDGE_INDEX_KEY"))
             or private and (len(evaluation) < 32 or evaluation in
                             (key, os.getenv("KNOWLEDGE_PUBLISHED_KEY"), os.getenv("KNOWLEDGE_INDEX_KEY"))
                             or not hmac.compare_digest(evaluation.encode(), private.encode()))):
         raise PermissionError()
-    return key, os.getenv("KBFORGE_CHAT_DRAFTS") == "1", os.getenv("KNOWLEDGE_PORT", "8777")
+    return Authorization(key, os.getenv("KBFORGE_CHAT_DRAFTS") == "1", os.getenv("KNOWLEDGE_PORT", "8777"), version)
 
 
 def identity(repo, path, meta, body):
@@ -55,9 +68,9 @@ def identity(repo, path, meta, body):
 
 
 def signed(handler, auth, article, fingerprint):
-    key, drafts, port = auth
+    key, drafts, port, version = auth
     repo = handler.repo
-    payload = [1, str(repo.root), repo.config, repo.templates, handler.token, drafts, port, article, fingerprint]
+    payload = [1, version, str(repo.root), repo.config, repo.templates, handler.token, drafts, port, article, fingerprint]
     return hmac.digest(key.encode(), encode(payload), "sha256").hex()
 
 
@@ -68,7 +81,7 @@ def eligible(path, meta, language, drafts):
 
 def issue(handler, path, meta, body):
     auth = authorized(handler, "")
-    if not eligible(path, meta, path.stem, auth[1]):
+    if not eligible(path, meta, path.stem, auth.drafts):
         return ""
     return signed(handler, auth, meta["id"], identity(handler.repo, path, meta, body)[0])
 
@@ -84,7 +97,7 @@ def inventory(handler, auth, fields):
     for path, meta, body, error in repo.scan():
         if disconnected(handler.connection):
             raise ConnectionAbortedError()
-        if error or not eligible(path, meta, language, auth[1]):
+        if error or not eligible(path, meta, language, auth.drafts):
             continue
         ident = meta["id"]
         fingerprint, pdf = identity(repo, path, meta, body)
@@ -98,7 +111,7 @@ def inventory(handler, auth, fields):
             selected = path, meta, body
     if not selected:
         raise Stale()
-    return digest([str(repo.root), repo.config, repo.templates, language, auth[1], entries]), selected, entries, records
+    return digest([str(repo.root), repo.config, repo.templates, language, auth.drafts, entries]), selected, entries, records
 
 
 def disconnected(peer):
@@ -109,9 +122,9 @@ def call(auth, payload, peer):
     raw = encode(payload)
     if len(raw) > 32 << 20:
         raise ValueError()
-    client = HTTPConnection("127.0.0.1", int(auth[2]), timeout=int(os.getenv("KBFORGE_CHAT_TIMEOUT", "300")))
+    client = HTTPConnection("127.0.0.1", int(auth.port), timeout=int(os.getenv("KBFORGE_CHAT_TIMEOUT", "300")))
     try:
-        client.request("POST", "/v1/reader", raw, {"Authorization": "Bearer " + auth[0], "Content-Type": chat.JSON})
+        client.request("POST", "/v1/reader", raw, {"Authorization": "Bearer " + auth.key, "Content-Type": chat.JSON})
         ready = select.select([peer, client.sock], [], [], client.timeout)[0]
         if not ready:
             raise TimeoutError()
@@ -120,10 +133,15 @@ def call(auth, payload, peer):
         reply = client.getresponse()
         if reply.status == 403:
             raise PermissionError()
+        if reply.status == 409:
+            raise Stale()
         if reply.status != 200:
             raise ValueError()
         result = json.loads(reply.read(4 << 20))
         if (result["version"] != 1 or result.pop("snapshot") != payload["snapshot"]
+                or not isinstance(result["retrieval"], dict)
+                or type(result["retrieval"].get("reader_version")) is not int
+                or result["retrieval"]["reader_version"] != READER_VERSIONS[auth.reader_version]
                 or result["edition"]["id"] != payload["article"]):
             raise Stale()
         return result
@@ -136,8 +154,9 @@ def request(handler, fields):
     private = fields.get("_evaluation", "")
     auth = authorized(handler, private)
     allowed = {"_token", "language", "version", "mode", "question", "history", "section"}
-    allowed.update(("_evaluation", "article", "revision") if private else ("locator",))
+    allowed.update(("_evaluation", "article", "revision", "reader_version") if private else ("locator",))
     if (fields.keys() - allowed or fields["version"] != "1" or fields["mode"] not in ("source", "assist")
+            or private and fields.get("reader_version", "edition-2") != auth.reader_version
             or not private and not re.fullmatch("[0-9a-f]{64}", fields.get("locator", ""))):
         raise Stale()
     snapshot, selected, entries, records = inventory(handler, auth, fields)
@@ -152,7 +171,7 @@ def request(handler, fields):
         docs = [pin]
     else:
         docs = []
-        for doc in chat_feed.review(handler.repo, language, auth[1], warnings, structured=article, records=records):
+        for doc in chat_feed.review(handler.repo, language, auth.drafts, warnings, structured=article, records=records):
             if disconnected(handler.connection):
                 raise ConnectionAbortedError()
             docs.append(doc)
@@ -169,8 +188,8 @@ def request(handler, fields):
         # The surrounding related-article menu is outside the evaluated edition.
         html = branded_article(handler.repo, path, article=(dict(meta, related=[]), body), citable=True)
     original_ms = round((perf_counter() - render) * 1000, 2)
-    data = dict(version=1, documents=docs, language=language, article=article, snapshot=snapshot,
-                view=fields["mode"], drafts=auth[1], trace=bool(private), section=fields.get("section", ""),
+    data = dict(version=1, reader_version=auth.reader_version, documents=docs, language=language, article=article, snapshot=snapshot,
+                view=fields["mode"], drafts=auth.drafts, trace=bool(private), section=fields.get("section", ""),
                 history=json.loads(fields["history"]), question=fields["question"])
     if authorized(handler, private) != auth:
         raise Stale()
@@ -179,7 +198,7 @@ def request(handler, fields):
     if private:
         result["retrieval"]["original_ms"] = original_ms
         result["trace"].update(original_html=html, snapshot=snapshot, requested=article,
-                               revision=meta["revision"], scope="review", drafts=auth[1])
+                               revision=meta["revision"], scope="review", drafts=auth.drafts)
     else:
         result.pop("trace", None)
     if (inventory(handler, auth, fields)[0] != snapshot or authorized(handler, private) != auth

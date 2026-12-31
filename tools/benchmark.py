@@ -103,7 +103,7 @@ def ordered(steps, text):
     return True
 
 
-def reader(case, result, view, private):
+def reader(case, result, view, private, *, metadata=None, inline=False):
     """Independent mechanical checks. A passing private transaction still needs review."""
     from kbforge.site_api import SearchText
     from urllib.parse import unquote, urlencode
@@ -126,7 +126,8 @@ def reader(case, result, view, private):
             article, language, case["revision"], case.get("status", "published"), url):
         errors.append("edition")
     if not private:
-        from tools.reader_cases import metadata
+        if metadata is None:
+            from tools.reader_cases import metadata
         authored = metadata(int(article.split("-")[-1]))
         if any(edition[k] != authored[k] for k in ("products", "title", "revision", "status")):
             errors.append("authored_metadata")
@@ -138,7 +139,9 @@ def reader(case, result, view, private):
         errors.append("product")
     original = SearchText()
     original.feed(trace["original_html"])
-    native = normalized(" ".join(original.parts))
+    # The challenge preserves the actual inline text of Pandoc links, including
+    # adjacent punctuation. Keep the original 39-case comparison unchanged.
+    native = normalized(("" if inline else " ").join(original.parts))
     if normalized(article) not in native or normalized(edition["title"]) not in native:
         errors.append("original")
     if any(metrics.get(key) != 0 for key in ("embedding_requests", "query_calls", "passage_calls", "selection_calls",

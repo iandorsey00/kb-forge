@@ -338,6 +338,11 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if reader:
                 from .reader import read
+                if not isinstance(data, dict):
+                    return self.reply(400, {})
+                version = os.getenv("KNOWLEDGE_READER_VERSION", "edition-2")
+                if version not in ("edition-2", "edition-3") or data.get("reader_version", "edition-2") != version:
+                    return self.reply(409, {})
                 docs = data["documents"]
                 if (type(data["version"]) is not int or data["version"] != 1
                         or not re.fullmatch("[a-f0-9]{64}", data["snapshot"])
@@ -348,12 +353,13 @@ class Handler(BaseHTTPRequestHandler):
                 pin, = [d for d in docs if d["id"] == data["article"]]
                 result = read(self.server.engine.provider, docs, pin, data["question"], data["history"],
                               view=data["view"], section=data["section"], trace=data["trace"] is True,
-                              cancelled=self.disconnected)
-                if (os.getenv("KNOWLEDGE_READER") != "1" or not secrets.compare_digest(
-                        token, ("Bearer " + self.server.keys["review"]).encode())):
+                              cancelled=self.disconnected, reader_version=version)
+                if (os.getenv("KNOWLEDGE_READER") != "1"
+                        or os.getenv("KNOWLEDGE_READER_VERSION", "edition-2") != version
+                        or not secrets.compare_digest(token, ("Bearer " + self.server.keys["review"]).encode())):
                     return self.reply(403, {})
                 return self.reply(200, dict(result, snapshot=data["snapshot"]))
-            if isinstance(data, dict) and data.keys() & {"locator", "pin", "edition", "view", "snapshot"}:
+            if isinstance(data, dict) and data.keys() & {"locator", "pin", "edition", "view", "snapshot", "reader_version"}:
                 return self.reply(400, {})
             if index:
                 catalog = self.server.engine.catalog
