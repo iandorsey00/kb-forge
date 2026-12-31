@@ -118,6 +118,17 @@ B."""
         self.assertEqual(spans[1]["refs"], ["验证"])
         self.assertEqual(len(issues), 2)
 
+    def test_follow_a_named_procedure(self):
+        for text, title in (("Follow the seal procedure.", "Seal"),
+                            ("Follow the seal procedure before opening.", "Seal procedure"),
+                            ("按照校准步骤操作。", "校准")):
+            with self.subTest(text=text):
+                spans, issues = inspect_spans(outline(text + "\n\n## " + title + "\n\nReady."))
+                self.assertEqual(spans[0]["refs"], [spans[1]["anchor"]])
+                self.assertEqual([i["severity"] for i in issues], ["note"])
+                _, issues = inspect_spans(outline(text + "\n\n## Inventory\n\nReady."))
+                self.assertEqual([i["reason"] for i in issues], ["missing_reference"])
+
     def test_decoration_and_genuine_missing_information(self):
         spans, issues = inspect_spans(outline("""![](assets/bracket.png)
 

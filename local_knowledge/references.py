@@ -21,6 +21,8 @@ PAGE = re.compile(r"(?:PDF )?Page (\d{1,6})(?: of (\d{1,6}))?", re.I)
 # Match a navigation cue, then use the actual heading index to interpret its object.
 CUE = re.compile(r"(?:\b(?:go to|see|refer to|proceed to|continue (?:on|to)|return to|skip to) (?:the )?"
                  r"|参见|转至|转到|跳到)(?=([^.;,?!。；，？！\n]{1,128}))", re.I)
+FOLLOW = re.compile(r"\bfollow (?:the )?([^.;,?!\n]{1,96}? (?:instructions?|procedure|checklist))\b"
+                    r"|(?:按照|依照)([^。；，？！\n]{1,32}?(?:步骤|说明|流程))", re.I)
 STEP = re.compile(r"(?:step\s*(\d+)\b|第\s*([\d一二三四五六七八九十]+)\s*步)", re.I)
 DESTINATION = re.compile(r"\b(?:section|step|appendix|chapter|page|resolution|validation|checklist|safety|prerequisites?)\b"
                          r"|步骤|第.+[节章页]|解决方案|验证", re.I)
@@ -87,7 +89,7 @@ class Headings:
                     self.ordered.add((serial, str(number)))
         self.next = dict(zip([None, *self.path], self.path))
 
-    def text_target(self, span, label):
+    def text_target(self, span, label, *, mandatory=False):
         """Return candidates, or None for prose such as 'go to Settings > Display'."""
         if re.fullmatch(r"(?:following|next) section|下一节", label, re.I):
             anchor = self.next.get(span["anchor"] if span["anchors"] else None)
@@ -101,7 +103,11 @@ class Headings:
         else:
             name = re.sub(r"^(?:section|chapter)\s+", "", label.strip(" '\"‘’“”《》"), flags=re.I)
             matches = self.labels.get(normalized(name), set())
-            if not matches and not DESTINATION.search(label) and label[:1] not in ('"', '“', '《'):
+            if not matches and mandatory:
+                # "Follow the grounding instructions" can point to "Grounding".
+                stem = re.sub(r"(?: instructions?| procedure| checklist|步骤|说明|流程)$", "", name, flags=re.I)
+                matches = self.labels.get(normalized(stem), set())
+            if not matches and not mandatory and not DESTINATION.search(label) and label[:1] not in ('"', '“', '《'):
                 return None
         # Scope a repeated heading to the nearest shared ancestor. An unrelated
         # sibling branch cannot supply a missing step, even for a unique label.
@@ -172,4 +178,7 @@ def inspect_spans(spans):
             matches = index.text_target(original, cue[1].strip())
             if matches is not None:
                 resolve(matches.intersection(span["refs"]) or matches)
+        for cue in FOLLOW.finditer(span["text"]):
+            matches = index.text_target(original, cue[1] or cue[2], mandatory=True)
+            resolve(matches.intersection(span["refs"]) or matches)
     return output, issues
