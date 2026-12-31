@@ -5,9 +5,10 @@ import math
 import re
 from time import perf_counter
 
-from .claims import fact, normalize
+from .claims import context as fact_context, fact, normalize
+from .applicability import product_key
 from .diagnostics import Cancelled, elapsed, reject, stage
-from . import proposals
+from . import preflight, proposals
 from .safety import DIRECTIVE, STOP, WARNING, safety_shutdown, sentences
 from .topics import focus_for, terms
 from .procedures import narrow, technical_context
@@ -296,6 +297,12 @@ def choices(rows, question):
     result = {}
     current = terms(question)
     for row in rows:
+        # Never turn a documentary assertion of authority into an assistant
+        # decision or simply remove one step from a dependent sequence.
+        if any(preflight.commitment(t) for t in [row["title"], row["heading"], row["excerpt"],
+                                                *row.get("products", [])]):
+            reject("authority")
+            return {}
         parts = statements(row, current, question)
         if len(parts) + len(result) > 40:
             reject("procedure_budget")
@@ -326,10 +333,7 @@ def documentary_facts(options, question):
         claim = fact(quote)
         if not claim or not terms(claim.topic) & focus_for(row, current):
             continue
-        context = normalize(row["heading"])
-        if context in {"specs", "specifications", "technical specifications", "ratings", "参数", "规格"}:
-            context = ""
-        scope = (normalize(row["title"]), context, claim.subject, claim.property)
+        scope = (product_key(row), fact_context(row), claim.subject, claim.property)
         groups[scope][claim.value] = key
     return groups
 
@@ -345,7 +349,7 @@ def resolve_conflict(options, groups, question, language, diagnostics):
     safe = []
     # Different products or variants can legitimately differ. Do not flatten
     # them into a single answer when the planner could not disambiguate them.
-    titles = {normalize(r["title"]) for r, _ in options.values()}
+    titles = {product_key(r) for r, _ in options.values()}
     contexts = defaultdict(set)
     for _, context, subject, prop in groups:
         contexts[prop].add((context, subject))

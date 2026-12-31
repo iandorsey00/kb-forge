@@ -10,14 +10,9 @@ from .retrieval import lexical, retrieve
 from .summaries import clean
 from .topics import terms
 from .procedures import allowed_operation
+from .applicability import CODE, codes, scores
 
-CODE = re.compile(r"(?<![a-z0-9])([a-z]{1,12})[-_ ]?(\d{1,6})(?:[-_]?([a-z]{1,4}))?(?![a-z0-9])", re.I)
-LABELS = set("step page chapter figure table port input output hdmi usb display screen windows version model vlan tcp udp uses produces has is at after for by within requires only to in and than about".split())
 FOLLOW = re.compile(r"^(?:and |what (?:about|if)|where |can i |do i |which |how about|it |that |那|如果|还有|可以|需要)", re.I)
-
-
-def codes(text):
-    return {a.lower()+b+c.lower() for a,b,c in CODE.findall(text) if a.lower() not in LABELS}
 
 
 def query(provider, rows, question, history, language, expand, data):
@@ -77,29 +72,12 @@ def query(provider, rows, question, history, language, expand, data):
 
 
 def applicability(rows, question, data):
-    """Score identity independently of eligibility. Check body before a mismatch."""
-    target = codes(question)
-    by_id = defaultdict(list)
-    for i, row in enumerate(rows):
-        by_id[row["id"]].append(i)
-    scores = {}
-    for key, positions in by_id.items():
-        r = rows[positions[0]]
-        labels = codes(" ".join([r["title"], *r["products"]]))
-        if not target:
-            scores[key] = 0
-        elif target & labels:
-            scores[key] = 2
-        elif any(target & codes(rows[i]["heading"] + " " + rows[i]["excerpt"]) for i in positions):
-            scores[key] = 1
-        elif labels:
-            reject("model_mismatch")
-        else:
-            scores[key] = -1
-    data.update(product_boosts=sum(v > 0 for v in scores.values()),
-                product_penalties=sum(v < 0 for v in scores.values()),
-                product_exclusions=len(by_id)-len(scores), eligible_articles=len(by_id))
-    return [i for i,r in enumerate(rows) if r["id"] in scores], scores
+    strengths = scores(rows, question)
+    size = len({r["id"] for r in rows})
+    data.update(product_boosts=sum(v > 0 for v in strengths.values()),
+                product_penalties=sum(v < 0 for v in strengths.values()),
+                product_exclusions=size-len(strengths), eligible_articles=size)
+    return [i for i,r in enumerate(rows) if r["id"] in strengths], strengths
 
 
 def menu(rows, plan, history, vectors, boosts, hints, data):

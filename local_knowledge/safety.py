@@ -27,7 +27,7 @@ RECOVERY = re.compile(r"\b(?:resume|restart|reconnect)\b.*?\b(?:only after|only 
 SHUTDOWN = re.compile(r"\b(?:shut (?:\w+ ){0,3}down|power (?:\w+ ){0,3}off|turn (?:\w+ ){0,3}off)\b|关机", re.I)
 CONDITION = re.compile(r"\b(?:if|when|in case of|in the event of|upon)\b|如果|若|当", re.I)
 NEGATED_ACTION = re.compile(r"(?:\b(?:not|never|avoid|don't|cannot|without|mustn't)\s+(?:\w+ ){0,2}|不要|请勿|禁止)$", re.I)
-HAZARD = re.compile(r"\b(?:smok(?:e|ing)|sparks?|sparking|burning|overheat\w*|fire|shock|leak\w*)\b"
+HAZARD = re.compile(r"\b(?:smok(?:es?|ing)|sparks?|sparking|burning|overheat\w*|fire|shock|leak\w*)\b"
                     r"|冒烟|起火|火花|过热|漏电|焦味", re.I)
 # Objects, states and procedural framing do not establish a hazard.
 CONTEXT = terms("""equipment unit machine system display screen power turn off down on operation
@@ -97,7 +97,7 @@ def safety_shutdown(text):
              or any(ESCALATE.match(part) for part in sentences(text))))
 
 
-def stops_for(rows, question, history):
+def stops_for(rows, question, history, *, literal=False):
     """Scan eligible warnings even below the retrieval cutoff. Never match the action."""
     context = terms(question)
     previous = ""
@@ -110,6 +110,7 @@ def stops_for(rows, question, history):
         question, re.I)))
     if previous:
         excluded |= terms(" ".join(a or b for a, b in NEGATION.findall(previous))) - terms(question)
+    active = reports(question, history)
     pairs = {}
     for row in rows:
         text = row["excerpt"]
@@ -131,6 +132,8 @@ def stops_for(rows, question, history):
                     or following and ESCALATE.match(following[0])):
                 reject("procedural_constraint")
                 continue
+            if HAZARD.search(condition) and not active:
+                continue
             if not triggers(condition, row, context, excluded):
                 reject("condition_unmet")
                 continue
@@ -140,8 +143,76 @@ def stops_for(rows, question, history):
                 if not (ESCALATE.search(step) or RECOVERY.search(step)):
                     break
                 quote += " " + step
-            if DIRECTIVE.search(quote) or re.search(r"\[\d+\]", quote) or quote.endswith((",", "，", ":", "：", "...", "…")):
+            if DIRECTIVE.search(quote) or (not literal and re.search(r"\[\d+\]", quote)) or quote.endswith((",", "，", ":", "：", "...", "…")):
                 continue
-            if quote not in pairs or row["status"] == "published":
-                pairs[quote] = (row, quote)
+            # Preserve the exact source text including original whitespace.
+            if literal and quote not in text:
+                if not (found := re.search(r"\s*".join(map(re.escape, quote.split())), text)):
+                    continue
+                quote = found[0]
+            pairs[row["id"], quote] = (row, quote)
     return list(pairs.values())
+
+
+# Negation and temporal qualification are local to the reported symptom.
+# A resolved incident on one device must not cancel a current one on another.
+CLAUSE = re.compile(r"[.!?;。！？；]|\b(?:but|whereas)\b|但是?|然而", re.I)
+PAST = re.compile(r"\b(?:historical|previously|yesterday|last (?:night|week|month|year)|used to|"
+                  r"\d+ (?:minutes?|hours?|days?) ago)\b|昨天|昨日|以前|上周|之前|曾经", re.I)
+CLEARED = re.compile(r"\b(?:gone|cleared|stopped|resolved|ended|disappeared|absent|no longer present|not present)\b"
+                     r"|已(?:经)?(?:消失|停止|解决|排除)|不再出现", re.I)
+NEGATIVE = re.compile(r"\b(?:not|never|without|no|isn't|doesn't|don't|didn't|cannot|can't)\s+"
+                      r"(?:(?:any|more|still|longer|visible|signs? of|see|observed|hear|detect|emit|emitting|producing)\s+)*$"
+                      r"|(?:没(?:有)?|不再|未(?:见|发现|出现)?|无|不是)(?:任何|出现|看到)?$", re.I)
+
+
+def observations(question):
+    # Split contrasting reports even without "but" (e.g. two devices).
+    for clause in CLAUSE.split(question):
+        if len(HAZARD.findall(clause)) > 1:
+            yield from re.split(r"[,，]|\band\b", clause, flags=re.I)
+        else:
+            yield clause
+
+
+def reports(question, history):
+    """Separate current hazard reports before any retrieval or product parsing."""
+    if history and not HAZARD.search(question) and not CLEARED.search(question) and re.search(
+            r"\b(?:it|that|still|next|continue|restart|resume|reset)\b|仍|继续|重启|下一步", question, re.I):
+        question = history[-1]
+    result = []
+    for part in observations(question.replace("’", "'")):
+        for match in HAZARD.finditer(part):
+            before, after = part[:match.start()], part[match.end():]
+            if re.match(r"\s+(?:detector|sensor|alarm|extinguisher|test)\b", after, re.I):
+                continue
+            unresolved = re.search(
+                r"\b(?:not|hasn't|isn't) (?:stopped|resolved|gone|ended|cleared)\b", after, re.I)
+            if NEGATIVE.search(before) or (CLEARED.search(after[:36]) and not unresolved):
+                continue
+            if PAST.search(part) and not re.search(r"\b(?:now|still|since|again)\b|现在|仍|又", part, re.I):
+                continue
+            result.append(part)
+            break
+    return result
+
+
+def device_in(report):
+    """Don't transfer e.g. smoke from an explicitly different machine."""
+    match = re.search(r"\b(?:smoke|sparks?|fire) (?:coming )?from (?:my |the |a |an )?([a-z][\w-]*)"
+                      r"|\b(?:my |the |a |an )([a-z][\w-]*) (?:is smoking|emits smoke|is overheating)", report, re.I)
+    if not match:
+        return ""
+    device = next(filter(None, match.groups())).casefold()
+    if device in {"unit", "device", "machine", "equipment", "system"}:
+        return ""
+    return device
+
+
+def same_device(report, row, quote):
+    from .applicability import codes
+    device = device_in(report)
+    if not device:
+        return True
+    context = " ".join([row["title"], *row["products"], quote]).casefold()
+    return device in context or bool(codes(device) & codes(context))

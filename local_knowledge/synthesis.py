@@ -53,6 +53,8 @@ def supported(proposed, original):
 
 def products(row):
     names = [s for s in row.get("products", []) if isinstance(s, str) and s]
+    if not names and row.get("_section_product"):
+        return (row["_section_product"],)
     labels = names or NUMBERED.findall(row["title"]) or MODEL.findall(row["title"])
     return tuple(dict.fromkeys(labels))
 

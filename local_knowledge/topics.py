@@ -81,40 +81,18 @@ NUMBERED = re.compile(r"\b([A-Z][a-zA-Z]+ \d+)\b")
 
 def scoped(rows, question, history, family=""):
     """Return eligible row indices. Never change cache membership for a query."""
-    identities = {}
-    for row in rows:
-        if row["id"] in identities:
-            continue
-        title = row["title"]
-        labels = {s.casefold() for s in row.get("products", []) if isinstance(s, str) and s}
-        labels.update(m.casefold() for m in MODEL.findall(" ".join([title, *labels])) + NUMBERED.findall(title))
-        identities[row["id"]] = labels
+    from .applicability import codes, scores
 
-    def requested(text):
-        text = text.casefold()
-        return {label for labels in identities.values() for label in labels
-                if label in text and re.search(r"(?<![a-z0-9])" + re.escape(label) + r"(?![a-z0-9])", text)}
+    eligible = scores(rows, question)
+    if (history and not codes(question) and not any(v > 0 for v in eligible.values())
+            and re.search(r"\b(it|its|that|still|about)\b|它|仍", question, re.I)):
+        eligible = scores(rows, question + " " + history[-1])
 
-    target = requested(question)
-    # A shared family alias must not override a more specific model.
-    explicit = {m.casefold() for m in MODEL.findall(question)}
-    families = {re.split(r"\d", code)[0] for labels in identities.values() for code in labels
-                if MODEL.fullmatch(code)}
-    models = {code for code in explicit if re.split(r"\d", code)[0] in families}
-    if models:
-        target = models
-    if not target and history and re.search(r"\b(it|its|that|still|about)\b|它|仍", question, re.I):
-        target = requested(history[-1])
     def applies(row):
+        if row["id"] not in eligible:
+            return False
         if family and row["products"] and any(MODEL.search(n) for n in row["products"]):
-            if not any(family in n.casefold().split() for n in row["products"]) and family not in row["title"].casefold().split():
-                return False
-        labels = identities[row["id"]]
-        if not target or not labels or labels & target:
-            return True
-        # A family-wide comparison table can carry a more precise scope
-        # than its article title. Never override an explicit conflicting code.
-        if "|" in row["excerpt"] and not any(MODEL.search(s) for s in labels):
-            return any(m.casefold() in target for m in MODEL.findall(row["excerpt"]))
-        return False
+            return family in " ".join([row["title"], *row["products"]]).casefold().split()
+        return True
+
     return [i for i, row in enumerate(rows) if applies(row)]

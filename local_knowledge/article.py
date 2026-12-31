@@ -3,12 +3,12 @@ from collections import defaultdict
 from dataclasses import replace
 import re
 
-from . import catalog, coverage
+from . import applicability, catalog, coverage
 from .diagnostics import checkpoint, reject, stage
-from .evidence import (choices, documentary_facts, grounded, render, resolve_conflict,
+from .evidence import (choices, documentary_facts, grounded, resolve_conflict,
                        statements, unknown, unique)
 from .procedures import CONSOLE, allowed_operation, fragments, narrow
-from .safety import DIRECTIVE, STOP, WARNING, safety_shutdown, stops_for
+from .safety import DIRECTIVE, STOP, WARNING, safety_shutdown
 from .summaries import SECRET, clean
 from .topics import terms
 from .synthesis import ACTION
@@ -139,10 +139,11 @@ def prepare(doc, ordinal, plan, budget):
             continue
         labels = catalog.codes(r["title"] + " " + " ".join(r["products"]))
         if target and labels and not labels & target:
-            if not target & catalog.codes(local):
+            if r["products"] or not (label := applicability.local_label(local, target)):
                 blocked.add(root_of(r))
                 continue
-            r["products"] = [m[0] for m in catalog.CODE.finditer(local) if catalog.codes(m[0]) & target]
+            # Explicit section scope is not a replacement for edition metadata.
+            r["_section_product"] = label
         elif not r["products"] and labels and len(r["title"]) < 60:
             r["products"] = [r["title"]]
         r["_order"] = ordinal*100000+i
@@ -240,10 +241,6 @@ def prepare(doc, ordinal, plan, budget):
 
 
 def answer(engine, docs, scope, language, question, history, plan, rows, vectors, boosts, data, extractive, trace):
-    stop = stops_for(rows, question, history)
-    if stop:
-        data.update(path="safety", safety_reason="applicable_conditional_stop")
-        return render(stop, language)
     hints = {}
     if engine.catalog:
         try:
@@ -271,8 +268,9 @@ def answer(engine, docs, scope, language, question, history, plan, rows, vectors
     if trace is not None:
         trace["proposed_articles"] = chosen
     # Independent conflict detection across equally scoped documentary facts.
-    witnesses = [r for r in rows if r["title"] == editions[chosen[0]]["title"] and not SECRET.search(r["excerpt"]) and
-                 r["id"] in keys and not NUMBER.search(r["excerpt"]) and
+    product = applicability.product_key(editions[chosen[0]])
+    witnesses = [r for r in rows if applicability.product_key(r) == product and not SECRET.search(r["excerpt"]) and
+                 not NUMBER.search(r["excerpt"]) and
                  not STOP.search(r["excerpt"]) and not DIRECTIVE.search(r["excerpt"]) and
                  allowed_operation(plan.focus, r["excerpt"])]
     options = choices(witnesses, plan.focus)

@@ -7,11 +7,11 @@ from threading import Lock
 from contextlib import nullcontext
 from time import perf_counter
 
-from . import article, catalog
+from . import article, catalog, preflight
 from .cache import VectorCache, fingerprint
 from .diagnostics import Cancelled, cancel, checkpoint, count, current, elapsed, metrics, reject
 from .evidence import grounded, render, select, unique, unknown
-from .safety import ESCALATE, RECOVERY, STOP, WARNING, stops_for
+from .safety import ESCALATE, RECOVERY, STOP, WARNING
 from .topics import query_terms, scoped
 from .query import understand
 from .retrieval import retrieve
@@ -67,15 +67,16 @@ def blocks(heading, text):
         yield label, "\n".join(group).strip()
 
 
-def chunks(documents, scope, language):
+def chunks(documents, scope, language, *, original=False):
     for doc in documents:
         if doc["status"] != "published" and not (scope == "review" and doc["status"] == "draft"):
             continue
         if doc["language"] != language:
             continue
         for section in doc["sections"]:
-            for heading, text in blocks(section["heading"], section["text"]):
-                for excerpt in passages(text):
+            block = section["heading"], section["text"]
+            for heading, text in ([block] if original else blocks(*block)):
+                for excerpt in ([text] if original else passages(text)):
                     products = doc.get("products")
                     yield dict(id=doc["id"], title=doc["title"], language=language,
                                revision=doc["revision"], status=doc["status"],
@@ -288,6 +289,26 @@ class Engine:
             if data is None:
                 data = metrics()
             data.update(pipeline="article", selection_calls=0, expansion_calls=0, selection_ms=0)
+        if not search:
+            checkpoint()
+            stopping = preflight.emergency(rows, question, history)
+            if stopping is not None or preflight.commitment(question):
+                retrieval = dict(candidates=0, scores=[])
+                answer, sources = render(stopping, language) if stopping else (unknown(language), [])
+                if stopping == []:
+                    answer += (" 有潜在危险，核实适用的安全说明后再操作。" if language.startswith("zh") else
+                               " Possible hazard. Verify the applicable safety instructions before proceeding.")
+                if public_metrics:
+                    data.update(path="safety" if stopping else "abstain",
+                                safety_reason="applicable_conditional_stop" if stopping else None,
+                                abstention=None if stopping else "unresolved_hazard" if stopping == [] else "authority",
+                                passages=len(rows), filtered=len(sources), citations=len(sources),
+                                generation_calls=0, total_ms=elapsed(started))
+                    retrieval.update(data)
+                return dict(answer=answer, sources=[{k:v for k,v in r.items()
+                            if k != "products" and not k.startswith("_")} for r in sources],
+                            warnings=warnings, retrieval=retrieval)
+        if first:
             plan = catalog.query(self.provider, rows, question, history, language, self.expand, data)
         else:
             plan = understand(rows, question, history, language)
@@ -361,13 +382,7 @@ class Engine:
             path, count = "search", len(sources)
             answer = "" if sources else unknown(language)
         else:
-            stopping = stops_for(rows, question, history)
-            if stopping:
-                path, count = "safety", len(stopping)
-                if data is not None:
-                    data["safety_reason"] = "applicable_conditional_stop"
-                answer, sources = render(stopping, language)
-            elif not (candidates := select(rows, ranked, plan, pool)):
+            if not (candidates := select(rows, ranked, plan, pool)):
                 reason = "rejected_evidence" if ranked else "no_topic_match" if rows else "empty_scope"
                 answer, sources = unknown(language), []
                 if product_filtered and not rows:

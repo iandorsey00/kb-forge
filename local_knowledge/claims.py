@@ -38,10 +38,24 @@ def normalize(text):
     return re.sub(r"^(?:the|a|an) ", "", " ".join(text.casefold().split()))
 
 
+def context(row):
+    heading = normalize(row["heading"])
+    if heading in {"specs", "specifications", "technical specifications", "ratings", "requirements",
+                   "prerequisites", "参数", "规格", "要求", "前提条件"}:
+        return ""
+    return heading
+
+
+REQUIREMENT = re.compile(r"(?P<feature>.+?) (?:is|are) (?P<value>required|mandatory|optional|not required)", re.I)
+
+
 def fact(quote):
     text = quote.rstrip(".。").strip()
     if "\n" in text or re.search(r"\b(if|unless|when|except|may|might|possibly)\b|如果|仅当|除非", text, re.I):
         return None
+    if match := REQUIREMENT.fullmatch(text):
+        feature = normalize(match["feature"])
+        return Fact("", "require " + feature, match["value"].casefold() in ("required", "mandatory"), feature)
     if match := NUMBER.fullmatch(text):
         label = normalize(match["label"])
         unit = UNITS.get(match["unit"].casefold(), match["unit"])
