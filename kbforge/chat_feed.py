@@ -8,6 +8,7 @@ import json
 import os
 from urllib.parse import quote
 
+from .documentary import Outline
 from .pdf_import import extract_pdf
 from .presentation import original_pdf, presentation
 from .publishing import article_url, contents_options, render_body_parts
@@ -79,17 +80,34 @@ def rendered(root, path, body, options):
     return readable.sections
 
 
-def review(repo, language, drafts, warnings):
+@lru_cache(maxsize=32)
+def outline(root, path, body, options):
+    readable = Outline()
+    render_body_parts(Repository(root), path, body, article_url, knowledge=readable,
+                      text_only=True, **dict(options))
+    return readable.sections, readable.spans
+
+
+def review(repo, language, drafts, warnings, *, structured=False):
     """Read and authorize every file on both passes. Only hashes run concurrently."""
     pending = deque()
     def finish(item):
         doc, attachment, url, future = item
         if attachment:
+            first = len(doc["sections"])
+            before = len(warnings)
             append_pdf(doc, "review", attachment, url, warnings, future)
+            if "spans" in doc:
+                doc["pdf_complete"] = before == len(warnings)
+                for section in doc["sections"][first:]:
+                    label = section["heading"]
+                    doc["spans"].append(dict(**section, kind="pdf", path=[label], anchors=[label],
+                        anchor=label, location=len(doc["spans"]) + 1, refs=[],
+                        issues=["ocr"] if "(OCR)" in label else [], page=int(label.split()[2])))
         return doc
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for doc, attachment, url in review_editions(repo, language, drafts, warnings):
+        for doc, attachment, url in review_editions(repo, language, drafts, warnings, structured):
             future = pool.submit(pdf_digest, attachment) if attachment else None
             pending.append((doc, attachment, url, future))
             if len(pending) >= 8:
@@ -98,7 +116,7 @@ def review(repo, language, drafts, warnings):
             yield finish(pending.popleft())
 
 
-def review_editions(repo, language, drafts, warnings):
+def review_editions(repo, language, drafts, warnings, structured=False):
     allowed = ("published", "draft") if drafts else ("published",)
     for path, meta, body, error in repo.scan():
         if (error or path.stem != language or meta.get("status") not in allowed
@@ -108,9 +126,16 @@ def review_editions(repo, language, drafts, warnings):
             template = presentation(repo, meta)
             options = contents_options(repo, template)
             options["hide_generated_captions"] = template.get("presentation", "article") != "article"
-            sections = rendered(repo.root, path, body, tuple(options.items()))
+            detailed = structured is True or structured == meta["id"]
+            args = (repo.root, path, body, tuple(options.items()))
+            if detailed:
+                sections, spans = outline(*args)
+            else:
+                sections = rendered(*args)
             doc = document(meta, sections, article_url(path), meta["status"])
             doc["products"] = meta.get("products", [])
+            if detailed:
+                doc.update(body=body, url=article_url(path), spans=list(spans))
         except (ValueError, KeyError, OSError):
             warnings.append(f"{path.parent.name} could not be rendered.")
             continue
@@ -152,6 +177,7 @@ def published(site, language, warnings):
         checked(entry["html"])
         sections = detail.get("sections") or [dict(text=detail["text"], heading_path=[], anchor="")]
         doc = document(entry, sections, "/" + entry["html"], "published")
+        doc["products"] = detail.get("groups", {}).get("products", [])
         if entry.get("pdf"):
             append_pdf(doc, "published", checked(entry["pdf"]), "/" + entry["pdf"], warnings)
         yield doc

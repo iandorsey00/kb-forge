@@ -204,6 +204,8 @@ def render_body_parts(repo, path, body, link_for, *, strict_diagrams=False, stag
                 continue
             filtered.append(block)
         blocks = filtered
+    if hasattr(knowledge, "capture"):
+        knowledge.capture(blocks, intro, link_for(path))
     ast["blocks"] = rewrite(blocks)
     try:
         rendered = subprocess.run(
