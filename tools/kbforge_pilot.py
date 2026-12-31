@@ -128,8 +128,7 @@ def operation(folder, settings):
             return reader_trial.workspace(settings["workspace"], settings["timeout"], settings["view"])
         provider = reader_trial.Imprecise() if settings["deterministic"] else Ollama()
         if not settings["deterministic"] and settings["view"] == "assist":
-            lock = folder / "writer.json"
-            provider = reader_trial.PinnedWriter(provider, json.loads(lock.read_bytes()) if lock.exists() else None)
+            provider = reader_trial.PinnedWriter(provider, settings["writer_digest"])
         return reader_trial.direct(folder, provider, settings["view"],
                                    capture_proposals=settings.get("capture_proposals", False))
 
@@ -326,6 +325,31 @@ def bounded(call, cancel, heartbeat, timeout):
     return done.result()
 
 
+def writer_digest(folder):
+    """Reconcile the tag marker with every saved attempt, including rejected replies."""
+    marker = folder / "writer.json"
+    try:
+        digest = None
+        if marker.is_symlink():
+            raise ValueError()
+        if marker.exists():
+            digest = json.loads(marker.read_bytes())
+            if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+                raise ValueError()
+        # A retry that fails before generation can replace the current case
+        # with a row that has no trace. Its original attempt remains binding.
+        for pattern in ("case-*.json", "attempt-*/case-*.json"):
+            for path in folder.glob(pattern):
+                result = json.loads(path.read_bytes()).get("result", {})
+                trace = result.get("trace", {})
+                if "writer_digest" in trace or result.get("retrieval", {}).get("generation_calls"):
+                    if digest is None or trace.get("writer_digest") != digest:
+                        raise ValueError()
+        return digest
+    except (ValueError, OSError, AttributeError, TypeError) as exc:
+        raise RuntimeError("configuration") from exc
+
+
 def load_config(folder):
     raw = (folder / "config.json").read_bytes()
     check = folder / "config.sha256"
@@ -339,6 +363,8 @@ def load_config(folder):
         model = support_cases.Deterministic() if settings["deterministic"] else Ollama()
         if any(getattr(model, key) != settings[key] for key in ("model", "embedding", "context", "port")):
             raise RuntimeError("configuration")
+        if not settings["deterministic"] and settings["view"] == "assist":
+            settings["writer_digest"] = writer_digest(folder)
     return settings
 
 
@@ -416,8 +442,9 @@ def run(folder, progress, attempt):
                         if INTEGRITY_ERRORS.intersection(row["reasons"]):
                             raise RuntimeError("integrity")
                         digest = result["trace"].get("writer_digest")
-                        if digest and not workspace and not (folder / "writer.json").exists():
+                        if digest and not workspace and settings.get("writer_digest") is None:
                             save(folder / "writer.json", digest)
+                            settings["writer_digest"] = digest
                         row["trial"] = sha256(json.dumps([payload, result["trace"]["snapshot"]],
                                                             sort_keys=True).encode()).hexdigest()
                         row["temperature"] = "repeat" if lang in temperatures else "first"

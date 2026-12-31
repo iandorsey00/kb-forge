@@ -112,6 +112,43 @@ class ReaderRunnerTest(unittest.TestCase):
         code, resumed = self.cli("resume", "--id", rid)
         self.assertEqual((code, resumed["results"][0]["reasons"]), (2, ["model_mismatch"]))
         self.assertEqual(self.calls, 1)
+        # The most recent failed attempt has no writer trace. Earlier
+        # attempts must still prevent rebinding the tag by removing the file.
+        marker = self.root / rid / "writer.json"
+        marker.unlink()
+        self.assertEqual(self.cli("resume", "--id", rid), (2, {"error": "configuration"}))
+        self.assertEqual(self.calls, 1)
+
+    def test_writer_marker_must_match_all_records_even_on_noop_resume(self):
+        code, report = self.cli(*self.start)
+        self.assertEqual(code, 0)
+        rid = report["id"]
+        folder = self.root / rid
+        marker = folder / "writer.json"
+        original = marker.read_bytes()
+        for bad in (None, b"{", b"null", b'""', b"[]", json.dumps("a" * 64).encode()):
+            with self.subTest(marker=bad):
+                if bad is None:
+                    marker.unlink()
+                else:
+                    marker.write_bytes(bad)
+                self.assertEqual(self.cli("resume", "--id", rid), (2, {"error": "configuration"}))
+        marker.write_bytes(original)
+        case = folder / "case-000000.json"
+        saved = case.read_bytes()
+        changed = json.loads(saved)
+        changed["result"]["trace"]["writer_digest"] = "a" * 64
+        pilot.save(case, changed)
+        self.assertEqual(self.cli("resume", "--id", rid), (2, {"error": "configuration"}))
+        case.write_bytes(saved)
+        self.assertEqual(self.cli("resume", "--id", rid)[0], 0)
+        self.assertEqual(self.calls, 1)
+        # An application-only answer has no installed tag dependency.
+        code, report = self.cli(*self.start[:-1], "R04")
+        self.assertEqual(code, 0)
+        self.assertFalse((self.root / report["id"] / "writer.json").exists())
+        self.assertEqual(self.cli("resume", "--id", report["id"])[0], 0)
+        self.assertEqual(self.calls, 1)
 
     def test_fatal_integrity_failure_even_on_completed_malformed_response(self):
         self.response["outcome"] = "unknown"
