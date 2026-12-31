@@ -1,5 +1,7 @@
 # Ask this article evaluation
 
+For the edition-2 control, opt-in edition-3 reader, challenge corpus and matched Windows trials, use the [Step 101L guide](chat-reader-101l.md).
+
 For the corrected generation contract, diagnostic fields and single-line Windows handoff, start with [Step 101H](chat-reader-101h.md). Use the UTF-8 file commands there for reliable OSC52 transfer.
 
 Use a separate Windows pilot with Python 3.13, PowerShell 7, Pandoc and the existing KB Forge dependencies. Pin the verified development revision throughout the comparison. Run all commands below from the pilot checkout using the pilot virtual environment. Existing [article, support and legacy evaluations](chat-article.md) remain available.
